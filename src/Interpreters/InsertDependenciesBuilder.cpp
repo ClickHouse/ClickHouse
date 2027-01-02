@@ -6,6 +6,7 @@
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/ContextAccess.h>
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Processors/ForkProcessor.h>
 #include <Processors/ISink.h>
@@ -74,6 +75,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Core/DeduplicateInsert.h>
 #include <Core/Streaming/QuerySnapshots/IQuerySnapshotStore.h>
@@ -1760,10 +1762,29 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     /// The target of a view is resolved by the same identity as the `INSERT` check on it below: the definer
     /// of a `SQL SECURITY DEFINER` view, and nobody (no check) for `NONE` and for a view without `SQL SECURITY`.
     ContextPtr resolve_context = init_context;
+    const StorageMaterializedView * check_target_after_lookup = nullptr;
     if (current != init_table_id && isView(parent))
-        resolve_context = metadata_snapshots.at(parent)->sql_security_type ? insert_contexts.at(parent) : init_context->getGlobalContext();
+    {
+        const bool has_sql_security = metadata_snapshots.at(parent)->sql_security_type.has_value();
+        resolve_context = has_sql_security ? insert_contexts.at(parent) : init_context->getGlobalContext();
 
-    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, resolve_context));
+        /// The setting skips a view whose target was dropped, also when its definer has no right on that name.
+        /// In an external database the right is always checked, because the lookup can fail with the address of its server.
+        const auto & view = assert_cast<const StorageMaterializedView &>(*storages.at(parent));
+        const bool skip_missing_target
+            = parent != init_table_id && ignore_materialized_views_with_dropped_target_table && !view.isTargetInExternalDatabase();
+        if (skip_missing_target)
+            check_target_after_lookup = &view;
+        else
+            view.checkInsertIsAllowed(resolve_context);
+    }
+
+    auto storage = current == init_table_id ? init_storage : DatabaseCatalog::instance().tryGetTable(current, resolve_context);
+    /// Before the target is loaded or asked for its metadata, which can come from another table (e.g. of an `Alias`).
+    if (check_target_after_lookup && storage && !storage->as<StorageMaterializedView>())
+        check_target_after_lookup->checkInsertIsAllowed(resolve_context);
+    if (current != init_table_id)
+        storage = resolveStorageProxyLoading(storage);
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;
     if (!lock)
     {

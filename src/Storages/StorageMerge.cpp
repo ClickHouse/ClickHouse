@@ -98,6 +98,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageURL.h>
@@ -160,6 +161,7 @@ extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
 extern const int TOO_DEEP_RECURSION;
+extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -418,11 +420,34 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 {
-    return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, std::forward<F>(predicate));
+    /// This walk has no user, so it does not report a missing database or a missing, hidden or unavailable target of a view:
+    /// the user may not see the view, and the read reports the target of a view that it reads.
+    if (database_name_or_regexp.isDatabaseMissing())
+        return {};
+
+    return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
+    {
+        try
+        {
+            const auto * view = table->as<StorageMaterializedView>();
+            return (!view || view->tryGetVisibleTargetTable()) && predicate(table);
+        }
+        catch (...)
+        {
+            /// Any error, because a `Buffer`, an `Alias` or a view asks the table behind it, which can be missing or in an external database.
+            const int code = getCurrentExceptionCode();
+            if (code == ErrorCodes::TOO_DEEP_RECURSION)
+                throw;
+            /// The table can still be read, so it cannot be left out. The original message can have the address of a server.
+            if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Memory limit exceeded while checking the tables of {}", getStorageID().getNameForLogs());
+            return false;
+        }
+    });
 }
 
 template <typename F>
-StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate)
+StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate, bool with_external_databases)
 {
     /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
     static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
@@ -430,7 +455,7 @@ StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_contex
         throwMergeTableCycle();
     SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
 
-    auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context);
+    auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context, with_external_databases);
 
     for (auto & iterator : database_table_iterators)
     {
@@ -450,6 +475,13 @@ StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_contex
     }
 
     return {};
+}
+
+/// A view answers with the virtual columns and the processing stage of its target, so it is not asked if the user can see no column of it.
+static bool canAskForMetadata(const IStorage & table, const ContextPtr & query_context)
+{
+    return !table.as<StorageMaterializedView>()
+        || table.isAnyColumnVisible(*query_context->getAccess()->getAccessRightsWithImplicit(), table.getStorageID());
 }
 
 template <typename F>
@@ -536,7 +568,7 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 {
     bool supports_prewhere = true;
 
-    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto metadata_snapshot = IStorage::getInMemoryMetadataPtr(getContext(), false);
     const auto & columns = metadata_snapshot->getColumns();
 
     NameSet supported_columns;
@@ -1021,6 +1053,9 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
 
+    if (database_name_or_regexp.isDatabaseHidden(local_context))
+        return QueryProcessingStage::FetchColumns;
+
     static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
     if (!tables_in_walk.insert(this).second)
         throwMergeTableCycle();
@@ -1037,6 +1072,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// they are compared too; `Ephemeral` is not, since it is never read from a source table.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
+    const auto access = local_context->getAccess();
 
     for (const auto & iterator : database_table_iterators)
     {
@@ -1046,7 +1082,10 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
         {
             const auto & nested = iterator->table();
             auto table = nested.get() == this ? nested : tableForRead(database, iterator->name(), nested, local_context);
-            if (table && table.get() != this)
+            /// `ReadFromMerge::getSelectedTables` does not read a table that the user cannot see.
+            if (table && table.get() != this
+                && access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name())
+                && canAskForMetadata(*table, local_context))
             {
                 ++selected_table_size;
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
@@ -1109,22 +1148,26 @@ StorageMetadataHandle StorageMerge::getInMemoryMetadataPtr(ContextPtr query_cont
         return base_metadata;
 
     auto virtuals = createVirtuals();
+    if (database_name_or_regexp.isDatabaseHidden(query_context) || database_name_or_regexp.isDatabaseMissing())
+        return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals)));
+
     try
     {
         const auto & access = query_context->getAccess();
-        if (auto first_table = traverseTablesUntil([&access, &query_context](auto && table)
+        if (auto first_table = traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
         {
-            if (!table)
+            auto id = table->getStorageID();
+            if (!access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
                 return false;
 
             /// An `Alias` reports its target's virtual columns, so inheriting them needs the
             /// privilege on the target that reading the target's columns requires.
-            if (const auto * alias = table->template as<StorageAlias>();
+            if (const auto * alias = table->as<StorageAlias>();
                 alias && !alias->isTargetTableGranted(query_context, AccessType::SHOW_COLUMNS, {}))
                 return false;
 
-            auto id = table->getStorageID();
-            return access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name);
+            const auto * view = table->as<StorageMaterializedView>();
+            return !view || (canAskForMetadata(*table, query_context) && view->tryGetVisibleTargetTable(query_context));
         }))
         {
             const auto source_table_metadata = first_table->getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
@@ -3127,7 +3170,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                             /// Only a dotted name can be a subcolumn. Without one there is nothing to resolve, and taking the
                             /// snapshot here would refresh every data lake child before the time limit is checked between
                             /// the children in `createChildrenPlans`.
-                            if (std::ranges::any_of(columns_to_check, [](const String & column_name) { return column_name.contains('.'); }))
+                            if (canAskForMetadata(*storage, query_context)
+                                && std::ranges::any_of(columns_to_check, [](const String & column_name) { return column_name.contains('.'); }))
                             {
                                 /// A query referencing a subcolumn (e.g. `t.a` for a `Tuple` column `t`) keeps the
                                 /// subcolumn name here, but column-level grants are stored against top-level storage
@@ -3172,6 +3216,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                                 access->checkAccess(AccessType::SELECT, iterator->databaseName(), iterator->name(), columns_to_check);
                             }
                         }
+                        if (const auto * view = storage->as<StorageMaterializedView>())
+                            view->checkAccessToReadSources(query_context);
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
                         res.emplace_back(iterator->databaseName(), storage, std::move(table_lock), iterator->name(), std::move(child_metadata_snapshot));
@@ -3207,7 +3253,57 @@ DatabaseTablesIteratorPtr StorageMerge::DatabaseNameOrRegexp::getDatabaseIterato
     return database->getTablesIterator(local_context, table_name_match);
 }
 
-StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDatabaseIterators(ContextPtr local_context) const
+bool StorageMerge::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    if (IStorage::isAnyVirtualColumnVisible(rights, id))
+        return true;
+    if (database_name_or_regexp.isDatabaseMissing())
+        return false;
+    return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
+    {
+        return table->isAnyVirtualColumnVisible(rights, id);
+    }, /*with_external_databases=*/ false) != nullptr;
+}
+
+void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) const
+{
+    checkStackSize();
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        checkSourceNamesCanBeTold(query_context);
+    database_name_or_regexp.checkAccessToDatabase(query_context);
+
+    traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
+    {
+        /// `ReadFromMerge::getSelectedTables` checks the target of such a view: a condition on `_table` can leave the view out.
+        if (const auto * view = table->as<StorageMaterializedView>();
+            view && (!canAskForMetadata(*table, query_context) || !view->targetReadsFromOtherTables(query_context)))
+            return false;
+
+        /// A condition on `_table` can leave out a view that the user cannot read,
+        /// but not a table that reads from other tables, see `ReadFromMerge::getSelectedTables`.
+        if (table->readsFromOtherTables() || (table->isView() && table->hasSelectOnAnyColumn(query_context)))
+            checkAccessToReadSourcesOf(table, query_context);
+        return false;
+    });
+}
+
+void StorageMerge::DatabaseNameOrRegexp::checkAccessToDatabase(const ContextPtr & context) const
+{
+    if (!database_is_regexp)
+        context->getAccess()->checkAnyAccessToDatabase(source_database_name_or_regexp);
+}
+
+bool StorageMerge::DatabaseNameOrRegexp::isDatabaseHidden(const ContextPtr & context) const
+{
+    return !database_is_regexp && !context->getAccess()->isDatabaseVisible(source_database_name_or_regexp);
+}
+
+bool StorageMerge::DatabaseNameOrRegexp::isDatabaseMissing() const
+{
+    return !database_is_regexp && !DatabaseCatalog::instance().isDatabaseExist(source_database_name_or_regexp);
+}
+
+StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDatabaseIterators(ContextPtr local_context, bool with_external_databases) const
 {
     try
     {
@@ -3224,7 +3320,9 @@ StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDat
     if (!database_is_regexp)
     {
         /// database_name argument is not a regexp
-        database_table_iterators.emplace_back(getDatabaseIterator(source_database_name_or_regexp, local_context));
+        checkAccessToDatabase(local_context);
+        if (with_external_databases || !DatabaseCatalog::instance().getDatabase(source_database_name_or_regexp)->isExternal())
+            database_table_iterators.emplace_back(getDatabaseIterator(source_database_name_or_regexp, local_context));
     }
     else
     {
@@ -3237,7 +3335,7 @@ StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDat
             if (db.first == DatabaseCatalog::TEMPORARY_DATABASE)
                 continue;
 
-            if (source_database_regexp->match(db.first))
+            if (source_database_regexp->match(db.first) && (with_external_databases || !db.second->isExternal()))
                 database_table_iterators.emplace_back(getDatabaseIterator(db.first, local_context));
         }
     }
@@ -3975,6 +4073,9 @@ NameSet StorageMerge::getUnreadableColumns(const ContextPtr & query_context) con
 
 std::optional<IStorage::ColumnSizeByName> StorageMerge::tryGetColumnSizes(const ContextPtr & query_context) const
 {
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        return ColumnSizeByName{};
+
     try
     {
         auto access = query_context->getAccess();
@@ -4036,6 +4137,10 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
     auto access = ctx->getAccess();
     return traverseVisibleTablesUntil(ctx, [&](const auto & table)
     {
+        /// Only a read denies such a view, and `totalRows` must not leave it out.
+        if (!canAskForMetadata(*table, ctx))
+            return true;
+
         /// Like a direct `SELECT count()`, counting a child needs `SELECT` on at least one of its columns.
         auto id = table->getStorageID();
         bool has_select_access = access->isGranted(AccessType::SELECT, id.database_name);
@@ -4062,6 +4167,9 @@ std::optional<UInt64> StorageMerge::totalBytes(ContextPtr query_context) const
 template <typename F>
 std::optional<UInt64> StorageMerge::totalRowsOrBytes(const ContextPtr & query_context, F && func) const
 {
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        return 0;
+
     UInt64 total_rows_or_bytes = 0;
     auto first_table = traverseVisibleTablesUntil(query_context, [&](const auto & table)
     {
@@ -4176,6 +4284,8 @@ The typical way to use the `Merge` engine is for working with a large number of 
 Reading from a `Merge` table requires the [`SELECT`](/reference/statements/grant#select) privilege on the `Merge` table and, on each underlying table that is read, on the columns that the query reads.
 
 Data is read only from the matched tables that the current user can see, that is, has the [`SHOW TABLES`](/reference/statements/grant#show) privilege on. Any privilege on a table implies `SHOW TABLES` on it. A matched table that the user cannot see is skipped without an error or a warning. A matched table that the user can see but has no `SELECT` privilege on makes the query fail with `ACCESS_DENIED`.
+
+Since version 27.1, reading also fails with `ACCESS_DENIED` when the database is given by its name (not by `REGEXP`) and the user cannot see it. The error is the same whether or not the database exists.
 
 When a `Merge` table is created without a column list, its structure is derived only from the matched tables that the user who creates it can see, and the user needs the [`SHOW COLUMNS`](/reference/statements/grant#show) privilege on the tables it is derived from.
 

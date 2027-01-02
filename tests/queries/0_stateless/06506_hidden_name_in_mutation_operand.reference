@@ -1,0 +1,19 @@
+-- An array column
+0	0
+2	2
+4	2
+5	2
+-- The same when there is a table with this name
+0	0
+5	4
+-- A table: hidden, missing, in a missing database
+ALTER TABLE {t} UPDATE v = 0 WHERE x IN (%N)
+4 SELECT ON {db}.{table}. (ACCESS_DENIED)
+UPDATE {t} SET v = 0 WHERE x IN (%N)
+4 SELECT ON {db}.{table}. (ACCESS_DENIED)
+ALTER TABLE {t} DELETE WHERE x IN (%N)
+4 SELECT ON {db}.{table}. (ACCESS_DENIED)
+DELETE FROM {t} WHERE x IN (%N)
+4 SELECT ON {db}.{table}. (ACCESS_DENIED)
+ALTER TABLE {t} UPDATE v = 0 WHERE x IN (SELECT x FROM %N)
+4 SELECT ON {db}.{table}. (ACCESS_DENIED)

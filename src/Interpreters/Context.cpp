@@ -3820,15 +3820,16 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
     auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
     StoragePtr table;
-    if (!table_name.empty())
-        table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
     /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
-    if (table && !TableFunctionFactory::instance().isTableFunctionName(function->name))
+    if (!table_name.empty() && !TableFunctionFactory::instance().isTableFunctionName(function->name))
+    {
+        getAccess()->checkAnyAccessToTable(database_name, table_name);
+        table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
+    }
+    if (table)
     {
         if (table.get()->isView() && table->as<StorageView>() && table->as<StorageView>()->isParameterizedView())
         {
-            /// Substituting the parameters and analyzing the body report parts of the definition in their errors.
-            getAccess()->checkAnyAccessToTable(database_name, table_name);
             auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
             auto query = view_metadata->getSelectQuery().inner_query->clone();
             NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
@@ -4122,14 +4123,14 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (table_name.empty())
         return nullptr;
 
+    getAccess()->checkAnyAccessToTable(database_name, table_name);
+
     StoragePtr original_view = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
     if (!original_view || !original_view->isView())
         return nullptr;
     auto * storage_view = original_view->as<StorageView>();
     if (!storage_view || !storage_view->isParameterizedView())
         return nullptr;
-
-    getAccess()->checkAnyAccessToTable(database_name, table_name);
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
     auto query = original_view_metadata->getSelectQuery().inner_query->clone();
@@ -10281,11 +10282,8 @@ void Context::setClientTraceContext(const OpenTelemetry::TracingContext & trace_
 }
 
 
-StorageID Context::resolveStorageID(StorageID storage_id, StorageNamespace where) const
+StorageID Context::resolveStorageName(StorageID storage_id, StorageNamespace where) const
 {
-    if (storage_id.uuid != UUIDHelpers::Nil)
-        return storage_id;
-
     StorageID resolved = StorageID::createEmpty();
     std::optional<Exception> exc;
     {
@@ -10294,7 +10292,27 @@ StorageID Context::resolveStorageID(StorageID storage_id, StorageNamespace where
     }
     if (exc)
         throw Exception(*exc);
-    if (!resolved.hasUUID() && resolved.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+    return resolved;
+}
+
+StorageID Context::resolveStorageID(StorageID storage_id, StorageNamespace where) const
+{
+    return resolveStorageIDCheckingAccess(std::move(storage_id), where, AccessType::NONE);
+}
+
+StorageID Context::resolveStorageIDCheckingAccess(StorageID storage_id, StorageNamespace where, const AccessFlags & access_if_hidden) const
+{
+    if (storage_id.uuid != UUIDHelpers::Nil)
+        return storage_id;
+
+    StorageID resolved = resolveStorageName(std::move(storage_id), where);
+    if (resolved.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return resolved;
+
+    if (access_if_hidden)
+        getAccess()->checkAnyAccessToTable(resolved.database_name, resolved.table_name, access_if_hidden);
+
+    if (!resolved.hasUUID())
         resolved.uuid = DatabaseCatalog::instance().getDatabase(resolved.database_name)->tryGetTableUUID(resolved.table_name);
     return resolved;
 }

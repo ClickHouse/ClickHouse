@@ -56,6 +56,9 @@ public:
     /// An empty `column_name` represents table-level access.
     bool isTargetTableGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const;
 
+    void checkAccessToReadSources(const ContextPtr & query_context) const override;
+    bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const override;
+
     /// Same, for the target named in this alias's own definition only. For callers that expose that
     /// definition and resolve nothing through it.
     bool isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const;

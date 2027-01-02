@@ -9,6 +9,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/QueryLog.h>
 #include <IO/SharedThreadPools.h>
+#include <Access/ContextAccess.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
@@ -244,6 +245,39 @@ static AccessType getDropAccessType(const IStorage & table)
     return AccessType::DROP_TABLE;
 }
 
+/// Unlike `getDropAccessType`, does not depend on what the name refers to.
+static AccessType getWrittenDropAccessType(const ASTDropQuery & query)
+{
+    if (query.kind == ASTDropQuery::Kind::Truncate)
+        return AccessType::TRUNCATE;
+    if (query.is_dictionary)
+        return AccessType::DROP_DICTIONARY;
+    if (query.is_view)
+        return AccessType::DROP_VIEW;
+    return AccessType::DROP_TABLE;
+}
+
+static bool isKnownDictionary(const StorageID & table_id)
+{
+    try
+    {
+        return DatabaseCatalog::instance().isDictionaryExist(table_id);
+    }
+    catch (...) /// Ok: the object failed to load, its definition tells the kind.
+    {
+        try
+        {
+            auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+            auto create_query = database ? database->tryGetCreateQueryOfTableFailedToLoad(table_id.table_name) : nullptr;
+            return create_query && create_query->as<const ASTCreateQuery &>().is_dictionary;
+        }
+        catch (...) /// Ok: the metadata cannot be read, and the error would tell that the object exists.
+        {
+            return false;
+        }
+    }
+}
+
 static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, bool truncate, const ContextPtr & context)
 {
     auto rows = table->totalRows(context);
@@ -319,7 +353,30 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Temporary table {} doesn't exist", backQuoteIfNeed(table_id.table_name));
     }
 
+    /// A right on a dictionary implies `SHOW DICTIONARIES` but not `SHOW TABLES`.
+    bool can_see_only_dictionary = false;
+    if (!query.no_access_check)
+    {
+        const auto access = context_->getAccess();
+        if (!access->isTableVisible(table_id.database_name, table_id.table_name))
+        {
+            can_see_only_dictionary = access->getAccessRightsWithImplicit()->isGranted(
+                AccessType::SHOW_DICTIONARIES, table_id.database_name, table_id.table_name);
+            if (!can_see_only_dictionary)
+                context_->checkAccess(getWrittenDropAccessType(query), table_id);
+        }
+    }
+
     auto ddl_guard = (!query.no_ddl_lock ? DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, nullptr) : nullptr);
+
+    /// The same answer as for a missing name.
+    if (can_see_only_dictionary && !isKnownDictionary(table_id))
+    {
+        if (query.if_exists)
+            return {};
+        DatabaseCatalog::instance().assertDatabaseExists(table_id.database_name);
+        throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist", table_id.getNameForLogs());
+    }
 
     bool is_drop = query.kind == ASTDropQuery::Kind::Drop && !query.if_empty;
     if ((is_drop || query.kind == ASTDropQuery::Kind::Detach) && !context_->getCurrentTransaction())
@@ -877,6 +934,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         return {};
 
     const auto & database_name = query.getDatabase();
+    getContext()->getAccess()->checkAnyAccessToDatabase(database_name, AccessType::DROP_DATABASE);
+
     auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     database = tryGetDatabase(database_name, query.if_exists);

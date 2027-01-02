@@ -76,6 +76,7 @@
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Utils.h>
 #include <Interpreters/Context.h>
+#include <Access/ContextAccess.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -147,7 +148,18 @@ void checkNoRowPolicyForSetOperands(
             && function->arguments->children.size() == 2)
         {
             const auto & right_operand = function->arguments->children[1];
-            if (const auto * table_identifier = right_operand->as<ASTTableIdentifier>())
+            const auto * table_identifier = right_operand->as<ASTTableIdentifier>();
+
+            /// `x IN (arr)` with an array column `arr` looks the same as `x IN (table)`.
+            /// If a skipped name is a table, the analysis of the mutation runs as the same user and denies it.
+            if (table_identifier && !throw_if_unresolved)
+            {
+                const auto name = context->resolveStorageName({table_identifier->getDatabaseName(), table_identifier->getTableName()});
+                if (!context->getAccess()->isTableVisible(name.database_name, name.table_name))
+                    table_identifier = nullptr;
+            }
+
+            if (table_identifier)
             {
                 auto resolved = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
                     Identifier(table_identifier->name_parts),

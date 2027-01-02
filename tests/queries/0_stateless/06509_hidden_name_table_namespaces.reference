@@ -1,0 +1,9 @@
+-- No right on either reading
+4 Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{table}. (ACCESS_DENIED)
+requests to the catalog: 0
+-- An ordered read of a Distributed table over the data lake database
+grant SELECT ON default_lake.`ns.some_table`. (ACCESS_DENIED)
+requests to the catalog: 0
+-- A right to see the tables of the data lake database: the catalog is asked, the other reading stays hidden
+4 Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{table}. (ACCESS_DENIED)
+requests to the catalog: 4

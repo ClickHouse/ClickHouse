@@ -1,0 +1,25 @@
+-- Without a right a hidden table looks missing
+SELECT * FROM NAME: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT * FROM NAME: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT * FROM NAME: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT 1 IN NAME: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT NAME IN (1): Code: 47. Unknown expression or table expression identifier `{name}`. In scope SELECT {name} IN (1): Note: the query does not have the FROM clause. Did you forget to add it?. (UNKNOWN_IDENTIFIER)
+SELECT joinGet(NAME, 'v', 1): Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT * FROM NAME(p = 1): Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT * FROM NAME(p = 1): Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+SELECT * FROM NAME(p = 1): Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{name}. (ACCESS_DENIED)
+-- A right on the name of a missing database does not tell that a database with this name in another case exists
+SELECT * FROM NAME: Code: 81. Database {db} does not exist. (UNKNOWN_DATABASE)
+SELECT * FROM NAME(p = 1): Code: 46. Unknown table function {db}.{name}. (UNKNOWN_FUNCTION)
+-- Hidden names do not hide a readable one and do not make it ambiguous
+1
+1
+1
+1
+1
+-- A table that is not a parameterized view is not a table function, whatever it reads
+Code: 46. Unknown table function {db}.{name}. (UNKNOWN_FUNCTION)
+Code: 46. Unknown table function {db}.{name}. (UNKNOWN_FUNCTION)
+-- With a right to see the names of the database the real name is told
+grant SELECT ON default_Hid.HidTab. (ACCESS_DENIED)
+UNKNOWN_TABLE

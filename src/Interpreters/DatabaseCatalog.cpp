@@ -1225,34 +1225,40 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
-VectorWithMemoryTracking<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
+VectorWithMemoryTracking<String> DatabaseCatalog::getVisibleDatabaseNamesCaseInsensitive(const String & database_name, ContextPtr local_context) const
 {
     VectorWithMemoryTracking<String> result;
-    std::lock_guard lock{databases_mutex};
-    for (const auto & [name, _] : databases)
-        if (equalsCaseInsensitive(name, database_name))
-            result.push_back(name);
+    {
+        std::lock_guard lock{databases_mutex};
+        for (const auto & [name, _] : databases)
+            if (equalsCaseInsensitive(name, database_name))
+                result.push_back(name);
+    }
+    std::erase_if(result, [access = local_context->getAccess()](const String & name) { return !access->isDatabaseVisible(name); });
     return result;
 }
 
-VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
+VectorWithMemoryTracking<String> DatabaseCatalog::getVisibleTableNamesCaseInsensitive(
     const String & database_name, const String & table_name, ContextPtr local_context) const
 {
     auto database = tryGetDatabase(database_name);
     if (!database)
         return {};
 
+    const auto access = local_context->getAccess();
+    const bool is_visible_as_written = access->isTableVisible(database_name, table_name);
+
     /// Listing the tables of a remote or data lake catalog is a remote call: only the name as written is tried.
     if (database->isExternal())
-        return {table_name};
+        return is_visible_as_written ? VectorWithMemoryTracking<String>{table_name} : VectorWithMemoryTracking<String>{};
 
-    if (database->isTableExist(table_name, local_context))
+    if (is_visible_as_written && database->isTableExist(table_name, local_context))
         return {table_name};
 
     VectorWithMemoryTracking<String> result;
     /// Names are listed from memory, including tables that are still loading; no table is loaded.
     for (const auto & name : database->getAllTableNames(local_context))
-        if (equalsCaseInsensitive(name, table_name))
+        if (equalsCaseInsensitive(name, table_name) && access->isTableVisible(database_name, name))
             result.push_back(name);
     return result;
 }

@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Common/checkStackSize.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
@@ -111,6 +112,16 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
         return access->isGranted(access_type, target_database, target_table);
 
     return access->isGranted(access_type, target_database, target_table, column_name);
+}
+
+void StorageAlias::checkAccessToReadSources(const ContextPtr & query_context) const
+{
+    checkStackSize();
+    /// The read is denied on the target itself.
+    if (!query_context->getAccess()->isTableVisible(target_database, target_table))
+        return;
+    if (auto target = tryGetTargetTable())
+        checkAccessToReadSourcesOf(target, query_context);
 }
 
 void StorageAlias::checkTargetGrantedIfAlias(
@@ -207,6 +218,16 @@ NameSet StorageAlias::filterColumnsSelectableThroughChain(
 bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
 {
     return !filterColumnsGrantedThroughChain(query_context, access_type, {column_name}).empty();
+}
+
+bool StorageAlias::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    checkStackSize();
+    const auto database = DatabaseCatalog::instance().tryGetDatabase(target_database);
+    if (!database || database->isExternal())
+        return false;
+    const auto target = tryGetTargetTable();
+    return target && target->isAnyVirtualColumnVisible(rights, id);
 }
 
 std::optional<IStorage::ColumnSizeByName> StorageAlias::tryGetColumnSizes(const ContextPtr & query_context) const

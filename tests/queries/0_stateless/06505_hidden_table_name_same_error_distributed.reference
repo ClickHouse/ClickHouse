@@ -1,0 +1,72 @@
+-- A database on a server that does not answer
+2 Code: 46. Unknown table function {database}.some_table. (UNKNOWN_FUNCTION)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant ALTER DELETE ON {database}.some_table. (ACCESS_DENIED)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant ALTER UPDATE ON {database}.some_table. (ACCESS_DENIED)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant CREATE VIEW, DROP VIEW ON {database}.some_table. (ACCESS_DENIED)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant DROP TABLE ON {database}.some_table. (ACCESS_DENIED)
+2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {database}.some_table. (ACCESS_DENIED)
+2 SELECT *\nFROM {database}.some_table(equals(p, 1))
+ACCESS_DENIED: SELECT * FROM %D.%T
+ACCESS_DENIED: SELECT x FROM default.dist_%D ORDER BY x
+ACCESS_DENIED: SELECT x FROM default.dist_%D GROUP BY x
+ACCESS_DENIED: SELECT DISTINCT x FROM default.dist_%D
+ACCESS_DENIED: CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536
+ACCESS_DENIED: CREATE TABLE default.c2 AS %D.%T SETTINGS max_compress_block_size = 65536
+ACCESS_DENIED: CREATE OR REPLACE TABLE %D.%T (x UInt8) ENGINE = Memory
+ACCESS_DENIED: REPLACE TABLE %D.%T (x UInt8) ENGINE = Memory
+ACCESS_DENIED: CREATE OR REPLACE VIEW %D.%T AS SELECT 1
+-- A cluster with a secret
+ACCESS_DENIED: Received from 127: shards
+ACCESS_DENIED: Received from 127: replicas
+ACCESS_DENIED: Received from 127: replicas
+INCOMPATIBLE_COLUMNS: a user with a right on the table
+ACCESS_DENIED: the shards read as the user, but this server reads as the definer, who has no right
+ACCESS_DENIED: the shards do not know the limit of the login
+ACCESS_DENIED: the shards do not know the current role
+-- A temporary table is read instead of a table of the current database
+ok: CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7
+7: SELECT x FROM default.dist_current
+7: SELECT x FROM default.dist_current ORDER BY x
+7: SELECT DISTINCT x FROM default.dist_current
+ok: CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7
+7: SELECT x FROM default.dist_current
+7: SELECT x FROM default.dist_current ORDER BY x
+7: SELECT DISTINCT x FROM default.dist_current
+ok: CREATE TEMPORARY TABLE shadowed (x String) ENGINE = Memory AS SELECT arrayJoin(['10', '2'])
+10 2: SELECT x FROM default.dist_current
+INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current ORDER BY x
+INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current GROUP BY x
+INCOMPATIBLE_COLUMNS: SELECT DISTINCT x FROM default.dist_current
+errors with the internal name of the temporary table: 0
+-- ON CLUSTER and a Replicated database 
+ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
+ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
+-- ON CLUSTER and a Replicated database &ignore_on_cluster_for_replicated_database=1
+ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
+ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
+ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
+ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
+ok: a dictionary that the user can drop
+repl_mt
+repl_view
+-- A dictionary is replaced only with the right to drop it
+CREATE OR REPLACE DICTIONARY %D.%T: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant DROP DICTIONARY ON {database}.{table}. (ACCESS_DENIED)
+REPLACE DICTIONARY %D.%T: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant DROP DICTIONARY ON {database}.{table}. (ACCESS_DENIED)
+CREATE OR REPLACE DICTIONARY %D.%T ON CLUSTER test_shard_localhost: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant DROP DICTIONARY ON {database}.{table}. (ACCESS_DENIED)
+REPLACE DICTIONARY %D.%T ON CLUSTER test_shard_localhost: Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant DROP DICTIONARY ON {database}.{table}. (ACCESS_DENIED)

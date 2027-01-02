@@ -1,0 +1,7 @@
+Buffer	1
+Buffer over a Buffer	2
+IN over itself	1
+JOIN of itself	1
+count() of itself	1
+-- A view that does read the Buffer
+0

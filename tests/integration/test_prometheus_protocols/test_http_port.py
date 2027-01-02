@@ -8,6 +8,8 @@ from .prometheus_test_utils import (
     execute_query_via_http_api,
     execute_range_query_via_http_api,
     get_response_to_http_api,
+    get_response_to_http_api_query,
+    get_response_to_remote_read,
     get_response_to_remote_write,
     receive_protobuf_from_remote_read,
     send_protobuf_to_remote_write,
@@ -250,3 +252,60 @@ def test_main_http_prefixed_and_bare_share_table():
     )
     bare_read = read_metric_names(bare_metric, timestamp, timestamp + 2)
     assert bare_metric in bare_read
+
+
+def test_hidden_table_has_the_same_answer_as_a_missing_one():
+    def get_answers(user):
+        """The status and the text of the answers of write, read and query for each name."""
+        write_request = convert_time_series_to_protobuf([({"__name__": "hidden"}, {1_700_001_700.0: 1.0})])
+        read_request = convert_read_request_to_protobuf("^hidden$", 1_700_001_699.0, 1_700_001_701.0)
+        answers = {"write": [], "read": [], "query": []}
+        for database, table in [
+            ("hidden_db", "hidden_ts"),
+            ("hidden_db", "hidden_mt"),
+            ("hidden_db", "absent_table"),
+            ("absent_db", "hidden_ts"),
+        ]:
+            params = {"user": user, "database": database, "table": table}
+            query_string = "&".join(f"{name}={value}" for name, value in params.items())
+            responses = {
+                "write": get_response_to_remote_write(
+                    node.ip_address, MAIN_HTTP_PORT, f"/any_table/api/v1/write?{query_string}", write_request
+                ),
+                "read": get_response_to_remote_read(
+                    node.ip_address, MAIN_HTTP_PORT, f"/any_table/api/v1/read?{query_string}", read_request
+                ),
+                "query": get_response_to_http_api_query(
+                    node.ip_address, MAIN_HTTP_PORT, "/any_table/api/v1/query", "hidden", params=params
+                ),
+            }
+            for api, response in responses.items():
+                text = "" if response.ok else response.text.replace(database, "{database}").replace(table, "{table}")
+                answers[api].append((response.status_code, text))
+        return answers
+
+    node.query(
+        """
+        CREATE DATABASE hidden_db;
+        CREATE TABLE hidden_db.hidden_ts ENGINE = TimeSeries;
+        CREATE TABLE hidden_db.hidden_mt (x UInt8) ENGINE = MergeTree ORDER BY x;
+        CREATE USER no_grants_user, granted_user IDENTIFIED WITH no_password;
+        GRANT SELECT, INSERT ON hidden_db.* TO granted_user;
+        GRANT SELECT, INSERT ON absent_db.* TO granted_user;
+        GRANT CREATE TEMPORARY TABLE ON *.* TO granted_user;
+        """
+    )
+    try:
+        for api, answers in get_answers("no_grants_user").items():
+            grant = "INSERT" if api == "write" else "SELECT"
+            assert len(set(answers)) == 1, (api, answers)
+            assert answers[0][0] == 403, (api, answers)
+            assert f"necessary to have the grant {grant} ON {{database}}.{{table}}" in answers[0][1], (api, answers)
+
+        # A user who can see the names is told what is wrong with them.
+        for api, answers in get_answers("granted_user").items():
+            assert answers[0][0] in (200, 204), (api, answers)
+            assert "UNKNOWN_TABLE" in answers[2][1], (api, answers)
+            assert "UNKNOWN_DATABASE" in answers[3][1], (api, answers)
+    finally:
+        node.query("DROP USER no_grants_user, granted_user; DROP DATABASE hidden_db;")

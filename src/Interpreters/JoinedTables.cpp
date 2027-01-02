@@ -1,5 +1,6 @@
 #include <Interpreters/JoinedTables.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Core/Settings.h>
 
 #include <Interpreters/Context.h>
@@ -158,7 +159,8 @@ StoragePtr JoinedTables::getLeftTableStorage()
     StorageID table_id = StorageID::createEmpty();
     if (left_db_and_table)
     {
-        table_id = context->resolveStorageID(StorageID(left_db_and_table->database, left_db_and_table->table, left_db_and_table->uuid));
+        table_id = context->resolveStorageIDCheckingAccess(
+            StorageID(left_db_and_table->database, left_db_and_table->table, left_db_and_table->uuid), Context::ResolveAll, AccessType::SELECT);
     }
     else /// If the table is not specified - use the table `system.one`.
     {

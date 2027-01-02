@@ -71,9 +71,10 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
             resolve_table_type = Context::ResolveExternal;
         else if (query_ptr->as<ASTShowCreateTableQuery>())
             resolve_table_type = Context::ResolveAll;
-        auto table_id = getContext()->resolveStorageID(*show_query, resolve_table_type);
-
         bool is_dictionary = static_cast<bool>(query_ptr->as<ASTShowCreateDictionaryQuery>());
+
+        auto table_id = getContext()->resolveStorageIDCheckingAccess(
+            *show_query, resolve_table_type, is_dictionary ? AccessType::SHOW_DICTIONARIES : AccessType::SHOW_COLUMNS);
 
         /// Access is checked on the *requested* identifier, before any lookup or hinting. This is what
         /// bounds the "Maybe you meant ...?" hint: it appears only when the user's grant covers the
@@ -82,12 +83,8 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
         /// this check denies it first and no hint is produced (covered by
         /// `04611_show_create_hint_object_level_grant`).
         ///
-        /// This narrower contract is deliberate. `SELECT` resolves the name during analysis, before its
-        /// access check, so it does surface a hint (and, for an existing but hidden object, distinguishes
-        /// it from a missing name) even under an object-level grant. `SHOW CREATE` must not behave as
-        /// such an existence oracle: checking access on the requested name first means an existing but
-        /// hidden object and a missing name are both reported as `ACCESS_DENIED` and stay
-        /// indistinguishable to a user who is not granted on that name.
+        /// `SHOW CREATE` must not behave as an existence oracle: a hidden object, a missing name and a missing
+        /// database are all reported as `ACCESS_DENIED` to a user who is not granted on that name.
         if (is_dictionary)
             getContext()->checkAccess(AccessType::SHOW_DICTIONARIES, table_id);
         else

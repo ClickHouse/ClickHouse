@@ -1,3 +1,4 @@
+#include <Access/ContextAccess.h>
 #include <Backups/BackupSettings.h>
 #include <Backups/RestoreSettings.h>
 #include <Core/Settings.h>
@@ -166,7 +167,12 @@ std::optional<String> getInheritedEngineName(const ASTCreateQuery & create, Cont
     if (create.as_table.empty())
         return {};
 
-    auto database = DatabaseCatalog::instance().tryGetDatabase(context->resolveDatabase(create.as_database));
+    /// `InterpreterCreateQuery` denies a source that the user has no right on, whether or not it exists.
+    const auto as_database = context->resolveDatabase(create.as_database);
+    if (!context->getAccess()->isTableVisible(as_database, create.as_table))
+        return {};
+
+    auto database = DatabaseCatalog::instance().tryGetDatabase(as_database);
     if (!database)
         return {};
 
@@ -207,8 +213,9 @@ std::optional<String> getTableStorageName(const ASTCreateQuery & create, Context
     if (auto inherited_engine = getInheritedEngineName(create, context))
         return inherited_engine;
 
-    if (auto engine_name = InterpreterCreateQuery::getDatabaseDefaultTableEngineName(create, context); !engine_name.empty())
-        return engine_name;
+    if (create.as_table.empty() && context->getAccess()->isDatabaseVisible(context->resolveDatabase(create.getDatabase())))
+        if (auto engine_name = InterpreterCreateQuery::getDatabaseDefaultTableEngineName(create, context); !engine_name.empty())
+            return engine_name;
 
     auto default_engine = context->getSettingsRef()[Setting::default_table_engine];
     if (default_engine == DefaultTableEngine::None)

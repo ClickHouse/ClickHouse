@@ -5250,7 +5250,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if ((create.replace_table || create.create_or_replace || create.replace_view) && !create.isTemporary())
     {
         String database_name = getContext()->resolveDatabase(create.getDatabase());
-        if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
+        /// Without the privileges above the query is refused, and the lookup could tell about a table that the user does not see.
+        auto required_before = required_access;
+        required_before.replaceEmptyDatabase(database_name);
+        auto database = getContext()->getAccess()->isGranted(required_before) ? DatabaseCatalog::instance().tryGetDatabase(database_name) : nullptr;
+        if (database)
             if (auto table = database->tryGetTable(create.getTable(), getContext());
                 table && (!create.replace_view || canBeReplacedByView(*table)))
                 required_access.emplace_back(getDropAccessType(*table), database_name, create.getTable());

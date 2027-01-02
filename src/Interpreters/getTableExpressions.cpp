@@ -1,4 +1,5 @@
 #include <Interpreters/getTableExpressions.h>
+#include <Access/Common/AccessFlags.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
@@ -167,7 +168,8 @@ static NamesAndTypesList getColumnsFromTableExpression(
     }
     else if (table_expression.database_and_table_name)
     {
-        auto table_id = context->resolveStorageID(table_expression.database_and_table_name);
+        auto table_id = context->resolveStorageIDCheckingAccess(
+            table_expression.database_and_table_name, Context::ResolveAll, AccessType::SELECT);
         const auto & table = DatabaseCatalog::instance().getTable(table_id, context);
         auto table_metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
         const auto & columns = table_metadata_snapshot->getColumns();

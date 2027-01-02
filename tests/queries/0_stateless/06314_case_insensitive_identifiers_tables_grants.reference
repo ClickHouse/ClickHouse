@@ -27,8 +27,8 @@ BAD_ARGUMENTS
 1
 -- column grant: a non-granted column is denied
 ACCESS_DENIED
--- the exact lower-case table (no grant) hides the granted mixed-case sibling
-ACCESS_DENIED
+-- the exact lower-case table (no grant) does not hide the granted mixed-case sibling
+0
 -- SQL SECURITY DEFINER view body is read as written; the view resolves ignoring case
 3
 -- USE does not match a database ignoring case

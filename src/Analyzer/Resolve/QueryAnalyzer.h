@@ -494,6 +494,9 @@ private:
     /// being replaced with type-only placeholders. See evaluateScalarSubqueryIfNeeded.
     bool table_function_arguments_in_resolve_process = false;
 
+    /// The left operand of the `IN` whose arguments are being resolved. A table is never valid there, so an unknown name is a column.
+    QueryTreeNodePtr in_left_operand_in_resolve_process;
+
     /// True while a parameterized view argument value is resolved: a scalar subquery there must
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.
     bool parameterized_view_arguments_in_resolve_process = false;

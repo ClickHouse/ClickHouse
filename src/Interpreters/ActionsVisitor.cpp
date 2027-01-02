@@ -3,6 +3,7 @@
 
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
+#include <Access/Common/AccessFlags.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 
@@ -1500,8 +1501,9 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
             }
             else if (identifier && (functionIsJoinGet(node.name) || functionIsDictGet(node.name)) && arg == 0)
             {
-                auto table_id = identifier->getTableId();
-                table_id = data.getContext()->resolveStorageID(table_id, Context::ResolveOrdinary);
+                const AccessType access_if_hidden = functionIsDictGet(node.name) ? AccessType::dictGet : AccessType::SHOW_TABLES;
+                auto table_id = data.getContext()->resolveStorageIDCheckingAccess(
+                    identifier->getTableId(), Context::ResolveOrdinary, access_if_hidden);
                 auto column_string = ColumnString::create();
                 column_string->insert(table_id.getDatabaseName() + "." + table_id.getTableName());
                 ColumnConstPtr column = ColumnConst::create(std::move(column_string), 1);
@@ -1753,7 +1755,7 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
         ///  and the table has the type Set (a previously prepared set).
         if (identifier)
         {
-            auto table_id = data.getContext()->resolveStorageID(right_in_operand);
+            auto table_id = data.getContext()->resolveStorageIDCheckingAccess(right_in_operand, Context::ResolveAll, AccessType::SELECT);
             StoragePtr table = DatabaseCatalog::instance().tryGetTable(table_id, data.getContext());
 
             if (table)

@@ -572,6 +572,22 @@ public:
         }
     }
 
+    /// Whether `flags_` are granted on the last name or on any name below it.
+    template <typename... Args>
+    [[nodiscard]] bool isGrantedOnAnyChild(const AccessFlags & flags_, std::string_view name, const Args &... subnames) const
+    {
+        if (min_flags_with_children.contains(flags_))
+            return true;
+        if (!max_flags_with_children.contains(flags_))
+            return false;
+
+        const auto node = tryGetLeaf(name, static_cast<Level>(level + 1));
+        if constexpr (sizeof...(Args) == 0)
+            return node.max_flags_with_children.contains(flags_);
+        else
+            return node.isGrantedOnAnyChild(flags_, subnames...);
+    }
+
     /// Collects the names that start with the last name and have an explicit grant of `flags_`, i.e. a grant that
     /// gives `flags_` the name does not inherit from its enclosing level.
     template <typename... Args>
@@ -1781,6 +1797,11 @@ bool AccessRights::isGrantedInherited(const AccessFlags & flags, std::string_vie
     if (!root)
         return flags.isEmpty();
     return root->isGrantedInherited(flags, database, table, column);
+}
+
+bool AccessRights::isGrantedOnAnyColumn(const AccessFlags & flags, std::string_view database, std::string_view table) const
+{
+    return root && root->isGrantedOnAnyChild(flags, database, table);
 }
 
 Strings AccessRights::getColumnsWithExplicitGrantAndPrefix(

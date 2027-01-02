@@ -114,6 +114,52 @@ BlockIO InterpreterUpdateQuery::execute()
     /// mask - stays a real update requiring ALTER UPDATE. The shortcut applies only when `_row_exists`
     /// is the hidden virtual marker; on an engine where it is an ordinary physical column it is a normal
     /// update. Resolve the table best-effort (null for a non-local ON CLUSTER target) and fail closed.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so `metadata` is not consulted then.
+    auto get_required_access = [&](InterpreterAlterQuery::RowExistsColumnKind row_exists_column_kind, const StorageMetadataHandle & metadata)
+    {
+        bool deletes_via_row_exists = false;
+        bool updates_columns = false;
+        for (const ASTPtr & assignment_ast : update_query.assignments->children)
+        {
+            const bool is_lightweight_delete_assignment = isLightweightDeleteAssignment(assignment_ast->as<const ASTAssignment &>());
+            if (!is_lightweight_delete_assignment
+                || row_exists_column_kind != InterpreterAlterQuery::RowExistsColumnKind::LightweightDeleteMarker)
+                updates_columns = true;
+            if (is_lightweight_delete_assignment && row_exists_column_kind != InterpreterAlterQuery::RowExistsColumnKind::Regular)
+                deletes_via_row_exists = true;
+        }
+
+        AccessRightsElements required_access;
+        if (deletes_via_row_exists)
+            required_access.emplace_back(AccessType::ALTER_DELETE, update_query.getDatabase(), update_query.getTable());
+        if (updates_columns)
+            required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
+
+        /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+        const ASTs expressions = InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
+            update_query.assignments->children, update_query.predicate, row_exists_column_kind);
+        const Names columns_read = getColumnsReadByExpressionsOverTable(
+            expressions,
+            StorageID(update_query.getDatabase(), update_query.getTable()),
+            update_query.cluster.empty() ? metadata : StorageMetadataHandle{},
+            getContext());
+        if (!columns_read.empty())
+            required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
+        if (mayReadAnyColumn(expressions, getContext()))
+            required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable());
+        return required_access;
+    };
+
+    if (update_query.uuid == UUIDHelpers::Nil && (update_query.database || !getContext()->getCurrentDatabase().empty()))
+    {
+        const auto name = getContext()->resolveStorageName(update_query, Context::ResolveOrdinary);
+        if (!getContext()->getAccess()->isTableVisible(name.database_name, name.table_name))
+        {
+            update_query.setDatabase(name.database_name);
+            getContext()->checkAccess(get_required_access(InterpreterAlterQuery::RowExistsColumnKind::Unknown, {}));
+        }
+    }
+
     StoragePtr table_for_access;
     auto resolved_table_id = getContext()->tryResolveStorageID(update_query, Context::ResolveOrdinary);
     if (resolved_table_id)
@@ -124,41 +170,10 @@ BlockIO InterpreterUpdateQuery::execute()
         update_query.setDatabase(resolved_table_id.database_name);
         table_for_access = DatabaseCatalog::instance().tryGetTable(resolved_table_id, getContext());
     }
-    const auto row_exists_column_kind = InterpreterAlterQuery::getRowExistsColumnKind(table_for_access, getContext());
 
-    bool deletes_via_row_exists = false;
-    bool updates_columns = false;
-    for (const ASTPtr & assignment_ast : update_query.assignments->children)
-    {
-        const bool is_lightweight_delete_assignment = isLightweightDeleteAssignment(assignment_ast->as<const ASTAssignment &>());
-        if (!is_lightweight_delete_assignment
-            || row_exists_column_kind != InterpreterAlterQuery::RowExistsColumnKind::LightweightDeleteMarker)
-            updates_columns = true;
-        if (is_lightweight_delete_assignment && row_exists_column_kind != InterpreterAlterQuery::RowExistsColumnKind::Regular)
-            deletes_via_row_exists = true;
-    }
-
-    AccessRightsElements required_access;
-    if (deletes_via_row_exists)
-        required_access.emplace_back(AccessType::ALTER_DELETE, update_query.getDatabase(), update_query.getTable());
-    if (updates_columns)
-        required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
-
-    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
-    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
-    const ASTs expressions = InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
-        update_query.assignments->children, update_query.predicate, row_exists_column_kind);
-    const Names columns_read = getColumnsReadByExpressionsOverTable(
-        expressions,
-        StorageID(update_query.getDatabase(), update_query.getTable()),
-        table_for_access && update_query.cluster.empty()
-            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
-            : StorageMetadataHandle{},
-        getContext());
-    if (!columns_read.empty())
-        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
-    if (mayReadAnyColumn(expressions, getContext()))
-        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable());
+    AccessRightsElements required_access = get_required_access(
+        InterpreterAlterQuery::getRowExistsColumnKind(table_for_access, getContext()),
+        table_for_access ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{});
 
     if (!update_query.cluster.empty())
     {

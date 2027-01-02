@@ -1,0 +1,148 @@
+-- Buffer
+SELECT * FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT count() FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM loop(%T) LIMIT 1
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM loop(%T)
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+CREATE VIEW v_%T AS SELECT * FROM loop(%T)
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+INSERT INTO %T SETTINGS async_insert = 0 VALUES (1, [1])
+    INSERT ON {db}.{source}. (ACCESS_DENIED)
+INSERT INTO %T SETTINGS async_insert = 1, wait_for_async_insert = 1 VALUES (1, [1])
+    INSERT ON {db}.{source}: While executing WaitForAsyncInsert. (ACCESS_DENIED)
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = '%T'
+    x	UInt8 arr	Array(UInt8)
+SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'
+    0	0
+DESCRIBE TABLE %T
+    x	UInt8					 arr	Array(UInt8)					
+-- Buffer behind an Alias, a materialized view and a table that is not loaded yet
+SELECT * FROM %T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM default_lazy.%T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+-- Buffer behind a Merge
+SELECT * FROM merge(currentDatabase(), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(currentDatabase(), '^%T$') PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(currentDatabase(), '^%T$') SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(currentDatabase(), '^%T$') FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM merge(currentDatabase(), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$') PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$') SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge(REGEXP('^default$'), '^%T$') FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM merge(REGEXP('^default$'), '^%T$')
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T SAMPLE 1 / 2
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM merge_%T FINAL
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM merge_%T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+-- Distributed with a shard on this server
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1, skip_unavailable_shards = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT * FROM %T SETTINGS prefer_localhost_replica = 1, skip_unavailable_shards = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM %T SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T ORDER BY x SETTINGS prefer_localhost_replica = 1
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T WHERE x IN (SELECT x FROM %T) SETTINGS prefer_localhost_replica = 1, distributed_product_mode = 'local'
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+-- Merge
+SELECT * FROM %T
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT count() FROM %T
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT * FROM %T PREWHERE x
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT * FROM %T FINAL
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT * FROM loop(%T) LIMIT 1
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM %T
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+EXPLAIN SELECT * FROM loop(%T)
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+CREATE VIEW v_%T AS SELECT * FROM loop(%T)
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+INSERT INTO %T VALUES (1, [1])
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+INSERT INTO %T SELECT x, arr FROM plain SETTINGS distributed_foreground_insert = 1
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
+SELECT name, type, data_compressed_bytes FROM system.columns WHERE database = currentDatabase() AND table = '%T'
+    x	UInt8	0 arr	Array(UInt8)	0
+SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'
+    0	0
+DESCRIBE TABLE %T
+    x	UInt8					 arr	Array(UInt8)					
+-- A user who can read that table is denied on its source
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+-- Tables that the user can read
+SELECT * FROM merge(currentDatabase(), '^plain$') PREWHERE x: 1	[1]
+SELECT * FROM loop(plain) LIMIT 2: 1	[1] 1	[1]
+-- A user with a right on the sources
+SELECT count() FROM buffer_hid_mt: 1
+SELECT count() FROM merge_buffer_hid_mt: 1
+SELECT count() FROM dist_hid_mt: 1
+SELECT x FROM dist_type_hid_mt ORDER BY x: (INCOMPATIBLE_COLUMNS)
+SELECT count() FROM buffer_hid_mem: 1
+SELECT count() FROM merge_buffer_hid_mem: 1
+SELECT count() FROM dist_hid_mem: 1
+SELECT x FROM dist_type_hid_mem ORDER BY x: (INCOMPATIBLE_COLUMNS)
+SELECT count() FROM buffer_hid_log: 1
+SELECT count() FROM merge_buffer_hid_log: 1
+SELECT count() FROM dist_hid_log: 1
+SELECT x FROM dist_type_hid_log ORDER BY x: (INCOMPATIBLE_COLUMNS)
+SELECT count() FROM buffer_hid_absent: 0
+SELECT count() FROM merge_buffer_hid_absent: 0
+SELECT count() FROM dist_hid_absent: (UNKNOWN_TABLE)
+SELECT x FROM dist_type_hid_absent ORDER BY x: (UNKNOWN_TABLE)
+SELECT count() FROM buffer_nodb_mt: 0
+SELECT count() FROM merge_buffer_nodb_mt: 0
+SELECT count() FROM dist_nodb_mt: (UNKNOWN_DATABASE)
+SELECT x FROM dist_type_nodb_mt ORDER BY x: (UNKNOWN_DATABASE)
+SELECT count() FROM nested_buffer_hid_mt: 1
+SELECT * FROM loop(buffer_hid_mt) LIMIT 2: 1	[1] 1	[1]
+SELECT count() FROM merge_hid: 3
+SELECT count() FROM merge_nodb: (UNKNOWN_DATABASE)

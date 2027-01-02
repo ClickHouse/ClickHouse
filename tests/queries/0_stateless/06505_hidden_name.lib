@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+
+# Compares the answers for a hidden table with the answers for a missing table and for a table of a missing database.
+
+# shellcheck source=./06505_parallel_http_queries.lib
+. "$CUR_DIR"/06505_parallel_http_queries.lib
+
+own="${CLICKHOUSE_DATABASE}"
+hid="${CLICKHOUSE_DATABASE}_hid"
+absent_db="${CLICKHOUSE_DATABASE}_nodb"
+u="${CLICKHOUSE_TEST_UNIQUE_NAME}"
+
+separator="~~~ the end of an answer ~~~"
+
+# The current database and more settings of the requests.
+current_database="$own"
+settings=""
+
+# answers USER TEMPLATE NAME...
+# Runs the statement for each 'database table' name and prints the answers, one per line, or 'ok' for an empty one. %D and %T of
+# the template are the database and the table; in the answers they are replaced with {name}.
+function answers()
+{
+    local user=$1 template=$2 name db table query args=() line n=0 answer=""
+    shift 2
+    local names=("$@")
+    for name in "${names[@]}"
+    do
+        read -r db table <<< "$name"
+        query=${template//%D/$db}
+        query=${query//%T/$table}
+        args+=(${args:+--next} -sS "${CLICKHOUSE_URL/database=$own/database=$current_database}&user=$user&allow_experimental_time_series_table=1&enable_lightweight_update=1$settings" --data-binary "$query" -w "\n$separator\n")
+    done
+    ${CLICKHOUSE_CURL} "${args[@]}" 2>&1 | while IFS= read -r line
+    do
+        if [[ "$line" == "$separator" ]]
+        then
+            read -r db table <<< "${names[$n]}"
+            # shellcheck disable=SC2001
+            answer=$(sed "s/ (version .*//; s/_subquery[0-9]*/_subquery/" <<< "$answer")
+            [[ -n "$table" ]] && answer=${answer//$table/{table\}}
+            answer=${answer//$db/{database\}}
+            echo "${answer:-ok}"
+            answer=""
+            n=$((n + 1))
+        elif [[ -n "$line" ]]
+        then
+            answer+="$line"
+        fi
+    done
+}
+
+# The code of an error, or the result.
+function code()
+{
+    grep -o -E '\([A-Z_]+\)$' <<< "$1" | tr -d '()' | grep . || echo "$1"
+}
+
+# compare USER TEMPLATE NAME...: one line if the whole answers for all the names are equal, or the different answers.
+function compare()
+{
+    local user=$1 template=$2 all distinct
+    shift 2
+    all=$(answers "$user" "$template" "$@")
+    distinct=$(sort -u <<< "$all")
+    if [[ $(wc -l <<< "$distinct") != 1 ]]
+    then
+        echo "DIFFERENT: $template"
+        paste -d'|' <(printf '    %s \n' "${@#"$CLICKHOUSE_DATABASE"_}") - <<< "$all"
+    elif grep -q -E 'MergeTree|Memory|TimeSeries|[0-9a-f]{8}-[0-9a-f]{4}|/store/|/data/' <<< "$distinct"
+    then
+        echo "TELLS ABOUT THE OBJECT: $template: $distinct"
+    else
+        echo "$(code "$distinct"): $template"
+    fi
+}
+
+# same USER TEMPLATE [HIDDEN_TABLE]...: compares the hidden tables, a missing table and a table of a missing database.
+function same()
+{
+    local user=$1 template=$2 names=() table
+    shift 2
+    [[ $# == 0 ]] && set -- hid_mt
+    for table in "$@"
+    do
+        names+=("$hid $table")
+    done
+    start compare "$user" "$template" "${names[@]}" "$hid absent_table" "$absent_db $1"
+}
+
+function same_database()
+{
+    start compare "$1" "$2" "$hid" "$absent_db"
+}
+
+# codes USER TEMPLATE [TABLE]: the answers for a table, for a missing table and for a table of a missing database.
+function codes()
+{
+    local user=$1 template=$2 table=${3:-hid_mt} answer result=""
+    while IFS= read -r answer
+    do
+        result+="$(code "$answer") | "
+    done < <(answers "$user" "$template" "$hid $table" "$hid absent_table" "$absent_db $table")
+    echo "${result% | }: $template"
+}
+
+# result USER TEMPLATE NAME [DESCRIPTION]
+function result()
+{
+    echo "$(code "$(answers "$1" "$2" "$3")"): ${4:-$2}"
+}
+
+function check_hidden_tables()
+{
+    section "Nothing hidden was changed"
+    finish
+    ${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT name FROM system.tables WHERE database = '$hid' AND name LIKE 'hid%' ORDER BY name"
+}

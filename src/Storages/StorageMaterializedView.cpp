@@ -15,7 +15,10 @@
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/queryNormalization.h>
 
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
+#include <Access/User.h>
 #include <Compression/CompressionFactory.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
@@ -55,6 +58,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/Pipe.h>
+#include <Common/CurrentThread.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/randomSeed.h>
@@ -565,15 +569,24 @@ QueryProcessingStage::Enum StorageMaterializedView::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
-    const auto target_metadata = getTargetTable()->getInMemoryMetadataPtr(local_context, false);
-    return getTargetTable()->getQueryProcessingStage(local_context, to_stage, getTargetTable()->getStorageSnapshot(target_metadata, local_context), query_info);
+    /// A `Merge` asks also for a view that it does not read, so only the read reports a target that is hidden or cannot be looked up.
+    const auto target = tryGetVisibleTargetTable(local_context);
+    if (!target)
+        return QueryProcessingStage::FetchColumns;
+
+    const auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
+    return target->getQueryProcessingStage(
+        getContextForTargetSources(*target, local_context),
+        to_stage,
+        target->getStorageSnapshot(target_metadata, local_context),
+        query_info);
 }
 
 StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const
 {
     auto base_metadata = IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto target = tryGetTargetTable();
+    auto target = tryGetVisibleTargetTable(query_context);
     if (!target)
         return base_metadata;
 
@@ -1473,21 +1486,207 @@ bool StorageMaterializedView::canCreateOrDropOtherTables() const
     return refresher && refresher->canCreateOrDropOtherTables();
 }
 
+static ContextPtr getQueryContextOr(ContextPtr context)
+{
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        return query_context;
+    return context;
+}
+
 StoragePtr StorageMaterializedView::getTargetTable() const
 {
     checkStackSize();
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs;
+    if (isTargetInExternalDatabase())
+    {
+        hide_logs.emplace();
+        const auto context = getQueryContextOr(getContext());
+        if (isTargetHiddenFromInsert(context))
+            getContextForTarget(context)->checkAccess(AccessType::SELECT, getTargetTableId());
+    }
     return DatabaseCatalog::instance().getTable(getTargetTableId(), getContext());
 }
 
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs;
+    if (isTargetInExternalDatabase())
+    {
+        hide_logs.emplace();
+        if (isTargetHiddenFromInsert(getQueryContextOr(getContext())))
+            return nullptr;
+    }
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+}
+
+StoragePtr StorageMaterializedView::tryGetVisibleTargetTable(ContextPtr local_context) const
+{
+    checkStackSize();
+    if (isTargetHidden(local_context ? local_context : getQueryContextOr(getContext())))
+        return nullptr;
+    const bool is_external = isTargetInExternalDatabase();
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs;
+    if (is_external)
+        hide_logs.emplace();
+    try
+    {
+        return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+    }
+    catch (...)
+    {
+        /// Any error of an external database can tell the address of its server to a user who only sees the view:
+        /// `Connection` adds the address also to the memory limit of this query.
+        /// The database can be dropped or replaced during the lookup.
+        if (!is_external && !isTargetInExternalDatabase())
+            throw;
+        return nullptr;
+    }
+}
+
+bool StorageMaterializedView::isTargetInExternalDatabase() const
+{
+    const auto database = DatabaseCatalog::instance().tryGetDatabase(getTargetTableId().database_name);
+    return database && database->isExternal();
+}
+
+static bool readsFromOtherTablesOrIsMaterializedView(const IStorage & table)
+{
+    return table.readsFromOtherTables() || table.as<StorageMaterializedView>();
+}
+
+bool StorageMaterializedView::targetReadsFromOtherTables(const ContextPtr & local_context) const
+{
+    const auto target = tryGetVisibleTargetTable(local_context);
+    return target && readsFromOtherTablesOrIsMaterializedView(*target);
+}
+
+ContextPtr StorageMaterializedView::getContextForTargetSources(const IStorage & target, const ContextPtr & local_context) const
+{
+    return readsFromOtherTablesOrIsMaterializedView(target) ? getContextForTarget(local_context) : local_context;
+}
+
+ContextPtr StorageMaterializedView::getContextForTarget(const ContextPtr & local_context) const
+{
+    /// The override also looks up the target table, whose name is not checked yet.
+    const auto metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
+    /// This also runs for a view that a `Merge` matches but does not read, so only the read of the view reports a missing definer.
+    if (metadata->sql_security_type == SQLSecurityType::DEFINER && metadata->definer
+        && !local_context->getAccessControl().find<User>(*metadata->definer))
+        return local_context;
+    return metadata->getSQLSecurityOverriddenContext(local_context);
+}
+
+bool StorageMaterializedView::isTargetAccessChecked(const ContextPtr & local_context) const
+{
+    const auto metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
+    return !has_inner_table && metadata->sql_security_type;
+}
+
+bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) const
+{
+    if (!isTargetAccessChecked(local_context))
+        return false;
+
+    const auto metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
+    if (metadata->sql_security_type == SQLSecurityType::NONE)
+        return false;
+
+    /// Only the rights, not the context of the definer: it is expensive, and it throws e.g. when the default database
+    /// of the definer does not exist. That must not break a query that only lists the view.
+    auto access = local_context->getAccess();
+    const auto & access_control = local_context->getAccessControl();
+    if (const auto definer_id = metadata->definer ? access_control.find<User>(*metadata->definer) : std::nullopt)
+    {
+        const ContextAccessParams params(
+            definer_id, /* full_access_= */ false, /* use_default_roles_= */ true, /* current_roles_= */ nullptr, /* external_roles_= */ nullptr,
+            /* authentication_grants_= */ nullptr, local_context->getGlobalContext()->getSettingsRef(), /* current_database_= */ "", ClientInfo{},
+            /* initial_user_id_= */ std::nullopt);
+        access = std::make_shared<const ContextAccessWrapper>(access_control.getContextAccess(params), local_context);
+    }
+
+    const auto rights = access->getAccessRightsWithImplicit();
+    const auto target_id = getTargetTableId();
+    /// A read uses the columns of the target by the names of the columns of this view.
+    if (!isAnyColumnVisible(*rights, target_id))
+        return true;
+    if (isTargetInExternalDatabase())
+        return false;
+    /// The target can be another view, with other columns than this one.
+    const auto target = DatabaseCatalog::instance().tryGetTable(target_id, getContext());
+    return target && !target->isAnyColumnVisible(*rights, target_id);
+}
+
+bool StorageMaterializedView::isTargetHiddenFromInsert(const ContextPtr & local_context) const
+{
+    if (!isTargetHidden(local_context))
+        return false;
+
+    /// The query of the view can return columns with other names than the columns of the view.
+    const auto target_id = getTargetTableId();
+    const CurrentThread::HideLogsFromClientScope hide_logs;
+    try
+    {
+        const auto context = getContextForTarget(local_context);
+        const auto rights = context->getAccess()->getAccessRightsWithImplicit();
+        if (!rights->isGrantedOnAnyColumn(AccessType::INSERT, target_id.database_name, target_id.table_name))
+            return true;
+        const auto target = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(target_id, context));
+        return !target || !target->isGrantedOnAnyColumn(AccessType::INSERT, target_id, context);
+    }
+    catch (...)
+    {
+        /// Ok: the caller reports a missing right. The error, also in the logs that a client asks for, can tell the address
+        /// of a server, and the grant can name a column that does not exist.
+        return true;
+    }
+}
+
+bool StorageMaterializedView::isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    return IStorage::isAnyColumnVisible(rights, id) && (isAnyOwnColumnVisible(rights, id) || isAnyVirtualColumnVisible(rights, id));
+}
+
+bool StorageMaterializedView::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    checkStackSize();
+    if (isTargetInExternalDatabase())
+        return false;
+    const auto target = DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+    return target && target->isAnyVirtualColumnVisible(rights, id);
+}
+
+void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
+{
+    if (isTargetHiddenFromInsert(local_context))
+        getContextForTarget(local_context)->checkAccess(AccessType::INSERT, getTargetTableId());
+    /// A lookup that fails is reported here, because the write of an asynchronous insert can come after the query has returned.
+    if (isTargetInExternalDatabase())
+        tryGetTargetTable();
+}
+
+void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
+{
+    /// The names behind the target are checked with the rights of the definer, so this user is checked first.
+    /// The error of an external database can tell the address of its server.
+    if (!has_inner_table
+        && (isTargetHidden(local_context) || isTargetInExternalDatabase() || targetReadsFromOtherTables(local_context)))
+        checkSourceNamesCanBeTold(local_context);
+
+    if (isTargetAccessChecked(local_context))
+    {
+        if (isTargetHidden(local_context))
+            getContextForTarget(local_context)->checkAccess(AccessType::SELECT, getTargetTableId());
+        if (const auto target = tryGetTargetTable())
+            checkAccessToReadSourcesOf(target, getContextForTarget(local_context));
+    }
+    else if (const auto target = tryGetTargetTable())
+        target->checkAccessToReadSources(getContextForTargetSources(*target, local_context));
 }
 
 Strings StorageMaterializedView::getDataPaths() const
 {
-    if (auto table = tryGetTargetTable())
+    if (auto table = tryGetVisibleTargetTable())
         return table->getDataPaths();
     return {};
 }

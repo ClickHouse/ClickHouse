@@ -7,8 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The validation of the custom key for parallel replicas must not reveal a table the user cannot see: it used to
 # reject `x IN secret.target` with `BAD_ARGUMENTS` when the table `secret.target` existed, without checking that
 # the user had access to it. Now a table that the user cannot see is left to the analyzer, which handles it the
-# same way as in an ordinary filter `WHERE x IN secret.target`: with `ACCESS_DENIED` if the table exists and with
-# `UNKNOWN_IDENTIFIER` if it does not. A user who can see the table still gets `BAD_ARGUMENTS`.
+# same way as in an ordinary filter `WHERE x IN secret.target`: with `ACCESS_DENIED`, whether the table exists or
+# not. A user who can see the table still gets `BAD_ARGUMENTS`.
 
 SECRET_DB="${CLICKHOUSE_DATABASE}_secret"
 USER="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"

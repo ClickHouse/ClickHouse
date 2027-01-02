@@ -206,10 +206,11 @@ public:
     DatabasePtr getDatabase(const String & database_name, ContextPtr local_context) const;
 
     /// Real names of the databases whose name is equal to `database_name` ignoring ASCII case.
-    VectorWithMemoryTracking<String> getDatabaseNamesCaseInsensitive(const String & database_name) const;
+    /// This method and the next one return only names that the user of `local_context` may see.
+    VectorWithMemoryTracking<String> getVisibleDatabaseNamesCaseInsensitive(const String & database_name, ContextPtr local_context) const;
 
     /// The name as written if the table exists or the database lists tables remotely, else the table names equal ignoring ASCII case.
-    VectorWithMemoryTracking<String> getTableNamesCaseInsensitive(const String & database_name, const String & table_name, ContextPtr local_context) const;
+    VectorWithMemoryTracking<String> getVisibleTableNamesCaseInsensitive(const String & database_name, const String & table_name, ContextPtr local_context) const;
 
     /// For all of the following methods database_name in table_id must be not empty (even for temporary tables).
     void assertTableDoesntExist(const StorageID & table_id, ContextPtr context) const;

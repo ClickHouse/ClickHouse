@@ -6,12 +6,12 @@ ACCESS_DENIED
 -- The token does not find the session of the full credential
 SESSION_NOT_FOUND
 -- With the same session_id, the token gets its own session without the temporary table
-UNKNOWN_TABLE
+ACCESS_DENIED
 -- A method with the same GRANTS clause reattaches to the token's session
-UNKNOWN_TABLE
+ACCESS_DENIED
 -- The session of the full credential still has the temporary table
 CANARY
 -- A method with a different GRANTS clause gets its own session
 CANARY
 -- The token does not see the temporary table of a method with a different GRANTS clause
-UNKNOWN_TABLE
+ACCESS_DENIED

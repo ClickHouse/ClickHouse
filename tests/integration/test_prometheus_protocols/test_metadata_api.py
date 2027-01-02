@@ -216,6 +216,8 @@ def test_metadata_requires_show_columns():
     node.query("CREATE USER metadata_reader IDENTIFIED BY 'password'")
     try:
         node.query("GRANT CREATE TEMPORARY TABLE ON *.* TO metadata_reader")
+        # Without a right to see the table the request is denied before it is looked up.
+        node.query("GRANT SHOW TABLES ON default.prometheus TO metadata_reader")
         params = {"user": "metadata_reader", "password": "password"}
         error = get_bad_data_from_api("/api/v1/metadata", params=params)["error"]
         assert "Not enough privileges" in error, error

@@ -137,8 +137,11 @@ run_low --multiquery <<EOF
 CREATE TABLE ${db}.b_later_present (s String, secret_present String) ENGINE = Buffer(${victim_db}, later, 1, 3600, 7200, 1000000, 2000000, 100000000, 200000000);
 CREATE TABLE ${db}.b_later_absent (s String, secret_absent String) ENGINE = Buffer(${victim_db}, later, 1, 3600, 7200, 1000000, 2000000, 100000000, 200000000);
 EOF
+# Rows are buffered for a missing destination only when the user has a right on its name.
+${CH} --query "GRANT INSERT ON ${victim_db}.later TO ${low}"
 run_low --async-insert 0 --query "INSERT INTO ${db}.b_later_present VALUES ('p', 'x')"
 run_low --async-insert 0 --query "INSERT INTO ${db}.b_later_absent VALUES ('a', 'x')"
+${CH} --query "REVOKE INSERT ON ${victim_db}.later FROM ${low}"
 ${CH} --query "CREATE TABLE ${victim_db}.later (s String, secret_present String) ENGINE = MergeTree ORDER BY s"
 # Both flushes run as low, so low's client gets the error logged for dropping its batch, but nothing about the columns.
 present=$(run_low --query "OPTIMIZE TABLE ${db}.b_later_present" 2>&1)

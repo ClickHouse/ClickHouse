@@ -141,12 +141,14 @@ public:
     /// Checks access to the table metadata.
     /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
     /// `allow_case_insensitive_fallback`: a table not found as written is looked up ignoring case (`enable_case_insensitive_syntax`).
+    /// A name on which the user has no right is denied, or with `hidden_as_absent` treated as a missing table.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
         bool allow_case_insensitive_fallback = false,
-        const StoragePtr & replaced_storage = nullptr);
+        const StoragePtr & replaced_storage = nullptr,
+        bool hidden_as_absent = false);
 
     /// Build a `nested(...)` FunctionNode for the given identifier prefix by combining
     /// per-field Array columns of the table expression (e.g. `loc.x`, `loc.y`).
@@ -161,7 +163,8 @@ public:
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
         bool allow_case_insensitive_fallback = false,
-        const StoragePtr & replaced_storage = nullptr);
+        const StoragePtr & replaced_storage = nullptr,
+        bool hidden_as_absent = false);
 
     /// True if the user may see at least one column of the table.
     static bool hasAccessToTableMetadata(
@@ -236,14 +239,16 @@ private:
         const std::string & database_name,
         const std::string & table_name,
         const ContextPtr & context,
-        const StoragePtr & replaced_storage);
+        const StoragePtr & replaced_storage,
+        bool hidden_as_absent);
 
     /// The only visible table whose name is equal ignoring case; `database_names`, if not empty, are the real names of its database.
     static std::shared_ptr<TableNode> tryResolveTableIdentifierCaseInsensitive(
         const Identifier & table_identifier,
         VectorWithMemoryTracking<String> database_names,
         const ContextPtr & context,
-        const StoragePtr & replaced_storage);
+        const StoragePtr & replaced_storage,
+        bool hidden_as_absent);
 
     /// Returns an empty result when the table expression has no such column, subcolumn or Nested prefix.
     IdentifierResolveResult tryResolveIdentifierFromStorage(

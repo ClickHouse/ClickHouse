@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+
+# Runs many small queries, eight at a time, and prints their answers in the order of the calls.
+
+# An asynchronous insert waits in the queue for up to this time. The limit in CI is 5 seconds, and inserts of other tests bring the wait there.
+CLICKHOUSE_CLIENT+=" --async_insert_busy_timeout_max_ms 50"
+CLICKHOUSE_URL+="&async_insert_busy_timeout_max_ms=50"
+
+output_file="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.output"
+started=0
+
+# start FUNCTION...: runs the function in the background. `finish` prints its output.
+function start()
+{
+    "$@" > "$output_file.$started" &
+    started=$((started + 1))
+    ((started % 8 != 0)) || wait
+}
+
+function finish()
+{
+    local i
+    wait
+    for ((i = 0; i < started; i++))
+    do
+        cat "$output_file.$i"
+    done
+    rm -f "$output_file".*
+    started=0
+}
+
+function section()
+{
+    start echo "-- $1"
+}
+
+# ask USER QUERY...: one line for the answer to each query. The test defines `normalize`, a filter for these lines.
+function ask()
+{
+    local user=$1 query args=()
+    shift
+    for query in "$@"
+    do
+        args+=(${args:+--next} -sS "${CLICKHOUSE_URL}&user=$user" --data-binary "$query" -w $'\001')
+    done
+    ${CLICKHOUSE_CURL} "${args[@]}" | tr '\n\001' ' \n' | normalize | sed -E 's/ +$//'
+}
+
+# compare_tables USER TEMPLATE TABLE...: the template and one answer for all the tables, or the different answers.
+# %T of the template is the table.
+function compare_tables()
+{
+    local user=$1 template=$2 table queries=()
+    shift 2
+    for table in "$@"
+    do
+        queries+=("${template//%T/$table}")
+    done
+    echo "$template"
+    ask "$user" "${queries[@]}" | uniq | sed -E 's/^/    /; s/ +$//'
+}
+
+# query_result USER QUERY [SETTINGS]: the query and its rows, or the code of its error.
+function query_result()
+{
+    local answer
+    answer=$(ask "$1" "$2 ${3:-}")
+    echo "$2: $(grep -o -E '\([A-Z_]+\)$' <<< "$answer" || echo "$answer")" | sed -E 's/ +$//'
+}
+
+# drop_objects STATEMENTS: drops the tables of the test, then runs the statements, which drop its databases and users.
+# The tables are first, because a user cannot be dropped while it is the definer of a view.
+function drop_objects()
+{
+    rm -f "$output_file".*
+    {
+        ${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT 'DROP TABLE ' || arrayStringConcat(groupArray(name), ', ') || ';' FROM system.tables WHERE database = currentDatabase() HAVING count() != 0"
+        echo "$1"
+    } | ${CLICKHOUSE_CLIENT}
+}

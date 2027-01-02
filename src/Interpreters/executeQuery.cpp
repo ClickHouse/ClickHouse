@@ -3590,9 +3590,10 @@ static BlockIO executeQueryImpl(
         if (insert_query)
         {
             if (insert_query->table_id)
-                insert_query->table_id = context->resolveStorageID(insert_query->table_id);
+                insert_query->table_id = context->resolveStorageIDCheckingAccess(insert_query->table_id, Context::ResolveAll, AccessType::INSERT);
             else if (auto table = insert_query->getTable(); !table.empty())
-                insert_query->table_id = context->resolveStorageID(StorageID{insert_query->getDatabase(), table});
+                insert_query->table_id = context->resolveStorageIDCheckingAccess(
+                    StorageID{insert_query->getDatabase(), table}, Context::ResolveAll, AccessType::INSERT);
 
             if (insert_query->table_id)
             {

@@ -2164,7 +2164,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     {
         resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
             identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification,
-            scope.isCaseInsensitiveSyntaxEnabled(), replaced_storage);
+            scope.isCaseInsensitiveSyntaxEnabled(), replaced_storage, identifier_resolve_context.hidden_table_as_absent);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -4602,7 +4602,11 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
             if (!resolved_identifier_node && allow_table_expression)
             {
-                resolved_identifier_node = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions }).resolved_identifier;
+                resolved_identifier_node = tryResolveIdentifier(
+                    {unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION},
+                    scope,
+                    {.allow_to_resolve_niladic_functions = allow_niladic_functions,
+                     .hidden_table_as_absent = node == in_left_operand_in_resolve_process}).resolved_identifier;
 
                 if (resolved_identifier_node)
                 {
@@ -6819,22 +6823,32 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             }
         }
 
-        auto parameterized_view_storage = execution_context->buildParameterizedViewStorage(
-            database_name,
-            table_name,
-            view_params);
+        const bool allow_case_insensitive_fallback = scope.isCaseInsensitiveSyntaxEnabled() && !table_name.empty();
+        const auto access = scope_context->getAccess();
+
+        /// With the fallback a hidden name is not denied yet: the user may see a view with this name in another case.
+        StoragePtr parameterized_view_storage;
+        if (!allow_case_insensitive_fallback || access->isTableVisible(database_name, table_name))
+            parameterized_view_storage = execution_context->buildParameterizedViewStorage(
+                database_name,
+                table_name,
+                view_params);
 
         /// Gate first (no catalog work when off), then fall back to a view found only ignoring case, but only in a known database so an unknown name stays `UNKNOWN_FUNCTION`.
-        if (!parameterized_view_storage && scope.isCaseInsensitiveSyntaxEnabled()
-            && (!table_function_node_typed.isCompoundName()
-                || DatabaseCatalog::instance().isDatabaseExist(database_name)
-                || !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(database_name).empty()))
+        if (!parameterized_view_storage && allow_case_insensitive_fallback)
         {
+            const bool is_known_database = !table_function_node_typed.isCompoundName()
+                || DatabaseCatalog::instance().isDatabaseExist(database_name)
+                || !DatabaseCatalog::instance().getVisibleDatabaseNamesCaseInsensitive(database_name, scope_context).empty();
             auto view_identifier = table_function_node_typed.isCompoundName()
                 ? Identifier(std::vector<std::string>{database_name, table_name})
                 : Identifier(std::vector<std::string>{table_function_name});
 
-            if (auto view_node = IdentifierResolver::tryResolveTableIdentifier(view_identifier, scope_context, false, true))
+            if (!is_known_database)
+            {
+                access->checkAnyAccessToTable(database_name, table_name);
+            }
+            else if (auto view_node = IdentifierResolver::tryResolveTableIdentifier(view_identifier, scope_context, false, true))
             {
                 auto view_id = view_node->getStorageID();
                 parameterized_view_storage = execution_context->buildParameterizedViewStorage(view_id.database_name, view_id.table_name, view_params);

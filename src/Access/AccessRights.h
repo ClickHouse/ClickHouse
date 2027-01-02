@@ -130,6 +130,9 @@ public:
     [[nodiscard]] Strings getColumnsWithExplicitGrantAndPrefix(
         const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view prefix) const;
 
+    /// Whether `flags` are granted on at least one name in the table, be it a column, a subcolumn, a virtual column or a prefix.
+    [[nodiscard]] bool isGrantedOnAnyColumn(const AccessFlags & flags, std::string_view database, std::string_view table) const;
+
     [[nodiscard]] bool isGrantedWildcard(const AccessFlags & flags) const;
     [[nodiscard]] bool isGrantedWildcard(const AccessFlags & flags, std::string_view database) const;
     [[nodiscard]] bool isGrantedWildcard(const AccessFlags & flags, std::string_view database, std::string_view table) const;

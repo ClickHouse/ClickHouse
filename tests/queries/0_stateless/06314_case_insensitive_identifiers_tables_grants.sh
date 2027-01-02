@@ -94,12 +94,12 @@ ${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT allowed FROM 
 echo "-- column grant: a non-granted column is denied"
 ${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT denied FROM ${mixed_db_lower}.grants" 2>&1 | grep -o -m1 "ACCESS_DENIED"
 
-# A table without a grant, found exactly, hides a granted sibling that differs only in case.
+# A table without a grant counts as missing, so it does not hide a granted sibling that differs only in case.
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.hidden (x UInt8) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Hidden (x UInt8) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${mixed_db}.Hidden TO ${user_granted}"
-echo "-- the exact lower-case table (no grant) hides the granted mixed-case sibling"
-${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT count() FROM ${mixed_db_lower}.hidden" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+echo "-- the exact lower-case table (no grant) does not hide the granted mixed-case sibling"
+${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT count() FROM ${mixed_db_lower}.hidden"
 
 echo "-- SQL SECURITY DEFINER view body is read as written; the view resolves ignoring case"
 ${CLICKHOUSE_CLIENT} -q "CREATE VIEW ${mixed_db}.DefView DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT Id FROM ${mixed_db}.Src"

@@ -195,7 +195,7 @@ void SelectStreamFactory::createForShard(
         }
         else
         {
-            auto resolved_id = context->resolveStorageID(main_table);
+            auto resolved_id = context->resolveStorageIDCheckingAccess(main_table, Context::ResolveAll, AccessType::SELECT);
             main_table_storage = DatabaseCatalog::instance().tryGetTable(resolved_id, context);
         }
 

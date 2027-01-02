@@ -39,6 +39,8 @@ using StorageActionBlockType = size_t;
 /// `../protected/x` writes to `http://host/protected/x`.
 using PartitionedWriteAccessCheck = std::function<void(const ContextPtr & context, const String & uri)>;
 
+class AccessRights;
+enum class AccessType : uint16_t;
 class ASTCreateQuery;
 class ASTInsertQuery;
 
@@ -631,6 +633,25 @@ public:
       */
     virtual void checkInsertIsAllowed(ContextPtr /*context*/) const {}
 
+    /// Checks that the user has any right on the names in this table's definition that a read resolves. Runs when a query binds
+    /// the table, because methods without a context (`supportsPrewhere`, `isRemote`) answer from the objects behind those names.
+    virtual void checkAccessToReadSources(const ContextPtr & /*context*/) const {}
+
+    /// Whether `rights` on the table `id` allow to see a column of this table. A user who sees none can neither read nor write it,
+    /// and is denied before this table is asked for metadata, which can come from another table or server.
+    /// A grant can name a column that does not exist. Only a materialized view does not count it.
+    virtual bool isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const;
+
+    /// The same for the columns in the definition of this table. `id` can be another table with columns of these names.
+    bool isAnyOwnColumnVisible(const AccessRights & rights, const StorageID & id) const;
+
+    /// The same for virtual columns. A table that takes them from another one counts only the ones of tables on this server.
+    virtual bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const;
+
+    /// Whether the user of `context` has the right on a column that this table really has. `id` is the name on which it is granted.
+    bool isGrantedOnAnyColumn(AccessType access_type, const StorageID & id, const ContextPtr & context) const;
+    bool hasSelectOnAnyColumn(const ContextPtr & context) const;
+
     /** Writes the data to a table in distributed manner.
       * It is supposed that implementation looks into SELECT part of the query and executes distributed
       * INSERT SELECT if it is possible with current storage as a receiver and query SELECT part as a producer.
@@ -1068,6 +1089,13 @@ private:
 
 protected:
     [[nodiscard]] const PartitionedWriteAccessCheck & getPartitionedWriteAccessCheck() const { return partitioned_write_access_check; }
+
+    /// For a table that this table reads. A user who cannot read that table is denied on it, so its sources are not told.
+    static void checkAccessToReadSourcesOf(const StoragePtr & table, const ContextPtr & query_context);
+
+    /// Runs before a denial on a source, which tells its name. A user who cannot read this table is denied on this table instead,
+    /// also when they can see its definition: it can be the definer of a view, and then the reader of the view gets the denial.
+    void checkSourceNamesCanBeTold(const ContextPtr & query_context) const;
 };
 
 }

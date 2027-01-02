@@ -53,11 +53,12 @@ login_expect_error token_password ACCESS_DENIED "CREATE TEMPORARY TABLE denied (
 echo "-- The token does not find the session of the full credential"
 login token_password 1 "SELECT secret FROM temp_secret" | grep -m1 -o -E "SESSION_NOT_FOUND|CANARY" | head -n 1
 
+# Temporary tables need no grant, so `ACCESS_DENIED` means that the name was looked up in the current database.
 echo "-- With the same session_id, the token gets its own session without the temporary table"
-login token_password 0 "SELECT secret FROM temp_secret" | grep -m1 -o -E "UNKNOWN_TABLE|CANARY" | head -n 1
+login token_password 0 "SELECT secret FROM temp_secret" | grep -m1 -o -E "ACCESS_DENIED|CANARY" | head -n 1
 
 echo "-- A method with the same GRANTS clause reattaches to the token's session"
-login second_token_password 1 "SELECT secret FROM temp_secret" | grep -m1 -o -E "UNKNOWN_TABLE|SESSION_NOT_FOUND|CANARY" | head -n 1
+login second_token_password 1 "SELECT secret FROM temp_secret" | grep -m1 -o -E "ACCESS_DENIED|SESSION_NOT_FOUND|CANARY" | head -n 1
 
 echo "-- The session of the full credential still has the temporary table"
 login full_password 1 "SELECT secret FROM temp_secret"
@@ -67,4 +68,4 @@ login reader_password 0 "CREATE TEMPORARY TABLE temp_reader ENGINE = Memory AS S
 login reader_password 1 "SELECT secret FROM temp_reader"
 
 echo "-- The token does not see the temporary table of a method with a different GRANTS clause"
-login token_password 1 "SELECT secret FROM temp_reader" | grep -m1 -o -E "UNKNOWN_TABLE|SESSION_NOT_FOUND|CANARY" | head -n 1
+login token_password 1 "SELECT secret FROM temp_reader" | grep -m1 -o -E "ACCESS_DENIED|SESSION_NOT_FOUND|CANARY" | head -n 1

@@ -1,0 +1,32 @@
+DESCRIBE TABLE view
+    x UInt8: no address
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'view'
+    x UInt8: no address
+SELECT name, total_rows FROM system.tables WHERE database = currentDatabase() AND name = 'view'
+    view \N: no address
+SELECT x FROM view
+    (ACCESS_DENIED): no address
+SELECT count() FROM view
+    (ACCESS_DENIED): no address
+EXPLAIN SELECT x FROM view
+    (ACCESS_DENIED): no address
+INSERT INTO view SELECT 1
+    (ACCESS_DENIED): no address
+INSERT INTO view SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (1)
+    (ACCESS_DENIED): no address
+DESCRIBE TABLE merge(currentDatabase(), '^view$')
+    x UInt8: no address
+SELECT x FROM merge(currentDatabase(), '^view$')
+    (ACCESS_DENIED): no address
+SELECT x FROM merge_of_view
+    (ACCESS_DENIED): no address
+SELECT name, total_rows FROM system.tables WHERE database = currentDatabase() AND name = 'merge_of_view'
+    merge_of_view \N: no address
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'merge_of_view'
+    x: no address
+-- The definer can only insert into a column that the view does not have
+INSERT INTO view_with_other_column SETTINGS async_insert = 1, wait_for_async_insert = 1, async_insert_busy_timeout_max_ms = 50 VALUES (1)
+    (ACCESS_DENIED): no address
+-- A user who can read the view gets the address
+SELECT x FROM view
+    (NO_REMOTE_SHARD_AVAILABLE): the address

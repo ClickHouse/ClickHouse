@@ -17,6 +17,7 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTHelpers.h>
@@ -406,6 +407,8 @@ bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
     /// all elements must reference the same database, otherwise we can't safely pass through.
     String database_name;
     const String & current_database = context->getCurrentDatabase();
+    const auto access = context->getAccess();
+    bool is_visible = false;
 
     if (const auto * with_table = dynamic_cast<const ASTQueryWithTableAndOutput *>(query_ptr.get()))
     {
@@ -414,6 +417,12 @@ bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
         database_name = with_table->getDatabase();
         if (database_name.empty())
             database_name = current_database;
+        const String table_name = with_table->getTable();
+        is_visible = with_table->isTemporary() || access->isTableVisible(database_name, table_name);
+        /// A right on dictionaries is enough to drop one, but not to truncate a table.
+        const auto * drop = query_ptr->as<const ASTDropQuery>();
+        if (!is_visible && !(drop && drop->kind == ASTDropQuery::Kind::Truncate))
+            is_visible = access->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_DICTIONARIES, database_name, table_name);
     }
     else if (const auto * rename = dynamic_cast<const ASTRenameQuery *>(query_ptr.get()))
     {
@@ -436,11 +445,16 @@ bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
         }
         if (database_name.empty())
             return false;
+        is_visible = access->isDatabaseVisible(database_name);
     }
     else
     {
         return false;
     }
+
+    /// `executeDDLQueryOnCluster` refuses such a name.
+    if (!is_visible)
+        return false;
 
     auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
     if (!database || !database->shouldReplicateQuery(context, query_ptr))

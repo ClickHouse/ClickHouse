@@ -239,6 +239,9 @@ struct IdentifierResolveContext
     /// Disable resolve of niladic functions without parentheses. Example: SELECT now; instead of SELECT now();
     bool allow_to_resolve_niladic_functions = true;
 
+    /// A table of the database catalog that the user has no right on counts as missing instead of being denied
+    bool hidden_table_as_absent = false;
+
     /// Initial scope where identifier resolution started.
     /// Should be used to resolve aliased expressions.
     IdentifierResolveScope * scope_to_resolve_alias_expression = nullptr;
@@ -260,6 +263,7 @@ struct IdentifierResolveContext
             && allow_to_check_database_catalog
             && allow_to_resolve_subquery_during_identifier_resolution
             && allow_to_resolve_niladic_functions
+            && !hidden_table_as_absent
             && scope_to_resolve_alias_expression == nullptr;
     }
 

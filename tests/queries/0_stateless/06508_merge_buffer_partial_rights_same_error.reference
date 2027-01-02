@@ -1,0 +1,190 @@
+-- A view that runs as a user with a right on the source
+SELECT * FROM definer_view: 1	[1]
+SELECT * FROM definer_view_merge: 1	[1]
+SELECT * FROM definer_view_dist: 1	[1]
+-- A materialized view that is read as a user with a right on the source
+SELECT x FROM mv_definer_dist: 1
+SELECT x FROM mv_definer_dist ORDER BY x: 1
+SELECT x FROM mv_definer_dist GROUP BY x ORDER BY x: 1
+SELECT DISTINCT x FROM mv_definer_dist ORDER BY x: 1
+SELECT x FROM mv_nobody_dist: 1
+SELECT x FROM mv_nobody_dist ORDER BY x: 1
+SELECT x FROM mv_nobody_dist GROUP BY x ORDER BY x: 1
+SELECT DISTINCT x FROM mv_nobody_dist ORDER BY x: 1
+SELECT x FROM mv_definer_merge: 1 1
+SELECT x FROM mv_definer_merge ORDER BY x: 1 1
+SELECT x FROM mv_definer_merge GROUP BY x ORDER BY x: 1
+SELECT DISTINCT x FROM mv_definer_merge ORDER BY x: 1
+SELECT x FROM mv_definer_type ORDER BY x: (INCOMPATIBLE_COLUMNS)
+-- The user can read only a subcolumn or a virtual column of the view
+SELECT arr.size0 FROM mv_subcolumn: 1
+SELECT _table FROM mv_virtual: {table}
+-- A Merge skips the tables that the user cannot see
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_mt)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_mt)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_absent)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|dist_hid_absent)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_hid)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_hid)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_nodb)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|merge_nodb)$') ORDER BY x: 1
+SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$'): 1
+SELECT x FROM merge(currentDatabase(), '^(plain|mv_definer_dist)$') ORDER BY x: 1
+-- The read is denied on the matched table itself
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x WHERE _table = 'plain'
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT length(arr) FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.nested_{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.nested_{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x WHERE _table = 'plain'
+    SELECT ON default.nested_{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT length(arr) FROM %T
+    SELECT ON default.nested_{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x WHERE _table = 'plain'
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT length(arr) FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x WHERE _table = 'plain'
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT length(arr) FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+-- A user who can read only a virtual column of that table is denied on its source
+SELECT x FROM %T PREWHERE x
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+-- A condition leaves out a view that the user cannot read
+SELECT x FROM %T WHERE _table = 'plain'
+    1
+-- An exact count does not leave out a view that the user cannot read
+SELECT count() FROM %T SETTINGS optimize_trivial_count_query = 1, apply_mutations_on_fly = 0, apply_patch_parts = 0
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'
+    \N	\N
+-- The read is denied on the table behind a Buffer, an Alias or a materialized view
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T PREWHERE x
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT arr.size0 FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT * FROM %T SAMPLE 1 / 2
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+-- The source is not named to a user who can see a column or the definition of the table, but cannot read it
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+-- A missing definer of a view is an error only for a query that reads the view
+SELECT x FROM merge_plain_mv_hid_mt: 1
+SELECT x FROM merge_plain_mv_renamed_dist ORDER BY x: 1
+SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain': 1
+SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain': 1
+SELECT x FROM merge_plain_mv_hid_mt: (UNKNOWN_USER)
+SELECT x FROM mv_renamed_dist: (UNKNOWN_USER)
+SELECT x FROM mv_renamed_type ORDER BY x: (INCOMPATIBLE_COLUMNS)

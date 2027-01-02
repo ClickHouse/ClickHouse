@@ -205,7 +205,7 @@ namespace
 
             auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(func->name, func->isCompoundName(), query_context);
             StoragePtr storage;
-            if (!table_name.empty())
+            if (!table_name.empty() && query_context->getAccess()->isTableVisible(database_name, table_name))
                 storage = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, query_context);
             if (!is_parameterized_view(storage))
                 return;

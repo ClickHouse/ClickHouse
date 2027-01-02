@@ -1382,10 +1382,49 @@ std::shared_ptr<const ContextAccessWrapper> ContextAccessWrapper::fromContext(co
     return context->getAccess();
 }
 
-void ContextAccessWrapper::checkAnyAccessToTable(std::string_view database, std::string_view table) const
+bool ContextAccessWrapper::isTableVisible(std::string_view database, std::string_view table) const
 {
-    if (!getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, database, table))
-        checkAccess(AccessType::SELECT, database, table);
+    /// Temporary tables belong to the session and are not covered by access control.
+    if (database == DatabaseCatalog::TEMPORARY_DATABASE)
+        return true;
+
+    /// The implicit `SELECT` on tables of `system` and `information_schema` does not imply `SHOW TABLES`.
+    auto rights = getAccessRightsWithImplicit();
+    return rights->isGranted(AccessType::SHOW_TABLES, database, table) || rights->isGranted(AccessType::SELECT, database, table);
+}
+
+bool ContextAccessWrapper::isTableVisibleWithAllRoles(std::string_view database, std::string_view table) const
+{
+    if (isTableVisible(database, table))
+        return true;
+
+    const auto user = tryGetUser();
+    if (!user)
+        return false;
+
+    const auto & access_control = context->getAccessControl();
+    const auto & granted = user->granted_roles.getGranted();
+    const auto roles_info = access_control.getEnabledRolesInfo({granted.begin(), granted.end()}, {});
+    const auto rights = ContextAccess::addImplicitAccessRights(
+        mixAccessRightsFromUserAndRoles(*user, *roles_info), access_control.getImplicitExpansionSettings());
+    return rights.isGranted(AccessType::SHOW_TABLES, database, table) || rights.isGranted(AccessType::SELECT, database, table);
+}
+
+bool ContextAccessWrapper::isDatabaseVisible(std::string_view database) const
+{
+    return getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_DATABASES, database);
+}
+
+void ContextAccessWrapper::checkAnyAccessToTable(std::string_view database, std::string_view table, const AccessFlags & access_if_hidden) const
+{
+    if (!isTableVisible(database, table))
+        checkAccess(access_if_hidden, database, table);
+}
+
+void ContextAccessWrapper::checkAnyAccessToDatabase(std::string_view database, const AccessFlags & access_if_hidden) const
+{
+    if (!isDatabaseVisible(database))
+        checkAccess(access_if_hidden, database);
 }
 
 

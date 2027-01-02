@@ -25,6 +25,7 @@
 
 #include "config.h"
 
+#include <Access/ContextAccess.h>
 #include <Access/Credentials.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
@@ -346,6 +347,13 @@ protected:
         return StorageID{full_name};
     }
 
+    StoragePtr getTimeSeriesTable(AccessType access_if_hidden)
+    {
+        const auto table_id = getTimeSeriesTableID();
+        context->getAccess()->checkAnyAccessToTable(table_id.database_name, table_id.table_name, access_if_hidden);
+        return DatabaseCatalog::instance().getTable(table_id, context);
+    }
+
     void onException() override
     {
         // So that the next requests on the connection have to always start afresh in case of exceptions.
@@ -390,7 +398,7 @@ public:
             throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
                 "HTTP header Content-Encoding has unsupported value '{}' (must be 'snappy' or 'zstd')", content_encoding);
 
-        auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
+        auto table = getTimeSeriesTable(AccessType::INSERT);
         PrometheusRemoteWriteProtocol protocol{table, context};
 
         Counts counts;
@@ -574,7 +582,7 @@ public:
         checkHTTPHeader(request, "Content-Type", "application/x-protobuf");
         checkHTTPHeader(request, "Content-Encoding", "snappy");
 
-        auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
+        auto table = getTimeSeriesTable(AccessType::SELECT);
         PrometheusRemoteReadProtocol protocol{table, context};
 
         prometheus::ReadRequest read_request;
@@ -730,7 +738,7 @@ public:
         /// Decoding also handles percent-encoded label names in /label/<name>/values.
         const String uri_path = Poco::URI(uri).getPath();
         if (!uri_path.ends_with("/format_query") && !uri_path.ends_with("/features"))
-            table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
+            table = getTimeSeriesTable(AccessType::SELECT);
 
         try
         {

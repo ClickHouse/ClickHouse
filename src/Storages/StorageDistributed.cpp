@@ -900,19 +900,53 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
     NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
+    auto temporary_table_id = StorageID::createEmpty();
+    const bool prefer_localhost_replica = local_context->getSettingsRef()[Setting::prefer_localhost_replica];
+    const bool can_use_parallel_replicas = local_context->canUseTaskBasedParallelReplicas();
+    for (size_t i = 0; i < cluster->getShardCount(); ++i)
+    {
+        const auto & replicas = cluster->getShardsAddresses()[i];
+        const bool has_local_replica = cluster->getShardsInfo()[i].isLocal();
+        if (has_local_replica && prefer_localhost_replica && !(can_use_parallel_replicas && replicas.size() > 1))
+        {
+            /// `SelectStreamFactory::createForShard` refuses a name that the user has no right on, so there are no rows to protect.
+            /// It is not refused here, because this function also runs for a table that is not read.
+            const auto name = local_context->resolveStorageName(remote_storage);
+            if (!local_context->getAccess()->isTableVisible(name.database_name, name.table_name))
+                return;
+
+            /// A session temporary table is read instead of a table of the current database, and then no other replica is.
+            if (name.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+            {
+                temporary_table_id = name;
+                continue;
+            }
+        }
+
+        if (has_local_replica)
+            remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
         for (const auto & replica : replicas)
             if (replica.is_this_server && !replica.default_database.empty())
                 remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
+    }
+
+    std::vector<StorageID> remote_table_ids;
+    if (temporary_table_id)
+        remote_table_ids.push_back(temporary_table_id);
+    for (const auto & remote_database_name : remote_database_names)
+        remote_table_ids.emplace_back(remote_database_name, remote_table);
+
+    /// With a secret the shards read as the initial user and refuse a name that this user cannot see with any role.
+    const bool is_read_as_this_user = !cluster->getSecret().empty() && local_context->getClientInfo().initial_user == local_context->getUserName();
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    for (const auto & remote_database_name : remote_database_names)
+    for (const auto & remote_table_id : remote_table_ids)
     {
-        StorageID remote_table_id{remote_database_name, remote_table};
+        if (is_read_as_this_user && !local_context->getAccess()->isTableVisibleWithAllRoles(remote_table_id.database_name, remote_table_id.table_name))
+            continue;
+
         auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
         if (!remote_table_storage)
             continue;
@@ -929,6 +963,9 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
 
             auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
             if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+            {
+                /// The error tells the type of the column.
+                local_context->getAccess()->checkAnyAccessToTable(remote_table_id.database_name, remote_table_id.table_name);
                 throw Exception(
                     ErrorCodes::INCOMPATIBLE_COLUMNS,
                     "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
@@ -939,11 +976,12 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
                     "a Nullable of it",
                     backQuoteIfNeed(remote_column.name),
                     remote_column.type->getName(),
-                    remote_table_id.getNameForLogs(),
+                    remote_table_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE ? backQuoteIfNeed(remote_table) : remote_table_id.getNameForLogs(),
                     declared_column->type->getName(),
                     getStorageID().getNameForLogs(),
                     remote_column.type->getName(),
                     declared_column->type->getName());
+            }
         }
     }
 }

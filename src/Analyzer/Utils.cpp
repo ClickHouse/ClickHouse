@@ -48,6 +48,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
+#include <Access/ContextAccess.h>
 #include <Common/typeid_cast.h>
 
 #include <base/unit.h>
@@ -1491,7 +1492,8 @@ std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const 
 
     auto is_parameterized_view = [&](const String & database, const String & table)
     {
-        StoragePtr storage = table.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable({database, table}, context);
+        StoragePtr storage = table.empty() || !context->getAccess()->isTableVisible(database, table)
+            ? nullptr : DatabaseCatalog::instance().tryGetTable({database, table}, context);
         const auto * view = storage ? storage->as<StorageView>() : nullptr;
         return view && view->isParameterizedView();
     };

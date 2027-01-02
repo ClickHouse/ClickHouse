@@ -3,6 +3,7 @@
 #include <Server/HTTPQueryConstructor.h>
 
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -782,6 +783,11 @@ void HTTPHandler::processQuery(
             {
                 if (!path_info.database.empty())
                 {
+                    /// The same answer as for a hidden table in an existing database.
+                    if (!path_info.table.empty())
+                        context->getAccess()->checkAnyAccessToTable(
+                            path_info.database, path_info.table, is_path_table_upload ? AccessType::INSERT : AccessType::SELECT);
+
                     auto hint = handler_hint("/" + path_info.database);
                     if (!hint.empty())
                         e.addMessage("Or maybe HTTP handler {}?", hint);
@@ -1178,15 +1184,19 @@ void HTTPHandler::processQuery(
         /// table to exist would reject valid requests like `/foo.CSV?query=SELECT+1+FROM+other`
         /// or `POST /db/path_table` with body `SELECT ... FROM other_table`.
         ///
-        /// Skip it for path uploads as well: this check runs before access control, so an upload - a write - to a
-        /// missing table would reveal its non-existence (and the names of similar tables) to a caller without the
-        /// `INSERT` privilege. The generated `INSERT` reports a missing table through the normal checks instead.
+        /// Skip it for path uploads as well: the generated `INSERT` checks the `INSERT` right and reports
+        /// a missing table itself.
+        ///
+        /// Skip it for a temporary table of the session: the generated query reads it, not a table of the current database.
+        const bool is_temporary_table = path_info.database.empty()
+            && context->tryResolveStorageID(StorageID{"", path_info.table}, Context::ResolveExternal);
         const String table_db = path_info.database.empty() ? context->getCurrentDatabase() : path_info.database;
         const bool table_name_is_simple = !path_info.table.contains('.');
         if (table_name_is_simple && !table_db.empty() && raw_query.empty()
-            && !is_path_table_upload && !request_body_is_framed)
+            && !is_path_table_upload && !request_body_is_framed && !is_temporary_table)
         {
             StorageID table_id(table_db, path_info.table);
+            context->getAccess()->checkAnyAccessToTable(table_id.database_name, table_id.table_name);
             if (!DatabaseCatalog::instance().isTableExist(table_id, context))
             {
                 auto db_ptr = DatabaseCatalog::instance().tryGetDatabase(table_db);
@@ -1241,7 +1251,10 @@ void HTTPHandler::processQuery(
                 /// The same resolution as for the table of the generated `INSERT`: a temporary table of the session,
                 /// or a table in the database from the path or in the current database.
                 path_upload_table_to_create.emplace(
-                    context->resolveStorageID(StorageID{path_info.database, path_info.table}), upload_format, peekable_body.get());
+                    context->resolveStorageIDCheckingAccess(
+                        StorageID{path_info.database, path_info.table}, Context::ResolveAll, AccessType::INSERT),
+                    upload_format,
+                    peekable_body.get());
 
                 in_post_maybe_compressed = std::move(peekable_body);
             }

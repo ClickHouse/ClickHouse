@@ -240,20 +240,28 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
         return storage;
     }
 
+    const AccessFlags access_if_hidden = skip_target_insert_access_check ? AccessType::NONE : AccessType::INSERT;
     if (query.table_id)
     {
-        query.table_id = current_context->resolveStorageID(query.table_id);
+        query.table_id = current_context->resolveStorageIDCheckingAccess(query.table_id, Context::ResolveAll, access_if_hidden);
     }
     else
     {
         /// Insert query parser does not fill table_id because table and
         /// database can be parameters and be filled after parsing.
         StorageID local_table_id(query.getDatabase(), query.getTable());
-        query.table_id = current_context->resolveStorageID(local_table_id);
+        query.table_id = current_context->resolveStorageIDCheckingAccess(local_table_id, Context::ResolveAll, access_if_hidden);
     }
 
+    auto storage = DatabaseCatalog::instance().getTable(query.table_id, current_context);
+
+    /// The metadata of a view can come from another server, whose errors are not for a user who sees no column of the view.
+    if (access_if_hidden
+        && !storage->isAnyColumnVisible(*current_context->getAccess()->getAccessRightsWithImplicit(), query.table_id))
+        current_context->checkAccess(access_if_hidden, query.table_id);
+
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.
-    return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
+    return resolveStorageProxyLoading(storage);
 }
 
 bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(

@@ -181,7 +181,7 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
         auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
             table_function_name, table_expression.table_function->as<ASTFunction>()->isCompoundName(), current_context);
         StoragePtr table;
-        if (!table_name.empty())
+        if (!table_name.empty() && current_context->getAccess()->isTableVisible(database_name, table_name))
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
 
         /// An existing parameterized view the user cannot see (`SHOW COLUMNS` not granted) must also fall
@@ -257,7 +257,7 @@ void InterpreterDescribeQuery::fillColumnsFromTable(const ASTTableExpression & t
     StorageID written_table_id(table_expression.database_and_table_name);
     DatabaseCatalog::assertNotTemporaryDatabase(written_table_id.database_name);
 
-    auto table_id = query_context->resolveStorageID(written_table_id, resolve_type);
+    auto table_id = query_context->resolveStorageIDCheckingAccess(written_table_id, resolve_type, AccessType::SHOW_COLUMNS);
     query_context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
 
     auto table = DatabaseCatalog::instance().getTable(table_id, query_context);

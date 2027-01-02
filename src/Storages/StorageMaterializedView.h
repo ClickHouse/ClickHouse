@@ -116,8 +116,24 @@ public:
 
     bool canCreateOrDropOtherTables() const;
 
+    /// The lookup in an external database (e.g. `Remote`) can fail with the address of its server. So for a target
+    /// of which the definer can see no column, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
+    /// The logs of this lookup are not sent to the client, because they have the address too.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
+    /// For a question that does not read the view: a target of which the definer can see no column, or whose external database
+    /// does not answer, is the same as a missing one.
+    /// Without `local_context` it is the context of the current query, if any.
+    StoragePtr tryGetVisibleTargetTable(ContextPtr local_context = nullptr) const;
+    bool isTargetInExternalDatabase() const;
+
+    void checkInsertIsAllowed(ContextPtr local_context) const override;
+
+    void checkAccessToReadSources(const ContextPtr & local_context) const override;
+    bool isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const override;
+    bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const override;
+    /// False if the target does not exist or is hidden.
+    bool targetReadsFromOtherTables(const ContextPtr & local_context) const;
 
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
@@ -194,6 +210,18 @@ private:
     friend class RefreshTask;
 
     void checkStatementCanBeForwarded() const;
+
+    /// The condition under which `read` checks the right on the target.
+    bool isTargetAccessChecked(const ContextPtr & local_context) const;
+    /// The user as whom `read` reads the target can see no column of it.
+    bool isTargetHidden(const ContextPtr & local_context) const;
+    /// The same for an insert, which can write other columns of the target than the ones a read of this view uses.
+    bool isTargetHiddenFromInsert(const ContextPtr & local_context) const;
+
+    /// The context that `read` uses for the target.
+    ContextPtr getContextForTarget(const ContextPtr & local_context) const;
+    /// The same, but `local_context` when the target does not read other tables.
+    ContextPtr getContextForTargetSources(const IStorage & target, const ContextPtr & local_context) const;
 
     ContextMutablePtr createRefreshContext(const String & log_comment) const;
     /// Prepare to refresh a refreshable materialized view: create temporary table (if needed) and

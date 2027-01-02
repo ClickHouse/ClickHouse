@@ -192,7 +192,8 @@ getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
                         arguments[0].type->getName());
 
     const auto qualified_name = QualifiedTableName::parseFromString(join_name);
-    const auto storage_id = context->resolveStorageID({qualified_name.database, qualified_name.table});
+    const auto storage_id = context->resolveStorageIDCheckingAccess(
+        {qualified_name.database, qualified_name.table}, Context::ResolveAll, AccessType::SHOW_TABLES);
 
     /// Otherwise the errors below would reveal the existence and the engine of a table the user cannot see.
     context->checkAccess(AccessType::SHOW_TABLES, storage_id);

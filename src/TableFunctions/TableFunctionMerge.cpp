@@ -206,7 +206,7 @@ merge(['db_name',] 'tables_regexp')
 
 ## Access rights {#access-rights}
 
-The matched tables are read with the same access rules as for the [Merge](/reference/engines/table-engines/special/merge#access-rights) table engine. Data is read only from the matched tables that the current user can see, that is, has the [`SHOW TABLES`](/reference/statements/grant#show) privilege on, and the table schema is derived only from them. A matched table that the user cannot see is skipped without an error. Deriving the schema requires the [`SHOW COLUMNS`](/reference/statements/grant#show) privilege on the tables it is derived from. Reading a matched table that the user can see requires the [`SELECT`](/reference/statements/grant#select) privilege on the columns that the query reads, otherwise the query fails with `ACCESS_DENIED`.
+The matched tables are read with the same access rules as for the [Merge](/reference/engines/table-engines/special/merge#access-rights) table engine. Data is read only from the matched tables that the current user can see, that is, has the [`SHOW TABLES`](/reference/statements/grant#show) privilege on, and the table schema is derived only from them. A matched table that the user cannot see is skipped without an error. Since version 27.1, a database that is given by its name (not by `REGEXP`) and that the user cannot see is refused with `ACCESS_DENIED`. Deriving the schema requires the [`SHOW COLUMNS`](/reference/statements/grant#show) privilege on the tables it is derived from. Reading a matched table that the user can see requires the [`SELECT`](/reference/statements/grant#select) privilege on the columns that the query reads, otherwise the query fails with `ACCESS_DENIED`.
 
 ## Related {#related}
 

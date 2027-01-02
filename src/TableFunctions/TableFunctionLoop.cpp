@@ -1,5 +1,6 @@
 #include "config.h"
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -152,6 +153,8 @@ namespace DB
             String database_name = loop_database_name;
             if (database_name.empty())
                 database_name = context->getCurrentDatabase();
+
+            context->getAccess()->checkAnyAccessToTable(database_name, loop_table_name);
 
             auto database = DatabaseCatalog::instance().getDatabase(database_name);
             storage = database->tryGetTable(loop_table_name, context);

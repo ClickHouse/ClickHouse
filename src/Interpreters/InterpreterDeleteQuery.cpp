@@ -91,7 +91,7 @@ BlockIO InterpreterDeleteQuery::execute()
         replaceLegacyToTime(*query_ptr);
 
     const ASTDeleteQuery & delete_query = query_ptr->as<ASTDeleteQuery &>();
-    auto table_id = getContext()->resolveStorageID(delete_query, Context::ResolveOrdinary);
+    auto table_id = getContext()->resolveStorageIDCheckingAccess(delete_query, Context::ResolveOrdinary, AccessType::ALTER_DELETE);
 
     getContext()->checkAccess(AccessType::ALTER_DELETE, table_id);
     const auto & settings = getContext()->getSettingsRef();

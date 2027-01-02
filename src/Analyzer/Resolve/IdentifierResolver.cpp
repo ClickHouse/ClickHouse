@@ -313,6 +313,61 @@ static bool canBeTablePathInCurrentDatabase(const Identifier & table_identifier,
     return database && database->isDatalakeCatalog();
 }
 
+namespace
+{
+
+struct TableAccessTarget
+{
+    std::shared_ptr<const AccessRights> rights;
+    String database_name;
+    String table_name;
+};
+
+/// Returns the raw rights, so that probing does not pollute `used_privileges` of the query log.
+TableAccessTarget getTableAccessTarget(const StorageID & storage_id, const ContextPtr & context)
+{
+    TableAccessTarget target{
+        .rights = context->getAccess()->getAccessRightsWithImplicit(),
+        .database_name = storage_id.database_name,
+        .table_name = storage_id.table_name,
+    };
+#if CLICKHOUSE_CLOUD
+    /// With the log pipeline the tables backing a system log are visible as the log table itself.
+    if (context->getAccessControl().isSystemLogPipelineEnabled())
+    {
+        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
+        {
+            target.database_name = String(access_table->first);
+            target.table_name = String(access_table->second);
+            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
+            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
+            if (target.table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
+                target.rights = context->getAccess()->getAccessRights();
+        }
+    }
+#endif
+    return target;
+}
+
+bool isTableNameVisible(const StorageID & storage_name, const ContextPtr & context)
+{
+    if (storage_name.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return true;
+
+    const auto target = getTableAccessTarget(storage_name, context);
+    return target.rights->isGranted(AccessType::SHOW_TABLES, target.database_name, target.table_name)
+        || target.rights->isGranted(AccessType::SELECT, target.database_name, target.table_name);
+}
+
+/// Weaker than `hasAccessToTableMetadata` and does not need the metadata.
+bool isAnyColumnVisible(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context)
+{
+    const auto target = getTableAccessTarget(storage_id, context);
+    return storage.isAnyColumnVisible(*target.rights, StorageID(target.database_name, target.table_name));
+}
+
+}
+
 /// Temporary tables of the current session are always accessible.
 static bool isTableMetadataVisible(const TableNode & table_node, const ContextPtr & context)
 {
@@ -321,15 +376,26 @@ static bool isTableMetadataVisible(const TableNode & table_node, const ContextPt
             table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), context);
 }
 
+/// `replaceStorageInQueryTree` swaps the view source in for such a table, so the query does not read the table itself.
+static bool isReplacedByViewSource(const StorageID & storage_id, const ContextPtr & context, const StoragePtr & replaced_storage)
+{
+    const auto view_source = context->getViewSource();
+    return view_source && view_source == replaced_storage && !context->isViewInnerQuery()
+        && view_source->getStorageID().getFullNameNotQuoted() == storage_id.getFullNameNotQuoted();
+}
+
 /// Try resolve table identifier from database catalog
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const Identifier & table_identifier,
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
     bool allow_case_insensitive_fallback,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
     const bool allow_table_namespaces = context->getSettingsRef()[Setting::enable_table_namespaces];
+    /// Table paths (`enable_table_namespaces`) are looked up only as written.
+    allow_case_insensitive_fallback = allow_case_insensitive_fallback && !allow_table_namespaces;
     size_t parts_size = table_identifier.getPartsSize();
     if (parts_size < 1
         || (parts_size > 2 && !allow_table_namespaces))
@@ -342,26 +408,32 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     VectorWithMemoryTracking<String> database_names;
     if (!table_identifier.isCompound())
     {
-        result = tryResolveTableIdentifier("", table_identifier[0], context, replaced_storage);
+        result = tryResolveTableIdentifier(
+            "", table_identifier[0], context, replaced_storage, hidden_as_absent || allow_case_insensitive_fallback);
     }
     else if (!allow_table_namespaces)
     {
         /// The lookup as written throws `UNKNOWN_DATABASE` for a database that exists only in another case.
-        if (allow_case_insensitive_fallback && !DatabaseCatalog::instance().isDatabaseExist(table_identifier[0]))
-            database_names = DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(table_identifier[0]);
+        if (allow_case_insensitive_fallback
+            && !(DatabaseCatalog::instance().isDatabaseExist(table_identifier[0])
+                 && context->getAccess()->isDatabaseVisible(table_identifier[0])))
+            database_names = DatabaseCatalog::instance().getVisibleDatabaseNamesCaseInsensitive(table_identifier[0], context);
         if (database_names.empty())
-            result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
+            result = tryResolveTableIdentifier(
+                table_identifier[0], table_identifier[1], context, replaced_storage, hidden_as_absent || allow_case_insensitive_fallback);
     }
     else
     {
         std::shared_ptr<TableNode> current_database_result;
         if (allow_compound_table_identifier_qualification && canBeTablePathInCurrentDatabase(table_identifier, context))
-            current_database_result = tryResolveTableIdentifier("", table_identifier.getFullName(), context, replaced_storage);
+            current_database_result = tryResolveTableIdentifier(
+                "", table_identifier.getFullName(), context, replaced_storage, /*hidden_as_absent=*/ true);
 
         IdentifierView table_identifier_view = table_identifier;
         table_identifier_view.popFirst();
+        const StorageID specified_name(table_identifier[0], std::string(table_identifier_view.getFullName()));
         auto specified_database_result = tryResolveTableIdentifier(
-            table_identifier[0], std::string(table_identifier_view.getFullName()), context, replaced_storage);
+            specified_name.database_name, specified_name.table_name, context, replaced_storage, /*hidden_as_absent=*/ true);
 
         if (current_database_result && specified_database_result)
         {
@@ -372,25 +444,26 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
             if (current_visible && specified_visible)
                 throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
                     "Ambiguous table identifier '{}'", table_identifier.getFullName());
-            if (current_visible)
-                return current_database_result;
-            if (specified_visible)
-                return specified_database_result;
 
-            /// Neither is visible: deny the table the identifier means without table namespaces.
-            context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
-            return specified_database_result;
+            /// If neither is visible, the table the identifier means without table namespaces is denied.
+            result = current_visible ? std::move(current_database_result) : std::move(specified_database_result);
         }
+        else
+            result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
 
-        result = current_database_result ? std::move(current_database_result) : std::move(specified_database_result);
+        if (!result && !hidden_as_absent && !isTableNameVisible(specified_name, context))
+            context->checkAccess(AccessType::SELECT, specified_name);
     }
 
-    /// Table paths (`enable_table_namespaces`) are looked up only as written.
-    if (!result && allow_case_insensitive_fallback && !allow_table_namespaces)
-        result = tryResolveTableIdentifierCaseInsensitive(table_identifier, std::move(database_names), context, replaced_storage);
+    if (!result && allow_case_insensitive_fallback)
+        result = tryResolveTableIdentifierCaseInsensitive(
+            table_identifier, std::move(database_names), context, replaced_storage, hidden_as_absent);
+
+    if (!result)
+        return {};
 
     /// The standard check reports the table-level requirement without naming any column.
-    if (result && !isTableMetadataVisible(*result, context))
+    if (!isTableMetadataVisible(*result, context))
         context->checkAccess(AccessType::SELECT, result->getStorageID());
     return result;
 }
@@ -399,7 +472,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     const Identifier & table_identifier,
     VectorWithMemoryTracking<String> database_names,
     const ContextPtr & context,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
     auto & catalog = DatabaseCatalog::instance();
     const size_t parts_size = table_identifier.getPartsSize();
@@ -421,7 +495,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
         {
             const String current_database = context->getCurrentDatabase();
             if (!current_database.empty())
-                for (const auto & name : catalog.getTableNamesCaseInsensitive(current_database, table_name, context))
+                for (const auto & name : catalog.getVisibleTableNamesCaseInsensitive(current_database, table_name, context))
                     candidates.emplace_back(current_database, name);
         }
     }
@@ -435,7 +509,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
             database_names.push_back(database_part);
 
         for (const auto & database_name : database_names)
-            for (const auto & name : catalog.getTableNamesCaseInsensitive(database_name, table_part, context))
+            for (const auto & name : catalog.getVisibleTableNamesCaseInsensitive(database_name, table_part, context))
                 candidates.emplace_back(database_name, name);
     }
 
@@ -444,7 +518,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     VectorWithMemoryTracking<std::shared_ptr<TableNode>> visible;
     for (const auto & [database_name, table_name] : candidates)
     {
-        auto node = tryResolveTableIdentifier(database_name, table_name, context, replaced_storage);
+        auto node = tryResolveTableIdentifier(database_name, table_name, context, replaced_storage, /*hidden_as_absent=*/ true);
         if (!node)
             continue;
         resolved.push_back(node);
@@ -481,6 +555,21 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     if (!resolved.empty())
         return resolved.front();
 
+    if (!hidden_as_absent)
+    {
+        /// A hidden table is denied like a missing one: under the name as written.
+        const auto written_name = parts_size == 1
+            ? context->resolveStorageName(StorageID("", table_identifier[0]))
+            : StorageID(table_identifier[0], table_identifier[1]);
+        const bool is_name_visible = isTableNameVisible(written_name, context)
+            || std::ranges::any_of(database_names, [&](const auto & database_name)
+            {
+                return isTableNameVisible(StorageID(database_name, written_name.table_name), context);
+            });
+        if (!is_name_visible)
+            context->checkAccess(AccessType::SELECT, written_name);
+    }
+
     return {};
 }
 
@@ -488,7 +577,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const std::string & database_name,
     const std::string & table_name,
     const ContextPtr & context,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
     StorageID storage_id(database_name, table_name);
 
@@ -500,6 +590,14 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         && view_source->getStorageID().table_name == table_name
         && !DatabaseCatalog::instance().isDatabaseExist(database_name))
         return std::make_shared<TableNode>(view_source, context);
+
+    storage_id = context->resolveStorageName(storage_id);
+    if (!isTableNameVisible(storage_id, context))
+    {
+        if (hidden_as_absent)
+            return {};
+        context->checkAccess(AccessType::SELECT, storage_id);
+    }
 
     storage_id = context->resolveStorageID(storage_id);
     bool is_temporary_table = storage_id.getDatabaseName() == DatabaseCatalog::TEMPORARY_DATABASE;
@@ -559,6 +657,15 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
 
     if (!storage_lock)
         storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+
+    /// The metadata can come from another table or server, whose errors are not for this user. The caller denies the table.
+    if (!isAnyColumnVisible(*storage, storage_id, context))
+    {
+        const auto own_metadata = storage->IStorage::getInMemoryMetadataPtr(context, false);
+        auto own_snapshot = std::make_shared<StorageSnapshot>(*storage, own_metadata);
+        return std::make_shared<TableNode>(std::move(storage), storage_id, std::move(storage_lock), std::move(own_snapshot));
+    }
+
     storage->updateExternalDynamicMetadataIfExists(context);
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
 
@@ -576,12 +683,10 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// A snapshot from `getStorageSnapshot` can be shared by every read of the table in the query,
     /// so only a copy gets the view source's types.
     StorageSnapshotPtr storage_snapshot;
-    if (auto view_source = context->getViewSource();
-        view_source && view_source == replaced_storage && !context->isViewInnerQuery()
-        && view_source->getStorageID().getFullNameNotQuoted() == storage_id.getFullNameNotQuoted())
+    if (isReplacedByViewSource(storage_id, context, replaced_storage))
     {
         storage_snapshot = storage->getStorageSnapshotWithoutData(metadata_snapshot, context);
-        auto view_source_metadata = view_source->getInMemoryMetadataPtr(context, false);
+        auto view_source_metadata = replaced_storage->getInMemoryMetadataPtr(context, false);
         storage_snapshot = storage_snapshot->clone(view_source_metadata, storage_snapshot->data);
     }
     else
@@ -621,28 +726,9 @@ bool IdentifierResolver::hasAccessToTableMetadata(
     if (isInsertedDataOfTableFunction(storage, storage_id, context))
         return true;
 
-    /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
     /// `SELECT` is checked in addition to `SHOW_COLUMNS` because the implicit `SELECT` on the
     /// `system` and `information_schema` databases is granted after implications are derived.
-    auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
-    /// The names the rights are checked against.
-    String access_database = storage_id.database_name;
-    String access_table_name = storage_id.table_name;
-#if CLICKHOUSE_CLOUD
-    /// With the log pipeline the tables backing a system log are visible as the log table itself.
-    if (context->getAccessControl().isSystemLogPipelineEnabled())
-    {
-        if (auto access_table = SharedSystemDatabase::getAccessTable(storage_id.database_name, storage_id.table_name); access_table && !access_table->second.empty())
-        {
-            access_database = String(access_table->first);
-            access_table_name = String(access_table->second);
-            /// The implicit grant of `system.user_query_log` is for the storage that filters the rows, not for a
-            /// physical table of the name: only explicit rights make its columns visible, see ContextAccess::checkAccessImpl.
-            if (access_table_name == "user_query_log" && context->getAccessControl().isUserQueryLogEnabled())
-                access_rights = context->getAccess()->getAccessRights();
-        }
-    }
-#endif
+    const auto [access_rights, access_database, access_table_name] = getTableAccessTarget(storage_id, context);
     auto is_visible = [&](const String & column_name)
     {
         return access_rights->isGranted(AccessType::SELECT, access_database, access_table_name, column_name)
@@ -714,11 +800,15 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
     const ContextPtr & context,
     bool allow_compound_table_identifier_qualification,
     bool allow_case_insensitive_fallback,
-    const StoragePtr & replaced_storage)
+    const StoragePtr & replaced_storage,
+    bool hidden_as_absent)
 {
     if (auto result = tryResolveTableIdentifier(
-            table_identifier, context, allow_compound_table_identifier_qualification, allow_case_insensitive_fallback, replaced_storage))
+            table_identifier, context, allow_compound_table_identifier_qualification, allow_case_insensitive_fallback, replaced_storage,
+            hidden_as_absent))
     {
+        if (!isReplacedByViewSource(result->getStorageID(), context, replaced_storage))
+            result->getStorage()->checkAccessToReadSources(context);
         checkStreamLikeTableNotReadInBackground(*result, context);
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
     }

@@ -26,6 +26,7 @@ cleanup
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U1}, ${U2}, ${U3}"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON system.* TO ${U1}, ${U2}, ${U3}"
 ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE ON *.* TO ${U1}, ${U2}, ${U3}"
+${CLICKHOUSE_CLIENT} -q "GRANT SHOW TABLES ON no_such_table_05218 TO ${U3}"
 
 # Note: SELECT without FROM reads only `system.one` and such queries are exempt from quotas
 # by design, so the test queries must read a real table.

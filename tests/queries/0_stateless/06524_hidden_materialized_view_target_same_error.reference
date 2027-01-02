@@ -1,0 +1,269 @@
+-- The definer has no right on the target
+SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT count() FROM view_%T PREWHERE x
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT _part FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT 1 WHERE 1 IN (SELECT x FROM view_%T)
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+EXPLAIN SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+DESCRIBE TABLE (SELECT x FROM view_%T)
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+DESCRIBE TABLE view_%T SETTINGS describe_include_virtual_columns = 1
+    x	UInt8						0
+SELECT count(_part) FROM merge(currentDatabase(), '^(view_%T|view_none_existing)$') WHERE _table = 'view_none_existing'
+    0
+INSERT INTO view_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO view_%T SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (1)
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO alias_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO source_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+SELECT x FROM refreshable_view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+INSERT INTO refreshable_view_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$')
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') WHERE x > 0
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT count() FROM merge(currentDatabase(), '^(plain|view_%T)$') PREWHERE x
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') FINAL
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') WHERE _table = 'plain'
+    1
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') PREWHERE x WHERE _table = 'plain'
+    1
+SELECT x FROM merge(currentDatabase(), '^(plain|over_none_.*_%T)$') WHERE _table = 'plain'
+    1
+SELECT x FROM merge(currentDatabase(), '^(plain|over_none_.*_%T)$') PREWHERE x WHERE _table = 'plain'
+    1
+-- A dropped target is skipped when the setting asks for it
+INSERT INTO source_dropped SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1:
+-- A view without a check on its target
+SELECT count() FROM view_none_existing: 0
+SELECT count() FROM view_none_dropped: (UNKNOWN_TABLE)
+-- The external database of the target answers with an error
+DESCRIBE TABLE view_to_remote: x	UInt8					
+SELECT x FROM view_to_remote: (ALL_CONNECTION_TRIES_FAILED)
+INSERT INTO view_to_remote SETTINGS async_insert = 0 VALUES (1): (ALL_CONNECTION_TRIES_FAILED)
+INSERT INTO view_to_remote SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (1): (ALL_CONNECTION_TRIES_FAILED)
+-- The definer can see the name of the target, but none of its columns: SHOW TABLES
+SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT _part FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') WHERE _table = 'plain'
+    1
+INSERT INTO view_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+INSERT INTO source_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
+-- The definer can see the name of the target, but none of its columns: SELECT(no_such_column, `x.no_such_subcolumn`), INSERT(no_such_column), SHOW COLUMNS(no_such_column)
+SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (Missing permissions: SELECT ON {target}, SELECT(no_such_column, `x.no_such_subcolumn`) ON {target}). (ACCESS_DENIED)
+SELECT _part FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (Missing permissions: SELECT ON {target}, SELECT(no_such_column, `x.no_such_subcolumn`) ON {target}). (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM view_%T
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (Missing permissions: SELECT ON {target}, SELECT(no_such_column, `x.no_such_subcolumn`) ON {target}). (ACCESS_DENIED)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)$') WHERE _table = 'plain'
+    1
+INSERT INTO view_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (Missing permissions: INSERT ON {target}, INSERT(no_such_column) ON {target}). (ACCESS_DENIED)
+INSERT INTO source_%T SELECT 1
+    {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (Missing permissions: INSERT ON {target}, INSERT(no_such_column) ON {target}). (ACCESS_DENIED)
+-- A right only on a virtual column, which a view, an Alias and a Merge take from another table
+SELECT count(_part) FROM view_existing: 0
+SELECT x FROM view_existing: (ACCESS_DENIED)
+SELECT count(_part) FROM view_over_alias: 0
+SELECT x FROM view_over_alias: (ACCESS_DENIED)
+SELECT count(_part) FROM view_over_merge: 0
+SELECT x FROM view_over_merge: (ACCESS_DENIED)
+-- The definer has a right on the target
+INSERT INTO view_existing SELECT 1:
+INSERT INTO source_existing SELECT 2:
+SELECT x FROM view_existing ORDER BY x: 1 2
+SELECT x FROM merge(currentDatabase(), '^(plain|view_existing)$') ORDER BY x: 1 1 2
+INSERT INTO view_dropped SELECT 1: (UNKNOWN_TABLE)
+INSERT INTO source_dropped SELECT 2: (UNKNOWN_TABLE)
+SELECT x FROM view_dropped ORDER BY x: (UNKNOWN_TABLE)
+SELECT x FROM merge(currentDatabase(), '^(plain|view_dropped)$') ORDER BY x: (UNKNOWN_TABLE)
+-- The target is in a database on a server that does not answer
+The users have rights only on a column that the outer view has and the view behind it does not have
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM over_other;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT _part FROM over_other;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: EXPLAIN QUERY TREE SELECT x FROM over_other;)
+x	UInt8					
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM merge('default', '^(plain|over_other)$');)
+plain	1
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_buffer_over_other;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_distributed_over_other;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.other. (Missing permissions: INSERT ON between.other, INSERT(x) ON between.other). (ACCESS_DENIED)
+(query: INSERT INTO over_other SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.other. (Missing permissions: INSERT ON between.other, INSERT(x) ON between.other). (ACCESS_DENIED)
+(query: INSERT INTO source_of_other SELECT 1;)
+over_other	[]
+The server does not answer
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
+(query: SELECT x FROM view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
+(query: SELECT x FROM merge('default', '^(plain|view)$');)
+plain	1
+x	UInt8					
+view	[]
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO view FORMAT Values)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO source SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO source SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO alias_source SELECT 1;)
+MATERIALIZED VIEW targets existing table hidden.t. Execute the statement directly on it. (INCORRECT_QUERY)
+(query: OPTIMIZE TABLE view;)
+The target is a view or an Alias over a table on that server, or a table of this server
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM over_view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.alias. (ACCESS_DENIED)
+(query: SELECT x FROM over_alias;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: EXPLAIN QUERY TREE SELECT x FROM over_view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.alias. (ACCESS_DENIED)
+(query: EXPLAIN QUERY TREE SELECT x FROM over_alias;)
+x	UInt8					
+x	UInt8					
+over_alias	[]
+over_other	[]
+over_tree	[]
+over_view	[]
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM merge('default', '^(plain|over_view)$');)
+plain	1
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.view. (ACCESS_DENIED)
+(query: INSERT INTO over_view FORMAT Values)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;)
+The view behind the outer view has other columns
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM over_other;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT _part FROM over_other;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: EXPLAIN QUERY TREE SELECT x FROM over_other;)
+x	UInt8					
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM merge('default', '^(plain|over_other)$');)
+plain	1
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_buffer_over_other;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.other. (Missing permissions: SELECT ON between.other, SELECT(x) ON between.other). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_distributed_over_other;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.other. (Missing permissions: INSERT ON between.other, INSERT(x) ON between.other). (ACCESS_DENIED)
+(query: INSERT INTO over_other SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.other. (Missing permissions: INSERT ON between.other, INSERT(x) ON between.other). (ACCESS_DENIED)
+(query: INSERT INTO source_of_other SELECT 1;)
+over_other	[]
+The definer has the right: only a read of the view needs the server
+x	UInt8					
+column	x
+a_view	[]
+. (NO_REMOTE_SHARD_AVAILABLE)
+(query: SELECT x FROM a_view;)
+The server refuses the user of the database
+x	UInt8					
+a_refused_view	[]
+no_such_user: Authentication failed: password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED)
+(query: SELECT x FROM a_refused_view;)
+The default database of the definer does not exist
+x	UInt8					
+stale	[]
+plain	1
+The definer has the right, but the user of a Merge does not see the view
+column	x
+plain	1
+plain	1
+rows	1
+The same user can see the columns of the view, but cannot read it
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON default.a_view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_a_view;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(x) ON default.a_view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_merge_of_a_view;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(x) ON default.a_view. (ACCESS_DENIED)
+(query: SELECT c FROM as_reader_count_of_a_view;)
+The users can see the names, but no columns
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
+(query: SELECT x FROM view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM over_view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.alias. (ACCESS_DENIED)
+(query: SELECT x FROM over_alias;)
+plain	1
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_view;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_buffer;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: EXPLAIN SELECT x FROM as_reader_buffer;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_buffer_over_table;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_merge;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_distributed;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (ACCESS_DENIED)
+(query: INSERT INTO source SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.view. (ACCESS_DENIED)
+(query: INSERT INTO over_view SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.view. (ACCESS_DENIED),. (REFRESH_FAILED)
+(query: SYSTEM WAIT VIEW refreshable;)
+The users have rights only on columns that do not exist
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (Missing permissions: SELECT ON hidden.t, SELECT(no_such_column, `x.no_such_subcolumn`) ON hidden.t). (ACCESS_DENIED)
+(query: SELECT x FROM view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (Missing permissions: SELECT ON between.view, SELECT(no_such_column, `x.no_such_subcolumn`) ON between.view). (ACCESS_DENIED)
+(query: SELECT x FROM over_view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.alias. (Missing permissions: SELECT ON between.alias, SELECT(no_such_column, `x.no_such_subcolumn`) ON between.alias). (ACCESS_DENIED)
+(query: SELECT x FROM over_alias;)
+plain	1
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (Missing permissions: SELECT ON between.view, SELECT(no_such_column, `x.no_such_subcolumn`) ON between.view). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_view;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (Missing permissions: SELECT ON between.view, SELECT(no_such_column, `x.no_such_subcolumn`) ON between.view). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_buffer;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (Missing permissions: SELECT ON between.view, SELECT(no_such_column, `x.no_such_subcolumn`) ON between.view). (ACCESS_DENIED)
+(query: EXPLAIN SELECT x FROM as_reader_buffer;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (Missing permissions: SELECT ON hidden.t, SELECT(no_such_column, `x.no_such_subcolumn`) ON hidden.t). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_buffer_over_table;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_merge;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (Missing permissions: SELECT ON between.view, SELECT(no_such_column, `x.no_such_subcolumn`) ON between.view). (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_distributed;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON hidden.t. (Missing permissions: INSERT ON hidden.t, INSERT(no_such_column) ON hidden.t). (ACCESS_DENIED)
+(query: INSERT INTO source SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.view. (Missing permissions: INSERT ON between.view, INSERT(no_such_column) ON between.view). (ACCESS_DENIED)
+(query: INSERT INTO over_view SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (Missing permissions: INSERT ON between.alias, INSERT(no_such_column) ON between.alias). (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (Missing permissions: INSERT ON between.alias, INSERT(no_such_column) ON between.alias). (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.view. (Missing permissions: INSERT ON between.view, INSERT(no_such_column) ON between.view). (ACCESS_DENIED),. (REFRESH_FAILED)
+(query: SYSTEM WAIT VIEW refreshable;)

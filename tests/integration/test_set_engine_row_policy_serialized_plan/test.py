@@ -365,6 +365,8 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     initiator.query(
         "GRANT ALTER UPDATE ON default.remote_cluster_data_rp TO cluster_mutator_role"
     )
+    # A name on which the user has no right is denied before the initiator looks for the table.
+    initiator.query("GRANT SHOW TABLES ON default.remote_only_set_rp TO cluster_mutator_role")
     remote_delete_access_error = initiator.query_and_get_error(
         "UPDATE default.remote_cluster_data_rp ON CLUSTER worker_only "
         "SET _row_exists = 0 WHERE (k, v) IN cluster_set_rp",
