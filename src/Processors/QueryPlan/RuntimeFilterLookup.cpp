@@ -1299,6 +1299,11 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
     const DataTypePtr & column_type = descriptor.key_column_type;
     const auto target_type = filter.getFilterColumnTargetType();
 
+    /// A key of a type with a dynamic structure (e.g. a `Dynamic` common type of the join keys) cannot be an argument
+    /// of `in`, and the indexes cannot use it either.
+    if (target_type->hasDynamicStructure())
+        return nullptr;
+
     /// The key of a global row index descriptor is the same `_part_offset + _part_starting_offset` expression the probe side
     /// filters by, under the name `MergeTreeSkipIndexReader::read` gives its key.
     const ActionsDAG::Node * key_node_ptr = nullptr;
