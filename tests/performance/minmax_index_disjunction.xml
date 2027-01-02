@@ -1,0 +1,16 @@
+<test>
+    <!-- A disjunction across two `minmax` indexes. The queries only analyze the indexes, which have 1 million granules. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>CREATE TABLE minmax_disjunction (k UInt32, x UInt32, y UInt32, INDEX ix x TYPE minmax GRANULARITY 1, INDEX iy y TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 16, add_minmax_index_for_numeric_columns = 0</create_query>
+    <fill_query>INSERT INTO minmax_disjunction SELECT number, cityHash64(intDiv(number, 16)) % 1000000, cityHash64(intDiv(number, 16), 1) % 1000000 FROM numbers(16000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE minmax_disjunction FINAL</fill_query>
+
+    <query>EXPLAIN indexes = 1 SELECT count() FROM minmax_disjunction WHERE x = 777 OR y = 888 FORMAT Null</query>
+    <query>EXPLAIN indexes = 1 SELECT count() FROM minmax_disjunction WHERE x &lt; 100000 OR y &lt; 100000 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS minmax_disjunction</drop_query>
+</test>

@@ -2,8 +2,8 @@
 -- no-parallel-replicas: per-query SETTINGS toggling skip-index evaluation paths
 -- must take effect on the executing replica.
 
--- Bulk evaluation may handle a foreign disjunction, but must fall back when the OR spans
--- this index's leaf. Verify result parity and path selection.
+-- Bulk evaluation reports the result of every atom, so it may handle a foreign disjunction and an OR
+-- that spans this index's leaf. Verify result parity and path selection.
 
 -- The parts of this test are small, so evaluate them in batches as well.
 SET minmax_index_bulk_filtering_min_granules = 0;
@@ -34,6 +34,12 @@ SELECT 'foreign disjunction parity',
     (SELECT count() FROM t_minmax_disj WHERE t >= 5000 AND (v < 100 OR v > 9900)
          SETTINGS use_minmax_index_bulk_filtering = 1, use_skip_indexes_for_disjunctions = 1) AS ok;
 
+SELECT 'crossing disjunction selects the same granules',
+    (SELECT arrayStringConcat(groupArray(explain)) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_minmax_disj WHERE t < 2000 OR v < 5
+         SETTINGS use_minmax_index_bulk_filtering = 0, use_skip_indexes_for_disjunctions = 1)) =
+    (SELECT arrayStringConcat(groupArray(explain)) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_minmax_disj WHERE t < 2000 OR v < 5
+         SETTINGS use_minmax_index_bulk_filtering = 1, use_skip_indexes_for_disjunctions = 1)) AS ok;
+
 SELECT 'crossing disjunction parity',
     (SELECT count() FROM t_minmax_disj WHERE t < 2000 OR v > 9900
          SETTINGS use_minmax_index_bulk_filtering = 0, use_skip_indexes_for_disjunctions = 1) =
@@ -41,8 +47,8 @@ SELECT 'crossing disjunction parity',
          SETTINGS use_minmax_index_bulk_filtering = 1, use_skip_indexes_for_disjunctions = 1) AS ok;
 
 -- A rejected mark between two survivors must not be reintroduced by seek-gap merging before
--- another index writes the foreign disjunction's bits. Bulk does not write idx_t's owned-leaf
--- bits, so carrying the middle mark forward would make its default `true` look like `t = 1`.
+-- another index writes the foreign disjunction's bits. Without the bits of idx_t's atoms, carrying the
+-- middle mark forward would make its default `true` look like `t = 1`.
 DROP TABLE IF EXISTS t_minmax_disj_gap;
 
 CREATE TABLE t_minmax_disj_gap
@@ -77,9 +83,8 @@ SELECT 'foreign disjunction seek-gap pruning',
 
 DROP TABLE t_minmax_disj_gap;
 
--- Path selection: the foreign disjunction must keep idx_t on the bulk path (its t >= 5000 leaf
--- stays outside the v-only OR); the crossing disjunction must put both indexes on the scalar
--- path (each index owns a leaf inside the OR), so no granule is evaluated by bulk.
+-- Path selection: both disjunctions are evaluated by bulk, and the crossing one still excludes the granules
+-- in which neither side matches.
 
 SELECT count() FROM t_minmax_disj WHERE t >= 5000 AND (v < 100 OR v > 9900)
     SETTINGS use_minmax_index_bulk_filtering = 1, use_skip_indexes_for_disjunctions = 1,
@@ -100,8 +105,8 @@ WHERE current_database = currentDatabase() AND log_comment = '04322_foreign_disj
   AND type = 'QueryFinish'
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
-SELECT 'crossing disjunction skips bulk',
-    ProfileEvents['IndexBulkFilteringEvaluatedGranules'] = 0
+SELECT 'crossing disjunction uses bulk',
+    ProfileEvents['IndexBulkFilteringEvaluatedGranules'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '04322_crossing_disj'
   AND type = 'QueryFinish'

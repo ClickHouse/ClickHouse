@@ -173,10 +173,8 @@ SELECT 'f64 NaN granule, BETWEEN',
 
 -- Disjunction interaction. With `use_skip_indexes_for_disjunctions = 1` active and
 -- more than one useful index, the runtime disjunction-merge path runs. The bulk path
--- doesn't populate the partial-disjunction bitset, so it is only used when the
--- projected per-index condition is a pure conjunction; when the per-index condition
--- itself contains an OR, the code falls back to the scalar per-granule path for that
--- index. Either way the final answer must match the non-bulk reference.
+-- populates the partial-disjunction bitset with the results of the atoms, and the final
+-- answer must match the non-bulk reference.
 CREATE TABLE t_bulk_disjunction
 (
     t DateTime,

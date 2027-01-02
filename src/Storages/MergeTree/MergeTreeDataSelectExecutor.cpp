@@ -3814,7 +3814,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
         && index_helper->supportsBulkFiltering()
         && condition->useBulkFilteringForPart(index_granularity.getMarksCountForSkipIndex(skip_index_granularity))
-        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
+        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringReportsAtoms());
     size_t marks_count = index_granularity.getMarksCountWithoutFinal();
 
     const auto & index_granularity_info = part_info->getIndexGranularityInfo();
@@ -3866,30 +3866,36 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isVectorSimilarityIndex())
         read_hints.vector_search_results.reset();
 
+    /// One bit per element of the RPN template per mark.
+    const size_t rpn_size = key_condition_rpn_template ? key_condition_rpn_template->getRPN().size() : 0;
+    auto set_partial_disjunction_result = [rpn_size, &partial_disjunction_result](size_t mark, size_t position, bool element_result)
+    {
+        /// Index conditions may have extra condition-local RPN nodes after rewrites.
+        /// `mergePartialResultsForDisjunctions` reads only positions from
+        /// `key_condition_rpn_template`, so leave extra positions at the default.
+        if (position >= rpn_size)
+            return;
+
+        const auto bit_index = partial_disjunction_result.bitIndex(mark, rpn_size, position);
+        if (bit_index >= partial_disjunction_result.bits.size())
+        {
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
+                bit_index, partial_disjunction_result.bits.size(), mark, partial_disjunction_result.first_mark, position);
+        }
+
+        partial_disjunction_result.bits[bit_index] = element_result;
+    };
+
     auto create_update_partial_disjunction_result_fn = [&](size_t range_begin) -> KeyCondition::UpdatePartialDisjunctionResultFn
     {
         if (use_skip_indexes_for_disjunctions && key_condition_rpn_template)
         {
-            /// One bit per element of the RPN template per mark.
-            const size_t rpn_size = key_condition_rpn_template->getRPN().size();
-            return [range_begin, rpn_size, &partial_disjunction_result](size_t position, bool element_result, bool is_unknown)
+            return [range_begin, &set_partial_disjunction_result](size_t position, bool element_result, bool is_unknown)
             {
-                /// Index conditions may have extra condition-local RPN nodes after rewrites.
-                /// `mergePartialResultsForDisjunctions` reads only positions from
-                /// `key_condition_rpn_template`, so leave extra positions at the default.
-                if (is_unknown || position >= rpn_size)
-                    return;
-
-                const auto bit_index = partial_disjunction_result.bitIndex(range_begin, rpn_size, position);
-                if (bit_index >= partial_disjunction_result.bits.size())
-                {
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
-                        bit_index, partial_disjunction_result.bits.size(), range_begin, partial_disjunction_result.first_mark, position);
-                }
-
-                partial_disjunction_result.bits[bit_index] = element_result;
+                if (!is_unknown)
+                    set_partial_disjunction_result(range_begin, position, element_result);
             };
         }
         return nullptr;
@@ -3979,10 +3985,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         /// bounds in bytes. A `set` batch is limited by the number of values across its granules.
         const size_t max_granules_in_batch = reader_settings.bulk_filtering_chunk_size;
 
-        /// Bulk evaluation does not write the per-atom bits for partial-disjunction merging. Report a rejected
-        /// granule instead: a later index may restore its marks by merging the ranges across a seek gap, and
-        /// the final merge must still exclude them.
-        const bool report_rejected_granules = use_skip_indexes_for_disjunctions && key_condition_rpn_template;
+        const bool report_atoms = use_skip_indexes_for_disjunctions && key_condition_rpn_template;
 
         /// The granules of a batch are numbered densely from zero in the order they are read, because they
         /// are not consecutive index marks once the batch spans several ranges. A segment maps a run of
@@ -4021,32 +4024,32 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     std::min(ranges[segment.range_idx].end, (index_mark + 1) * skip_index_granularity));
             };
 
-            auto report_rejected = [&](size_t granule_num_begin, size_t granule_num_end)
+            IMergeTreeIndexCondition::AtomResults atom_results;
+            const auto possible_granules = condition->getPossibleGranules(batch_granules, report_atoms ? &atom_results : nullptr);
+
+            if (!atom_results.empty())
             {
-                if (!report_rejected_granules)
-                    return;
-                for (size_t granule_num = granule_num_begin; granule_num < granule_num_end; ++granule_num)
+                for (size_t granule_num = 0; granule_num < num_granules_in_batch; ++granule_num)
                 {
                     const MarkRange data_range = data_range_of(granule_num);
-                    for (size_t mark = data_range.begin; mark < data_range.end; ++mark)
-                        condition->reportBulkRejectedGranule(create_update_partial_disjunction_result_fn(mark));
+                    for (const auto & [position, can_be_true] : atom_results)
+                        if (!assert_cast<const ColumnUInt8 &>(*can_be_true).getData()[granule_num])
+                            for (size_t mark = data_range.begin; mark < data_range.end; ++mark)
+                                set_partial_disjunction_result(mark, position, false);
                 }
-            };
+                segment_idx = 0;
+                segment_first_granule = 0;
+            }
 
-            /// `getPossibleGranules` returns granule numbers in ascending order.
-            size_t next_granule_num = 0;
-            for (size_t granule_num : condition->getPossibleGranules(batch_granules))
+            /// The granule numbers are in ascending order.
+            for (size_t granule_num : possible_granules)
             {
-                report_rejected(next_granule_num, granule_num);
-                next_granule_num = granule_num + 1;
-
                 const MarkRange data_range = data_range_of(granule_num);
                 if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
                     res.push_back(data_range);
                 else
                     res.back().end = data_range.end;
             }
-            report_rejected(next_granule_num, num_granules_in_batch);
 
             /// Release the memory of the batch before the next one starts.
             batch_granules.reset();

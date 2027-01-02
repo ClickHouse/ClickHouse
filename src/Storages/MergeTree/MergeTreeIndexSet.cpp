@@ -504,7 +504,8 @@ std::string MergeTreeIndexConditionSet::getDescription() const
     return condition.getDescription().condition;
 }
 
-MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const
+MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPossibleGranules(
+    const MergeTreeIndexBulkGranulesPtr & idx_granules, AtomResults * /*atom_results*/) const
 {
     FilteredGranules res;
     const MergeTreeIndexBulkGranulesSet & granules = assert_cast<const MergeTreeIndexBulkGranulesSet &>(*idx_granules);
