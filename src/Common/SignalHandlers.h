@@ -29,6 +29,11 @@ class BaseDaemon;
   */
 void call_default_signal_handler(int sig);
 
+/// Captures the stack trace of the code that a signal interrupted, to be called from the handler of the signal.
+/// If the unwinder faults, the stack trace is empty: the signals of such a fault are unblocked for the time
+/// of the capture, so that the fault reaches the recovery in the handler of the fault signals.
+StackTrace captureStackTraceInSignalHandler(const ucontext_t & signal_context);
+
 const size_t signal_pipe_buf_size =
     sizeof(int)
     + sizeof(siginfo_t)

@@ -475,6 +475,14 @@ IMPLEMENT_SETTING_ENUM(
      {"both", AsynchronousMetricsKeyValuesMode::Both}})
 
 IMPLEMENT_SETTING_ENUM(
+    ReadOnlyAfterInitMode,
+    ErrorCodes::BAD_ARGUMENTS,
+    {{"off", ReadOnlyAfterInitMode::Off},
+     {"check", ReadOnlyAfterInitMode::Check},
+     {"report", ReadOnlyAfterInitMode::Report},
+     {"enforce", ReadOnlyAfterInitMode::Enforce}})
+
+IMPLEMENT_SETTING_ENUM(
     SeccompMode,
     ErrorCodes::BAD_ARGUMENTS,
     {{"disabled", SeccompMode::Disabled},

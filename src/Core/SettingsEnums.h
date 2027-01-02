@@ -3,6 +3,7 @@
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/FilesystemIsolation.h>
+#include <Common/ReadOnlyAfterInitMode.h>
 #include <Common/SeccompFilter.h>
 #include <Core/FileCachePolicy.h>
 #include <Core/Joins.h>
@@ -510,6 +511,8 @@ enum class GroupArrayActionWhenLimitReached : uint8_t
 DECLARE_SETTING_ENUM(GroupArrayActionWhenLimitReached)
 
 DECLARE_SETTING_ENUM(AsynchronousMetricsKeyValuesMode)
+
+DECLARE_SETTING_ENUM(ReadOnlyAfterInitMode)
 
 DECLARE_SETTING_ENUM(SeccompMode)
 

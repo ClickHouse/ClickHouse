@@ -143,6 +143,7 @@
 #include <Coordination/KeeperContext.h>
 #include <Common/Config/ConfigReloader.h>
 #include <Server/HTTPHandlerFactory.h>
+#include <Common/ReadOnlyAfterInit.h>
 #include <Common/ReplicasReconnector.h>
 #include <FilesystemIsolationPaths.h>
 #include <MetricsTransmitter.h>
@@ -312,6 +313,7 @@ namespace ServerSetting
     extern const ServerSettingsBool enable_silk_runtime;
     extern const ServerSettingsBool enable_gpu;
     extern const ServerSettingsUInt64 global_profiler_cpu_time_period_ns;
+    extern const ServerSettingsReadOnlyAfterInitMode global_variables_read_only_after_startup;
     extern const ServerSettingsUInt64 global_profiler_real_time_period_ns;
     extern const ServerSettingsUInt64 http_connections_soft_limit;
     extern const ServerSettingsUInt64 http_connections_store_limit;
@@ -4322,8 +4324,27 @@ try
 
             update_users_without_password_warning(*users_without_password_warning);
             global_context->setServerCompletelyStarted();
+
             LOG_INFO(log, "Ready for connections.");
         }
+
+        /// The startup is finished: the global variables that are written only during startup become read-only,
+        /// or are checked for changes.
+        const ReadOnlyAfterInitMode read_only_after_init_mode = server_settings[ServerSetting::global_variables_read_only_after_startup];
+        ReadOnlyAfterInitMonitor read_only_after_init_monitor(read_only_after_init_mode);
+        if (size_t variables_bytes = read_only_after_init_monitor.getVariablesBytes())
+        {
+            if (read_only_after_init_mode == ReadOnlyAfterInitMode::Check)
+                LOG_INFO(log, "Checking {} of global variables that are written only during startup for changes",
+                    ReadableSize(variables_bytes));
+            else
+                LOG_INFO(log, "Made {} of global variables read-only after startup, a write to them {}",
+                    ReadableSize(variables_bytes),
+                    read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce ? "terminates the server" : "is reported");
+        }
+        else if (read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce)
+            LOG_WARNING(log, "The server setting `global_variables_read_only_after_startup` is `enforce`, "
+                "but this build cannot make global variables read-only");
 
 #if defined(OS_LINUX)
         /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the

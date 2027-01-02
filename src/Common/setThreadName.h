@@ -151,6 +151,7 @@ namespace DB
     M(QUERY_RUNNER, "QueryRunner") \
     M(READER_POOL, "Reader") \
     M(READ_TASK_ITERATOR, "ReadTaskIteratr") \
+    M(READ_ONLY_AFTER_INIT, "ROAfterInit") \
     M(READ_THREAD_POOL, "ThreadPoolRead") \
     M(REATTACH_TABLES, "ReattachTables") \
     M(REMOTE_FS_READ_THREAD_POOL, "VFSRead") \

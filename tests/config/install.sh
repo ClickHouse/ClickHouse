@@ -230,6 +230,7 @@ if [ -f "$DEST_SERVER_PATH/$LOG_EXPORT_CONFIG" ]; then
 fi
 
 ln -sf $SRC_PATH/config.d/tmp.xml $DEST_SERVER_PATH/config.d/
+ln -sf $SRC_PATH/config.d/global_variables_read_only_after_startup.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/core_dump.yaml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/zookeeper_write.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/max_num_to_warn.xml $DEST_SERVER_PATH/config.d/

@@ -19,6 +19,7 @@ bool isCrashed()
 #include <Common/SymbolIndex.h>
 #include <Common/FramePointers.h>
 #include <Common/ErrnoException.h>
+#include <Common/ReadOnlyAfterInit.h>
 #include <Common/setThreadName.h>
 #include <Common/StackTraceServiceSignal.h>
 #include <Daemon/BaseDaemon.h>
@@ -147,6 +148,25 @@ void childSignalHandler(int sig, siginfo_t * info, void *)
     errno = saved_errno;
 }
 
+StackTrace captureStackTraceInSignalHandler(const ucontext_t & signal_context)
+{
+#if defined(OS_HAS_SIGNAL_HANDLERS)
+    /// The deadly and SIGTSTP registrations block these signals, and a blocked fault kills the process
+    /// instead of reaching the recovery at the start of `signalHandler`.
+    sigset_t unwind_fault_set;
+    sigemptyset(&unwind_fault_set);
+    for (int fault_sig : unwind_fault_signals)
+        sigaddset(&unwind_fault_set, fault_sig);
+    sigset_t previous_mask;
+    pthread_sigmask(SIG_UNBLOCK, &unwind_fault_set, &previous_mask);
+#endif
+    StackTrace stack_trace(signal_context);
+#if defined(OS_HAS_SIGNAL_HANDLERS)
+    pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr);
+#endif
+    return stack_trace;
+}
+
 /// Handler for "fault" or diagnostic signals. Send data about fault to separate thread to write into log.
 static void signalHandler(int sig, siginfo_t * info, void * context)
 {
@@ -163,6 +183,16 @@ static void signalHandler(int sig, siginfo_t * info, void * context)
     DENY_ALLOCATIONS_IN_SCOPE;
     auto saved_errno = errno;   /// We must restore previous value of errno in signal handler.
 
+#if defined(OS_LINUX)
+    /// A write to a global variable that is read-only after startup: its page is writable now,
+    /// restart the instruction. The write is reported by `ReadOnlyAfterInitMonitor`.
+    if (DB::handleWriteToReadOnlyAfterInit(sig, *info, *reinterpret_cast<const ucontext_t *>(context)))
+    {
+        errno = saved_errno;
+        return;
+    }
+#endif
+
     if (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE)
     {
         saved_fault_address.store(reinterpret_cast<uintptr_t>(info->si_addr), std::memory_order_relaxed);
@@ -177,20 +207,7 @@ static void signalHandler(int sig, siginfo_t * info, void * context)
     WriteBufferFromFileDescriptorDiscardOnFailure out(signal_pipe.fds_rw[1], signal_pipe_buf_size, buf);
 
     const ucontext_t * signal_context = reinterpret_cast<ucontext_t *>(context);
-#if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// The deadly and SIGTSTP registrations block these signals, and a blocked fault kills the process
-    /// instead of reaching the recovery above.
-    sigset_t unwind_fault_set;
-    sigemptyset(&unwind_fault_set);
-    for (int fault_sig : unwind_fault_signals)
-        sigaddset(&unwind_fault_set, fault_sig);
-    sigset_t previous_mask;
-    pthread_sigmask(SIG_UNBLOCK, &unwind_fault_set, &previous_mask);
-#endif
-    const StackTrace stack_trace(*signal_context);
-#if defined(OS_HAS_SIGNAL_HANDLERS)
-    pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr);
-#endif
+    const StackTrace stack_trace = captureStackTraceInSignalHandler(*signal_context);
 
     writeBinary(sig, out);
     writePODBinary(*info, out);

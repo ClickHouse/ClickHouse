@@ -15,3 +15,4 @@ listen_backlog	Applied when listeners and their connection queues are created at
 listen_reuse_port	A socket option set when the listening socket is created; it cannot be changed for an already-bound socket.
 mlock_executable	Only acts during startup (locking the executable into memory); there is nothing to apply after startup.
 remap_executable	Only acts during startup (remapping the executable to huge pages); there is nothing to apply after startup.
+global_variables_read_only_after_startup	The protection of the global variables is chosen once, when the startup of the server is finished: they are made read-only or their values are remembered for the checks; a configuration reload does not repeat it.

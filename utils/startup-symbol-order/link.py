@@ -3,10 +3,11 @@
 `programs/CMakeLists.txt`): links the binary, traces the functions that it executes at startup and in a few common
 queries with `generate.py`, and links it again with the traced order. See README.md.
 
-Usage: link.py <order file> <link command>
+Usage: link.py <order file> [--append=<file>] <link command>
 The link command reads the order file with `--symbol-ordering-file`, so the second link differs from the first only by
 the content of the file, and by the debug sections, which the first link leaves out. The order file is a byproduct of
-the link for the build system.
+the link for the build system. The linker takes one symbol ordering file, so the symbols of `--append`, which are
+ordered for another reason, are added to the end of the order file.
 """
 
 import os
@@ -17,6 +18,10 @@ import sys
 
 order_file = sys.argv[1]
 command = sys.argv[2:]
+append_file = None
+if command and command[0].startswith("--append="):
+    append_file = command[0][len("--append=") :]
+    command = command[1:]
 output_index = command.index("-o") + 1
 output = command[output_index]
 generate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "generate.py")
@@ -47,6 +52,16 @@ def run(args):
         sys.exit(result.returncode)
 
 
+def write_order(source):
+    """Writes the order file: the symbols of `source`, if any, and the symbols of `--append`."""
+    with open(order_file + ".tmp", "w", encoding="utf-8") as out:
+        for path in (source, append_file):
+            if path:
+                with open(path, encoding="utf-8") as part:
+                    out.write(part.read())
+    os.replace(order_file + ".tmp", order_file)
+
+
 def terminate(signum, frame):
     sys.exit(128 + signum)
 
@@ -57,10 +72,10 @@ succeeded = False
 try:
     # The first link can use any order, e.g. the one of the previous build: the trace does not depend on it.
     if not os.path.exists(order_file):
-        open(order_file, "w").close()
+        write_order(None)
     run(first_command)
     run([sys.executable, generate, unordered, traced])
-    os.replace(traced, order_file)
+    write_order(traced)
     run(command)
     for suffix in TIME_TRACE_SUFFIXES:
         if os.path.exists(unordered + suffix):
@@ -71,7 +86,7 @@ finally:
     # created or replaced above, could make the previous binary look up to date.
     if not succeeded and os.path.exists(order_file):
         os.remove(order_file)
-    for path in (unordered, traced, *(unordered + suffix for suffix in TIME_TRACE_SUFFIXES)):
+    for path in (unordered, traced, order_file + ".tmp", *(unordered + suffix for suffix in TIME_TRACE_SUFFIXES)):
         if os.path.exists(path):
             os.remove(path)
     if private_cache:

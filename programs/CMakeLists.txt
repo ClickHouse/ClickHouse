@@ -165,6 +165,21 @@ endif ()
 target_link_libraries (clickhouse PRIVATE clickhouse_common_io ${HARMFUL_LIB})
 target_include_directories (clickhouse PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
+# Place the global variables that are written only during startup next to each other, on pages of their own,
+# so that the server can make them read-only when the startup is finished (see `src/Common/ReadOnlyAfterInit.h`).
+if (ENABLE_READ_ONLY_AFTER_INIT)
+    set (RO_AFTER_INIT_VARIABLES "${CMAKE_CURRENT_SOURCE_DIR}/ro_after_init_variables.txt")
+    set (RO_AFTER_INIT_CHECK "${ClickHouse_SOURCE_DIR}/utils/ro-after-init/check_placement.py")
+    set_source_files_properties ("${ClickHouse_SOURCE_DIR}/src/Common/ReadOnlyAfterInit.cpp"
+        TARGET_DIRECTORY clickhouse_common_io
+        PROPERTIES COMPILE_DEFINITIONS CLICKHOUSE_READ_ONLY_AFTER_INIT=1)
+    set_property (TARGET clickhouse APPEND PROPERTY LINK_DEPENDS "${RO_AFTER_INIT_VARIABLES}" "${RO_AFTER_INIT_CHECK}")
+    # A variable that is not in the list but is placed among the listed ones would become read-only too.
+    add_custom_command (TARGET clickhouse POST_BUILD
+        COMMAND "${RO_AFTER_INIT_CHECK}" "${NM_PATH}" "$<TARGET_FILE:clickhouse>" "${RO_AFTER_INIT_VARIABLES}"
+        VERBATIM)
+endif ()
+
 # Place the functions that run at startup next to each other, in the order of their first execution. With a cold
 # page cache, the startup then reads a small contiguous part of the code instead of faulting in pages all over it.
 # The link of the binary traces the functions that it executes at startup and in a few common queries, and links it
@@ -177,7 +192,12 @@ if (ENABLE_STARTUP_SYMBOL_ORDER_TRACING)
     endif ()
     set (STARTUP_SYMBOL_ORDER_FILE "${CMAKE_CURRENT_BINARY_DIR}/startup_symbol_order.txt")
     set (STARTUP_SYMBOL_ORDER_DIR "${ClickHouse_SOURCE_DIR}/utils/startup-symbol-order")
-    set_property (TARGET clickhouse PROPERTY CXX_LINKER_LAUNCHER "${STARTUP_SYMBOL_ORDER_DIR}/link.py" "${STARTUP_SYMBOL_ORDER_FILE}")
+    # The linker takes one symbol ordering file: the launcher adds the variables that are read-only after startup to it.
+    set (STARTUP_SYMBOL_ORDER_APPEND "")
+    if (RO_AFTER_INIT_VARIABLES)
+        set (STARTUP_SYMBOL_ORDER_APPEND "--append=${RO_AFTER_INIT_VARIABLES}")
+    endif ()
+    set_property (TARGET clickhouse PROPERTY CXX_LINKER_LAUNCHER "${STARTUP_SYMBOL_ORDER_DIR}/link.py" "${STARTUP_SYMBOL_ORDER_FILE}" ${STARTUP_SYMBOL_ORDER_APPEND})
     target_link_options (clickhouse PRIVATE
         "LINKER:--symbol-ordering-file=${STARTUP_SYMBOL_ORDER_FILE}"
         "LINKER:--no-warn-symbol-ordering")
@@ -188,6 +208,10 @@ if (ENABLE_STARTUP_SYMBOL_ORDER_TRACING)
         COMMAND "${CMAKE_COMMAND}" -E true
         BYPRODUCTS "${STARTUP_SYMBOL_ORDER_FILE}"
         VERBATIM)
+elseif (RO_AFTER_INIT_VARIABLES)
+    target_link_options (clickhouse PRIVATE
+        "LINKER:--symbol-ordering-file=${RO_AFTER_INIT_VARIABLES}"
+        "LINKER:--no-warn-symbol-ordering")
 endif ()
 
 # Start `.text` at a multiple of 2 MiB, so that a change of the size of the read-only data in front of it
