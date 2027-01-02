@@ -308,8 +308,10 @@ class AsynchronousInsertQueue;
 /// Callback for external tables initializer
 using ExternalTablesInitializer = std::function<void(ContextPtr)>;
 
-/// Callback for initialize input(): sends the description of the columns and the structure of the blocks to the client
-using InputInitializer = std::function<void(ContextPtr, const ColumnsDescription &, const Block &)>;
+/// Callback for initialize input(): sends the description of the columns and the structure of the blocks to the client.
+/// The last argument is true when the input is the data of the insertion table (INSERT ... RETURNING with the data sent separately),
+/// and false for the `input` table function.
+using InputInitializer = std::function<void(ContextPtr, const ColumnsDescription &, const Block &, bool)>;
 /// Callback for reading blocks of data from client for function input()
 using InputBlocksReader = std::function<Block(ContextPtr)>;
 
@@ -1220,7 +1222,7 @@ public:
     void setInputInitializer(InputInitializer && initializer);
     /// This method is called in StorageInput::read while executing query,
     /// and while building the pipeline of INSERT ... RETURNING with the data sent by the client separately.
-    void initializeInput(const ColumnsDescription & columns, const Block & header);
+    void initializeInput(const ColumnsDescription & columns, const Block & header, bool is_insertion_table);
 
     /// Callback for read data blocks from client one by one for function input()
     void setInputBlocksReaderCallback(InputBlocksReader && reader);

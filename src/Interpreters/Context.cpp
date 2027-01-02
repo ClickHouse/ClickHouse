@@ -10070,7 +10070,7 @@ void Context::setInputInitializer(InputInitializer && initializer)
 }
 
 
-void Context::initializeInput(const ColumnsDescription & columns, const Block & header)
+void Context::initializeInput(const ColumnsDescription & columns, const Block & header, bool is_insertion_table)
 {
     if (!input_initializer_callback)
     {
@@ -10081,7 +10081,7 @@ void Context::initializeInput(const ColumnsDescription & columns, const Block & 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Input initializer is not set");
     }
 
-    input_initializer_callback(shared_from_this(), columns, header);
+    input_initializer_callback(shared_from_this(), columns, header, is_insertion_table);
     /// Reset callback
     input_initializer_callback = {};
 }

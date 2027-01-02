@@ -111,7 +111,7 @@ void StorageInput::readImpl(
         /// Send structure to the client.
         if (!is_input_initialized)
         {
-            query_context->initializeInput(storage_snapshot->metadata->getColumns(), *sample_block);
+            query_context->initializeInput(storage_snapshot->metadata->getColumns(), *sample_block, /*is_insertion_table=*/ false);
             is_input_initialized = true;
         }
         input_source_pipe = createInputFromClient(query_context, sample_block);

@@ -456,7 +456,7 @@ void LocalConnection::sendQuery(
     next_packet_type.reset();
 
     /// Prepare input() function
-    query_context->setInputInitializer([this] (ContextPtr context, const ColumnsDescription & columns_description, const Block & sample)
+    query_context->setInputInitializer([this] (ContextPtr context, const ColumnsDescription & columns_description, const Block & sample, bool /*is_insertion_table*/)
     {
         if (context != query_context)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected context in Input initializer");
