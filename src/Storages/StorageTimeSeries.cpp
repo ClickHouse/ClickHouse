@@ -211,6 +211,16 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
     /// Inner target tables are created only for a new table, ATTACH expects them to exist already.
     if (!expectsExistingState(mode))
     {
+        /// Before the first inner table is created: nothing drops the tables created before a rejected one.
+        for (const auto & target : targets)
+        {
+            const auto * inner_engine = create_query.getTargetInnerEngine(target.kind);
+            if (target.is_inner_table && inner_engine && inner_engine->engine && inner_engine->engine->name.ends_with("MergeTree"))
+                checkStorageSettingNames(
+                    *inner_engine, inner_engine->engine->name, table_id, mode, create_query, local_context,
+                    /* engine_rejects_unknown_changes */ true);
+        }
+
         for (const auto & target : targets)
         {
             if (!target.is_inner_table)

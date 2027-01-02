@@ -506,48 +506,68 @@ void validateColumnsAgainstVirtuals(
 }
 
 
-void checkStorageSettingNames(const StorageFactory::Arguments & args)
+void checkStorageSettingNames(const StorageFactory::Arguments & args, bool engine_rejects_unknown_changes)
 {
-    if (!args.storage_def || !args.storage_def->settings)
+    if (args.storage_def)
+        checkStorageSettingNames(
+            *args.storage_def, args.engine_name, args.table_id, args.mode, args.query, args.getLocalContext(), engine_rejects_unknown_changes);
+}
+
+void checkStorageSettingNames(
+    const ASTStorage & storage_def,
+    const String & engine_name,
+    const StorageID & table_id,
+    LoadingStrictnessLevel mode,
+    const ASTCreateQuery & query,
+    const ContextPtr & local_context,
+    bool engine_rejects_unknown_changes)
+{
+    if (!storage_def.settings)
         return;
 
-    const auto local_context = args.getLocalContext();
-
-    if (isReplayedTableDefinition(args.mode, args.query, local_context))
+    /// A refreshable materialized view re-creating its target from the view's own stored definition is not a
+    /// replay in the sense of `isReplayedTableDefinition`, but its setting names were already judged when stored.
+    if (isReplayedTableDefinition(mode, query, local_context) || local_context->isStorageSettingsFromStoredMetadata())
         return;
 
     /// A name that is neither a setting of this engine nor a query setting of this context is no setting at
     /// all: it is the complement of what `InterpreterSetQuery::applySettingsFromQuery` moves to the query
     /// context, which counts a custom setting the context holds as a query setting.
-    const auto & features = StorageFactory::instance().getStorageFeatures(args.engine_name);
+    const auto & features = StorageFactory::instance().getStorageFeatures(engine_name);
     chassert(features.has_builtin_setting_fn != nullptr);
     const Settings & query_settings = local_context->getSettingsRef();
     const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
-    auto check = [&](std::string_view name)
+    auto is_known = [&](std::string_view name) { return features.has_builtin_setting_fn(name) || query_settings.has(name); };
+    auto reject = [&](std::string_view name)
     {
-        if (features.has_builtin_setting_fn(name) || query_settings.has(name))
-            return;
-
         if (throw_on_unknown)
             throw Exception(
                 ErrorCodes::UNKNOWN_SETTING,
                 "Unknown setting '{}': for storage {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
-                name, args.engine_name);
+                name, engine_name);
 
         LOG_WARNING(
             getLogger("StorageFactory"),
             "Ignoring unknown setting '{}' for storage {} of table {}, because `throw_on_unknown_storage_setting` is disabled",
-            name, args.engine_name, args.table_id.getNameForLogs());
+            name, engine_name, table_id.getNameForLogs());
     };
 
-    for (const auto & change : args.storage_def->settings->changes)
-        check(change.name);
+    for (const auto & change : storage_def.settings->changes)
+    {
+        if (is_known(change.name))
+            continue;
+        /// The engine itself throws only while its table is created, when a `TimeSeries` table already has other inner tables.
+        if (engine_rejects_unknown_changes)
+            throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}': for storage {}", change.name, engine_name);
+        reject(change.name);
+    }
     /// `name = DEFAULT` is parsed into `default_settings`, not `changes`, and is serialized back into the stored definition.
-    for (const auto & name : args.storage_def->settings->default_settings)
-        check(name);
-    /// `param_x = ...` lands in `query_parameters` with the prefix stripped, and only a standalone `SET` reads that payload.
-    for (const auto & parameter : args.storage_def->settings->query_parameters)
-        check(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
+    for (const auto & name : storage_def.settings->default_settings)
+        if (!is_known(name))
+            reject(name);
+    /// `param_x = ...` lands in `query_parameters` with the prefix stripped, and nothing hoists a name out of it.
+    for (const auto & parameter : storage_def.settings->query_parameters)
+        reject(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
 }
 
 
