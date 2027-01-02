@@ -41,24 +41,24 @@ INSERT INTO t SELECT
     number
 FROM numbers(8192 * 3);
 
--- Expecting 2 virtual rows + one chunk (8192) for result + one extra chunk for next consumption in merge transform (8192),
--- both chunks come from the same part.
+-- Expecting 2 virtual rows + one chunk (8192) for result.
+-- A LIMIT below max_block_size without a filter does not use the preliminary merge, whatever the threshold is.
 SELECT x
 FROM t
 ORDER BY x ASC
 LIMIT 4
 SETTINGS max_block_size = 8192,
-read_in_order_two_level_merge_threshold = 0,  --force preliminary merge
+read_in_order_two_level_merge_threshold = 0,
 max_threads = 1,
 optimize_read_in_order = 1,
-log_comment = 'preliminary merge, no filter';
+log_comment = 'zero threshold, no filter';
 
 SYSTEM FLUSH LOGS query_log;
 
 SELECT read_rows
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
-AND log_comment = 'preliminary merge, no filter'
+AND log_comment = 'zero threshold, no filter'
 AND type = 'QueryFinish'
 ORDER BY query_start_time DESC
 limit 1;

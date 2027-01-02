@@ -95,7 +95,8 @@ MergingSortedAlgorithm::MergingSortedAlgorithm(
     WriteBuffer * out_row_sources_buf_,
     bool use_average_block_sizes,
     bool apply_virtual_row_conversions_,
-    size_t virtual_row_prefetch_window_)
+    size_t virtual_row_prefetch_window_,
+    UInt64 first_block_size)
     : header(std::move(header_))
     , merged_data(use_average_block_sizes, max_block_size_, max_block_size_bytes_, max_dynamic_subcolumns_)
     , description(description_)
@@ -107,6 +108,8 @@ MergingSortedAlgorithm::MergingSortedAlgorithm(
     , sorting_queue_strategy(sorting_queue_strategy_)
     , cursors(num_inputs)
 {
+    merged_data.setFirstBlockSize(first_block_size);
+
     DataTypes sort_description_types;
     sort_description_types.reserve(description.size());
 

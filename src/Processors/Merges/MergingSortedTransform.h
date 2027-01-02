@@ -28,7 +28,8 @@ public:
         bool use_average_block_sizes = false,
         bool apply_virtual_row_conversions = true,
         size_t virtual_row_prefetch_window = 0,
-        bool have_all_inputs_ = true);
+        bool have_all_inputs_ = true,
+        UInt64 first_block_size = 0);
 
     String getName() const override { return "MergingSortedTransform"; }
 

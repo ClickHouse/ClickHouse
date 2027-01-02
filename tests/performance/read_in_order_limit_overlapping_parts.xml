@@ -1,0 +1,22 @@
+<test>
+    <!-- About 1100 small parts whose key ranges overlap: a small LIMIT must not read a block from every part. -->
+    <create_query>
+        CREATE TABLE read_in_order_overlapping_parts (k Int64, v Int64, a Int64, b Int64, c Int64)
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS index_granularity = 1024, parts_to_throw_insert = 100000, parts_to_delay_insert = 100000, max_parts_in_total = 100000
+    </create_query>
+
+    <fill_query>SYSTEM STOP MERGES read_in_order_overlapping_parts</fill_query>
+    <fill_query>
+        INSERT INTO read_in_order_overlapping_parts
+        SELECT intDiv(number, 2900) * 128 + cityHash64(number) % 20000 * (intDiv(number, 2900) > 0), cityHash64(number, 1), number, number, number
+        FROM numbers(3200000)
+        SETTINGS max_block_size = 2900, max_insert_block_size = 2900, min_insert_block_size_rows = 2900, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <query>SELECT * FROM read_in_order_overlapping_parts ORDER BY k LIMIT 4 FORMAT Null</query>
+    <query>SELECT * FROM read_in_order_overlapping_parts ORDER BY k, v LIMIT 4 FORMAT Null</query>
+    <query>SELECT * FROM read_in_order_overlapping_parts ORDER BY k, v LIMIT 1000 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS read_in_order_overlapping_parts</drop_query>
+</test>

@@ -5,10 +5,12 @@
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/setThreadName.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadSettings.h>
+#include <IO/SharedThreadPools.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -126,6 +128,24 @@ Columns loadPrimaryIndexFromStorage(
     ProfileEvents::increment(ProfileEvents::LoadedPrimaryIndexBytes, total_bytes);
 
     return Columns(std::make_move_iterator(loaded_index.begin()), std::make_move_iterator(loaded_index.end()));
+}
+
+PrimaryIndexTaskRunner::PrimaryIndexTaskRunner()
+    : runner(getIOThreadPool().get(), ThreadName::MERGETREE_INDEX)
+{
+}
+
+void PrimaryIndexTaskRunner::run(const IMergeTreeDataPart & part, std::function<void()> task)
+{
+    if (part.isIndexInMemory())
+        task();
+    else
+        runner.enqueueAndKeepTrack(std::move(task));
+}
+
+void PrimaryIndexTaskRunner::wait()
+{
+    runner.waitForAllToFinishAndRethrowFirstError();
 }
 
 }

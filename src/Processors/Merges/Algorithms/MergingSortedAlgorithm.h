@@ -27,7 +27,8 @@ public:
         WriteBuffer * out_row_sources_buf_ = nullptr,
         bool use_average_block_sizes = false,
         bool apply_virtual_row_conversions_ = true,
-        size_t virtual_row_prefetch_window_ = 0);
+        size_t virtual_row_prefetch_window_ = 0,
+        UInt64 first_block_size = 0);
 
     void addInput();
 

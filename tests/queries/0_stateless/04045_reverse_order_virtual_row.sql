@@ -30,10 +30,8 @@ INSERT INTO t_04045_rvrow SELECT number + 8192 * 50, number + 8192 * 50 FROM num
 
 -- Run all queries first, then single SYSTEM FLUSH LOGS, then batch assertions.
 
--- DESC with preliminary merge (two_level_merge_threshold = 0)
-SELECT x FROM t_04045_rvrow
-ORDER BY x DESC
-LIMIT 4
+-- DESC with preliminary merge (two_level_merge_threshold = 0). A LIMIT below max_block_size would skip it.
+SELECT count(), min(x), max(x) FROM (SELECT x FROM t_04045_rvrow ORDER BY x DESC LIMIT 8192)
 SETTINGS read_in_order_use_virtual_row = 1, read_in_order_two_level_merge_threshold = 0,
          optimize_read_in_order = 1, max_block_size = 8192,
          log_comment = 'desc_prelim_merge';

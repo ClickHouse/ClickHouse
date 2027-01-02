@@ -353,6 +353,7 @@ Chunk MergedData::pull()
     Chunk chunk(std::move(empty_columns), merged_rows);
 
     merged_rows = 0;
+    current_block_size = current_block_size < max_block_size / 2 ? current_block_size * 2 : max_block_size;
     sum_blocks_granularity = 0;
     ++total_chunks;
     total_allocated_bytes += chunk.bytes();
@@ -369,7 +370,7 @@ bool MergedData::hasEnoughRows() const
         return true;
 
     /// Never return more than max_block_size.
-    if (merged_rows >= max_block_size)
+    if (merged_rows >= current_block_size)
         return true;
 
     /// Never return more than max_block_size_bytes
