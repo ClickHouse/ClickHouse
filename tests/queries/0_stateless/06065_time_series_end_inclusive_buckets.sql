@@ -35,10 +35,10 @@ SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts_v14, 'm', min_ti
 SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts_v13, 'm', min_time = 3541, max_time = 3600, return_columns = 'id_samples');
 
 SELECT '-- PromQL windows ending at the boundaries of the buckets';
-SELECT value FROM prometheusQuery(ts_v14, 'count_over_time(m[1m])', 3600);
-SELECT value FROM prometheusQuery(ts_v13, 'count_over_time(m[1m])', 3600);
-SELECT value FROM prometheusQuery(ts_v14, 'count_over_time(m[1m])', 3660);
-SELECT value FROM prometheusQuery(ts_v13, 'count_over_time(m[1m])', 3660);
+SELECT value FROM prometheusQuery(ts_v14, 'count_over_time(m[1m])', time = 3600);
+SELECT value FROM prometheusQuery(ts_v13, 'count_over_time(m[1m])', time = 3600);
+SELECT value FROM prometheusQuery(ts_v14, 'count_over_time(m[1m])', time = 3660);
+SELECT value FROM prometheusQuery(ts_v13, 'count_over_time(m[1m])', time = 3660);
 
 DROP TABLE ts_v14;
 DROP TABLE ts_v13;

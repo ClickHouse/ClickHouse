@@ -53,6 +53,16 @@ public:
     }
 };
 
+/// `FunctionCapture` keeps lazily replicated captures, so a capture of the source can be `ColumnReplicated` while the same
+/// capture of the destination is not, e.g. when the destination was cloned from a header. The `insert*From` methods of a regular
+/// column require a source of their own class, while `ColumnReplicated` accepts both kinds of source.
+[[nodiscard]] MutableColumnPtr prepareCaptureForInsertFrom(MutableColumnPtr column, const IColumn & src)
+{
+    if (src.isReplicated() && !column->isReplicated())
+        return ColumnReplicated::create(std::move(column));
+    return column;
+}
+
 }
 
 ColumnFunction::ColumnFunction(
@@ -226,8 +236,9 @@ void ColumnFunction::doInsertFrom(const IColumn & src, size_t n)
 
     for (size_t i = 0; i < num_captured_columns; ++i)
     {
-        auto mut_column = IColumn::mutate(std::move(captured_columns[i].column));
-        mut_column->insertFrom(*src_func.captured_columns[i].column, n);
+        const auto & src_column = *src_func.captured_columns[i].column;
+        auto mut_column = prepareCaptureForInsertFrom(IColumn::mutate(std::move(captured_columns[i].column)), src_column);
+        mut_column->insertFrom(src_column, n);
         captured_columns[i].column = std::move(mut_column);
     }
 
@@ -254,8 +265,9 @@ void ColumnFunction::doInsertRangeFrom(const IColumn & src, size_t start, size_t
 
     for (size_t i = 0; i < num_captured_columns; ++i)
     {
-        auto mut_column = IColumn::mutate(std::move(captured_columns[i].column));
-        mut_column->insertRangeFrom(*src_func.captured_columns[i].column, start, length);
+        const auto & src_column = *src_func.captured_columns[i].column;
+        auto mut_column = prepareCaptureForInsertFrom(IColumn::mutate(std::move(captured_columns[i].column)), src_column);
+        mut_column->insertRangeFrom(src_column, start, length);
         captured_columns[i].column = std::move(mut_column);
     }
 
