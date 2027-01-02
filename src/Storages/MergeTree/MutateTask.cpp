@@ -2470,11 +2470,11 @@ static NameToNameVector collectFilesForRenames(
     NameSet surviving_index_owned_files;
     {
         const auto & index_factory = MergeTreeIndexFactory::instance();
-        const auto & data_settings = *source_part->storage.getSettings();
+        const auto data_settings = source_part->storage.getSettings();
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
         {
-            auto surviving_index = index_factory.get(metadata_snapshot, index, data_settings);
+            auto surviving_index = index_factory.get(metadata_snapshot, index, *data_settings);
             const String index_file_name = surviving_index->getFileName();
 
             for (const auto & substream : surviving_index->getSubstreams())
@@ -5733,10 +5733,6 @@ bool MutateTask::prepare()
         bool copy_checksumns = ctx->data->supportsReplication() && (*settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication] && ctx->source_part->isStoredOnRemoteDiskWithZeroCopySupport();
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
-
-        /// The UNIQUE KEY commit rewrites it in place.
-        if (ctx->metadata_snapshot->hasUniqueKey())
-            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
 
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
         /// Scope the temporary directory name to this server process: under `leader_election`,
