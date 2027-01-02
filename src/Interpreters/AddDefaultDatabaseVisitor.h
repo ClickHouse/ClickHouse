@@ -32,6 +32,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -66,6 +67,13 @@ public:
                 external_tables.insert(table_name);
             }
         }
+    }
+
+    /// Only a new definition, never replayed stored metadata, qualifies the dictionary name of `assignCentroid`,
+    /// and only when no lambda of the definition can have that name.
+    void setIsNewDefinition(bool value, const IAST & definition)
+    {
+        new_definition = value && !mayResolveToLambda(definition, "assignCentroid") ? &definition : nullptr;
     }
 
     void visitDDL(ASTPtr & ast) const
@@ -179,6 +187,11 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+    /// Set if the dictionary names of `assignCentroid` are to be qualified.
+    const IAST * new_definition = nullptr;
+    /// Whether the expression being visited is selected without an alias: its column is named after the text of its literals,
+    /// so a changed dictionary name of `assignCentroid` keeps the old text as its alias, e.g. `'db.dict' AS "'dict'"`.
+    mutable bool has_inferred_column_name = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -216,6 +229,8 @@ private:
         for (const auto & child : select.children)
             collectAliases(child);
 
+        const bool enclosing_has_inferred_column_name = std::exchange(has_inferred_column_name, false);
+
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
 
@@ -223,10 +238,20 @@ private:
         {
             if (child.get() == select.with().get())
                 visitWithList(select, [&](ASTPtr & node) { visit(node); });
+            else if (child.get() == select.select().get())
+            {
+                for (auto & expression : child->children)
+                {
+                    has_inferred_column_name = expression->tryGetAlias().empty();
+                    visit(expression);
+                }
+                has_inferred_column_name = false;
+            }
             else
                 visit(child);
         }
 
+        has_inferred_column_name = enclosing_has_inferred_column_name;
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
     }
@@ -506,6 +531,7 @@ private:
     {
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
         bool is_dict_get = functionIsDictGet(function.name);
+        auto dictionary_name_position = getDictionaryNameArgumentPosition(function.name);
 
         for (auto & child : function.children)
         {
@@ -513,7 +539,9 @@ private:
             {
                 for (size_t i = 0; i < child->children.size(); ++i)
                 {
-                    if (is_dict_get && i == 0)
+                    /// An aliased literal may also be read through its alias as a plain string.
+                    bool is_assign_centroid_name = new_definition && child->children[i]->as<ASTLiteral>() && child->children[i]->tryGetAlias().empty();
+                    if (dictionary_name_position == i && (is_dict_get || is_assign_centroid_name))
                     {
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {
@@ -536,9 +564,21 @@ private:
                             if (literal_value.getType() != Field::Types::String)
                                 continue;
 
+                            const String column_name = literal->getColumnName();
+                            const bool keep_column_name = !is_dict_get && has_inferred_column_name;
+                            /// The old text cannot be the alias if the definition already uses it as a name.
+                            if (keep_column_name && isAliasUsed(*new_definition, column_name))
+                                continue;
+
                             auto dictionary_name = literal_value.safeGet<String>();
-                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
+                            /// Unlike `dictGet`, `assignCentroid` is not validated against the current database, so it binds to `database_name`.
+                            const auto & loader = context->getExternalDictionariesLoader();
+                            auto qualified_dictionary_name = is_dict_get
+                                ? loader.qualifyDictionaryNameWithDatabase(dictionary_name, context)
+                                : loader.qualifyDictionaryNameWithDatabase(dictionary_name, database_name);
                             literal_value = qualified_dictionary_name.getFullName();
+                            if (keep_column_name && literal->getColumnName() != column_name)
+                                literal->setAlias(column_name);
                         }
                     }
                     else if (is_operator_in && i == 1)
