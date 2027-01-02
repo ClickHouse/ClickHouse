@@ -17,7 +17,9 @@ trap 'rm -f "$CASE_STDERR"' EXIT
 RUN_ONLY=""
 
 i=0
-for insert_method in "InsertSelect" "InsertValues"; do
+# InsertValues is in 03008_deduplication_insert_several_blocks_replicated_insert_values.sh: all cases in one test
+# come close to the time limit in the sanitizer builds.
+for insert_method in ${INSERT_METHODS:-InsertSelect}; do
     for use_insert_token in "True" "False"; do
         for single_thread in "True" "False"; do
             for deduplicate_src_table in "True" "False"; do
