@@ -91,9 +91,10 @@ template <typename Method>
 class Aggregator::TableGroupsWriter
 {
 public:
-    TableGroupsWriter(const Aggregator & aggregator_, AggregatedDataVariants & table_, const AdaptiveAggregationProducer & producer)
+    TableGroupsWriter(const Aggregator & aggregator_, AggregatedDataVariants & table_, AdaptiveAggregationProducer & producer)
         : aggregator(aggregator_)
         , table(table_)
+        , key_range(producer.record_key_range)
         , layout(producer.session->layout)
         , first_bucket(producer.index * ADAPTIVE_AGGREGATION_NUM_BUCKETS / producer.session->producers)
         , format(aggregator.spilledGroupRecordFormat<Method>())
@@ -169,6 +170,8 @@ private:
         chassert(layout.partitionOf(hash) >= first_partition && layout.partitionOf(hash) < first_partition + blocks.size());
         Group & group = batch[batch_size];
         group.key = key;
+        if constexpr (supports_adaptive_range<Method>)
+            key_range.add(key);
         group.hash = hash;
         prefetch(format.keyString(group.key));
         if constexpr (MapAggregationMethod<Method>)
@@ -351,6 +354,7 @@ private:
 
     const Aggregator & aggregator;
     AggregatedDataVariants & table;
+    AdaptiveKeyRange & key_range;
     const AdaptivePartitionLayout layout;
 
     /// The producers often write their tables at the same time. Each starts at a bucket of its own so they
@@ -497,6 +501,13 @@ void Aggregator::takeSpilledStates(
         return;
     }
 
+    if (!params.aggregates_size)
+    {
+        if (inserted)
+            place = keyOnlyMarker();
+        return;
+    }
+
     if (inserted)
     {
         /// The table owns the states once they are created, so a failure later destroys them with the table.
@@ -510,10 +521,6 @@ void Aggregator::takeSpilledStates(
         /// Every aggregate needs only one row of its group, whichever it is, and the group has one already.
         return;
     }
-
-    /// Without aggregates the group is only its key.
-    if (!params.aggregates_size)
-        return;
 
     if (task.large_state_batch_bytes && (streamed || spilled.large))
     {

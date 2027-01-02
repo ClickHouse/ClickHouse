@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 
@@ -687,6 +688,16 @@ private:
     friend class ConvertingAggregatedToChunksWithMergingSourceForFixedHashMap;
     friend class AggregatingInOrderTransform;
 
+    enum class StateSampling : UInt8
+    {
+        WholeTable,
+        Bucket,
+        Range,
+    };
+
+    template <typename Table>
+    size_t estimateSizeOfCompressedTable(Table & table, StateSampling sampling) const;
+
     /// Positions of aggregation key columns in the header.
     const ColumnNumbers keys_positions;
     /// Positions of aggregate function argument columns in the header. Empty if the aggregation only merges.
@@ -845,6 +856,10 @@ private:
     /** Try to compile aggregate functions.
       */
     void compileAggregateFunctionsIfNeeded();
+
+    /// A map without aggregate functions still needs a non-null value to mark an occupied cell.
+    /// The marker has no aggregate states and must never be dereferenced.
+    static AggregateDataPtr keyOnlyMarker() { return reinterpret_cast<AggregateDataPtr>(0x1); }
 
     /** Create states of aggregate functions for one key.
       */
@@ -1343,15 +1358,17 @@ private:
 
     /// Drains one partition's records into `table`, only those whose routing hash `filter` takes: every record, those
     /// whose count bin the top-K pruning keeps alive (see `AdaptiveTopKPruning`), or those of the best groups of a
-    /// count-first unit. New groups get their states in `arena`, the arena of the unit. String-like keys are emplaced
-    /// pointing into the records, which are freed only after the table is converted or written, unless `copy_keys`:
-    /// records read back from a spill go before, so their new keys are copied into `arena` too. The rows
-    /// that an argument record stands for beyond its own go to the `count` states here (see
+    /// count-first unit. Only argument records need states in the unit's `arena`. A key-only map stores
+    /// `keyOnlyMarker` and a lone `count()` stores its value inline. String-like keys point into the records,
+    /// which live until the table is converted or written. Records read back from a spill are freed sooner,
+    /// so `copy_keys` copies their new keys into `arena`. If an argument record represents several rows,
+    /// the drain adds the extra rows to the `count` states here (see
     /// `AdaptiveArgumentLayout::multiplicity_offset`). `places`, `records` and `diverged_records` are the
     /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Returns how many records
     /// it skipped.
-    template <typename Method, bool copy_keys, typename Table, typename Filter>
+    template <bool copy_keys, typename Record, typename Table, typename Filter>
     size_t drainAdaptivePartition(
+        const Record & format,
         Table & table,
         Arena * arena,
         const AdaptiveRecordRanges & ranges,
@@ -1371,10 +1388,15 @@ private:
     template <typename Method>
     class AdaptiveMergeUnit;
 
+    template <typename Method>
+    class AdaptiveMergeTable;
+
     /// Converts a merged unit before releasing its records, updates the top-K threshold and records
-    /// the statistics of its groups. The caller keeps the empty bucket table for the next unit.
+    /// the statistics of its groups. Only the ordinary bucket table is reused across units.
+    template <typename Method>
     AggregatedChunks convertAdaptiveUnit(
         AggregatedDataVariants & dest,
+        AdaptiveMergeTable<Method> & tables,
         const AdaptiveAggregationSession & session,
         bool final,
         Int32 bucket,
@@ -1511,8 +1533,9 @@ private:
     void deserializeGroupStates(AggregateDataPtr states, ReadBuffer & in, Arena * arena) const;
 
     /// Merges the states of a group on disk into `place`, the slot of the group's key in the table of a merge
-    /// unit. A key that is new there (`inserted`) first gets empty states in `arena`, the arena of the unit. Large
-    /// states can wait in `task` for the pool. A group too large for a batch streams directly from `streamed`.
+    /// unit. A new key (`inserted`) gets `keyOnlyMarker` without aggregates, an inline value for a lone `count()`,
+    /// or empty states in the unit's `arena` otherwise. Large states can wait in `task` for the pool. A group too
+    /// large for a batch streams directly from `streamed`.
     void takeSpilledStates(
         AggregateDataPtr & place, bool inserted, const SpilledGroupStates & spilled, SpilledGroupStream * streamed, Arena * arena, AdaptiveMergeTask & task) const;
 
@@ -1740,6 +1763,7 @@ private:
         return true;
     }
 
+    /// The caller supplies the table's exact group count in `rows`, including a separate `NULL` group.
     /// `allow_having_prefilter` is sound only on a final conversion of a complete bucket; each caller establishes that.
     /// `untruncated_keys`, when non-null, receives what every group's key - kept or skipped - would occupy
     /// materialized, measured one key at a time on a single reused row, so the accounting stays bounded,
@@ -1793,7 +1817,7 @@ private:
     template <typename Method, typename Table>
     requires SetAggregationMethod<Method>
     Chunks convertToBlockImplKeysOnly(
-        Method & method, Table & data, Arenas & aggregates_pools, bool final, bool return_single_block, size_t max_rows_per_block) const;
+        Method & method, Table & data, Arenas & aggregates_pools, bool final, bool return_single_block, size_t max_block_size) const;
 
     template <typename Method, typename Table>
     Chunks convertToBlockImplFinal(
@@ -1803,13 +1827,13 @@ private:
         Arenas & aggregates_pools,
         bool use_compiled_functions,
         bool return_single_block,
-        size_t max_rows_per_block,
+        size_t max_block_size,
         bool allow_having_prefilter,
         UntruncatedAggregationKeys * untruncated_keys) const;
 
     template <typename Method, typename Table>
     Chunks
-    convertToBlockImplNotFinal(Method & method, Table & data, Arenas & aggregates_pools, size_t rows, bool return_single_block, size_t max_rows_per_block) const;
+    convertToBlockImplNotFinal(Method & method, Table & data, Arenas & aggregates_pools, bool return_single_block, size_t max_block_size) const;
 
     /// Converts the table of bucket `bucket` into one chunk, or into chunks of at most `max_rows_per_chunk`
     /// rows when that is not 0. The Top-K conversions make one chunk, which holds few rows.
@@ -1827,10 +1851,11 @@ private:
     /// `top_k_threshold` is a floor for a descending order and a ceiling for an ascending one.
     /// The caller guarantees that a worse group either fails `HAVING` or has K groups ahead of it.
     /// Without an adaptive threshold, the conversion uses the `HAVING` bound alone.
-    template <typename Method>
+    template <typename Method, typename Table>
     AggregatedChunks convertOneBucketToChunks(
         AggregatedDataVariants & data_variants,
         Method & method,
+        Table & data,
         Arena * arena,
         bool final,
         Int32 bucket,
@@ -1850,36 +1875,24 @@ private:
         bool final,
         Int32 bucket,
         UntruncatedAggregationKeys * untruncated_keys,
-        size_t * merged_group_count,
-        bool keep_table_buffer = false,
-        std::optional<UInt64> top_k_threshold = std::nullopt) const;
+        size_t * merged_group_count) const;
 
-    /// The dispatch over the two-level variants of the conversions above, with their parameters.
-    AggregatedChunks convertOneBucketToChunks(
-        AggregatedDataVariants & variants,
-        Arena * arena,
-        bool final,
-        Int32 bucket,
-        UntruncatedAggregationKeys * untruncated_keys,
-        bool keep_table_buffer,
-        std::optional<UInt64> top_k_threshold,
-        size_t max_rows_per_chunk) const;
+    /// Dispatches the single-chunk conversion over the two-level variants.
     AggregatedChunk convertOneBucketToChunk(
         AggregatedDataVariants & variants,
         Arena * arena,
         bool final,
         Int32 bucket,
-        UntruncatedAggregationKeys * untruncated_keys = nullptr,
-        bool keep_table_buffer = false,
-        std::optional<UInt64> top_k_threshold = std::nullopt) const;
+        UntruncatedAggregationKeys * untruncated_keys = nullptr) const;
 
     /// Materializes the best groups of the bucket and destroys the rest. The adaptive threshold
     /// can exclude more groups. Both conversions return no chunk and leave the table intact if
     /// the ties at the final cutoff exceed the candidate limit.
-    template <typename Method>
+    template <typename Method, typename Table>
     requires MapAggregationMethod<Method>
     std::optional<AggregatedChunk> convertOneBucketToChunkTopK(
         Method & method,
+        Table & data,
         Arena * arena,
         Arenas & pools_for_output,
         Int32 bucket,
@@ -1890,10 +1903,11 @@ private:
     /// The bucket-local top-K conversion reads the inline count, the count state or the finalized rank
     /// (see `bucketTopKRank`). The two count readings differ only outside the scan loops, so they
     /// share an instantiation. A third one per method would grow the binary for no faster scan.
-    template <bool finalized_rank, typename Method>
+    template <bool finalized_rank, typename Method, typename Table>
     requires MapAggregationMethod<Method>
     std::optional<AggregatedChunk> convertOneBucketToChunkTopKImpl(
         Method & method,
+        Table & data,
         Arena * arena,
         Arenas & pools_for_output,
         Int32 bucket,
@@ -1902,10 +1916,11 @@ private:
         std::optional<UInt64> top_k_threshold) const;
 
     /// See `BucketTopK::usesResult`. Destroys the states of the groups it does not select.
-    template <typename Method>
+    template <typename Method, typename Table>
     requires MapAggregationMethod<Method>
     std::optional<AggregatedChunk> convertOneBucketToChunkResultTopK(
         Method & method,
+        Table & data,
         Arena * arena,
         Arenas & pools_for_output,
         Int32 bucket,
@@ -2097,7 +2112,19 @@ private:
         std::vector<AggregatedChunk> & destinations) const;
 
     template <typename Method, typename Table>
-    void destroyImpl(Table & table) const;
+    void NO_INLINE destroyImpl(Table & table) const
+    {
+        /// A failed insertion can leave a group without states. A partial conversion can already
+        /// have transferred its states to an output column. Both leave a null pointer.
+        auto destroy = [&](AggregateDataPtr & data)
+        {
+            if (data)
+                destroyAggregateStates(std::exchange(data, nullptr));
+        };
+        table.forEachMapped(destroy);
+        if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
+            destroy(table.getNullKeyData());
+    }
 
     void destroyWithoutKey(
         AggregatedDataVariants & result) const;

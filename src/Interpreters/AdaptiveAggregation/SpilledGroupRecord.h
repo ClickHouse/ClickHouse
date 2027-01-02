@@ -203,8 +203,10 @@ struct SpilledGroupRecord
         return states(record).rank;
     }
 
-    size_t bytes(const char * record) const
+    size_t bytes(const char * record, const char * end = nullptr) const
     {
+        if (end)
+            return static_cast<size_t>(checkedEnd({record, end}) - record);
         const size_t key_bytes = key_record.bytes(record);
         return key_bytes + SpilledGroupStatesField::bytes(record + key_bytes);
     }

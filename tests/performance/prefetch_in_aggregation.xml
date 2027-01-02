@@ -38,5 +38,7 @@
   <query>select count() from numbers(20000000) group by number format Null</query>
   <query>select count() from numbers_mt(50000000) group by number format Null</query>
 
+  <query>select nullIf(a, '0') as k from t_str_key_{size} group by k settings enable_adaptive_aggregator = 1 format Null</query>
+
   <drop_query>drop table t_str_key_{size}</drop_query>
 </test>

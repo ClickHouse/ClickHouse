@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <base/unaligned.h>
 #include <Common/Exception.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Core/Block.h>
@@ -9,6 +10,7 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveSpillStreams.h>
+#include <Interpreters/AdaptiveAggregation/MergeTable.h>
 #include <Interpreters/AdaptiveAggregation/SpilledGroupRecord.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 #include <Interpreters/AggregatedDataVariants.h>
@@ -63,6 +65,41 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     const auto packed_key = stagedKeyRecordFormat<PackedMethod, /*with_count=*/false>(sizeof(UInt16), false);
     const SpilledGroupRecord packed_format{packed_key, {/*with_rank=*/false}};
     EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
+}
+
+TEST(AdaptiveSpillStreams, RejectsKeysOutsideTheSpilledRangeOrPartition)
+{
+    const AdaptiveKeyRange keys{1, 4095};
+    const auto layout = AdaptivePartitionLayout::forProducers(1, 0, false);
+    const StagedFixedKeyRecord<UInt64, true> staged(sizeof(UInt64));
+    const SpilledGroupRecord group{StagedFixedKeyRecord<UInt64, false>(sizeof(UInt64)), {/*with_rank=*/false}};
+    const SpilledGroupStates states{.bytes = "\x01"};
+
+    for (const UInt64 key : {keys.max, UInt64{0}, UInt64{1} << 63})
+    {
+        const UInt64 hash = HashCRC32<UInt64>{}(key);
+        const size_t partition = layout.partitionOf(hash);
+        const AdaptiveRangeKeyCheck check{keys, layout, partition};
+
+        std::string staged_record(staged.bytesForKey(sizeof(key), 1), '\0');
+        unalignedStore<UInt64>(decltype(staged)::writeHeader(staged_record.data(), hash, sizeof(key), 1), key);
+        std::string group_record(group.bytesFor(key, states), '\0');
+        group.write(group_record.data(), key, hash, states);
+
+        if (key == keys.max)
+        {
+            EXPECT_NO_THROW(checkStagedRecords(staged, staged_record, check));
+            EXPECT_NO_THROW(checkStagedRecords(group, group_record, check));
+            const AdaptiveRangeKeyCheck other{keys, layout, partition ^ 1};
+            EXPECT_THROW(checkStagedRecords(staged, staged_record, other), DB::Exception);
+            EXPECT_THROW(checkStagedRecords(group, group_record, other), DB::Exception);
+        }
+        else
+        {
+            EXPECT_THROW(checkStagedRecords(staged, staged_record, check), DB::Exception);
+            EXPECT_THROW(checkStagedRecords(group, group_record, check), DB::Exception);
+        }
+    }
 }
 
 TEST(AdaptiveSpillStreams, RejectsMalformedStagedRecords)

@@ -1,8 +1,11 @@
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <type_traits>
 
+#include <base/unaligned.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
@@ -105,6 +108,21 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     const auto * staged_key_sizes = misses.getKeySizes().data();
     const char * staged_keys = misses.getKeys().data();
     const bool keys_are_const = misses.keysAreConst();
+
+    /// Fixed-width misses keep all their keys together, even for a constant key. Read them here
+    /// so the merge can size its table before reading variable-length records and spilled blocks.
+    if constexpr (supports_adaptive_range<Method>)
+    {
+        RecordKey min_key = std::numeric_limits<RecordKey>::max();
+        RecordKey max_key = 0;
+        for (size_t i = 0; i < total; ++i)
+        {
+            const RecordKey key = unalignedLoad<RecordKey>(staged_keys + i * sizeof(RecordKey));
+            min_key = std::min(min_key, key);
+            max_key = std::max(max_key, key);
+        }
+        adaptive.record_key_range.merge({min_key, max_key});
+    }
 
     /// A constant key is read from the key columns' single row, while the arguments of each record stay its own
     /// source row.

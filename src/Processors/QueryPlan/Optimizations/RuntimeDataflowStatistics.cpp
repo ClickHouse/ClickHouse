@@ -325,8 +325,6 @@ void RuntimeDataflowStatisticsCacheUpdater::recordOutputChunk(const Chunk & chun
 
 void RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes(AggregatedDataVariants & variant, ssize_t bucket)
 {
-    Stopwatch watch;
-
     /// We want to avoid situations when there is a single very large state (think of `SELECT uniqExact(col) FROM t`).
     /// Then we will spend a lot of time serializing it, and the overhead will be too high.
     if (variant.type == AggregatedDataVariants::Type::without_key
@@ -337,7 +335,13 @@ void RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes(Aggregat
         return;
     }
 
-    size_t res = variant.aggregator->estimateSizeOfCompressedState(variant, bucket);
+    recordAggregationStateSizes([&] { return variant.aggregator->estimateSizeOfCompressedState(variant, bucket); });
+}
+
+void RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes(absl::FunctionRef<size_t()> estimate_compressed_bytes)
+{
+    Stopwatch watch;
+    const size_t res = estimate_compressed_bytes();
 
     auto & statistics = block->output_bytes_statistics[OutputStatisticsType::AggregationState];
     std::lock_guard lock(statistics.mutex);
