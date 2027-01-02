@@ -15,7 +15,7 @@
 
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/FieldVisitorConvertToNumber.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <array>
@@ -27,7 +27,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
@@ -251,8 +250,6 @@ struct Date32Traits
 class FunctionDateTimeBase : public FunctionWithNumericParamsBase
 {
 protected:
-    static constexpr UInt32 DEFAULT_PRECISION = 3;
-
     template <typename T>
     static Int64 dateTime(T year, T month, T day_of_month, T hour, T minute, T second, const DateLUTImpl & lut)
     {
@@ -293,26 +290,6 @@ protected:
         String timezone{timezone_argument.column->getDataAt(0)};
 
         return timezone;
-    }
-
-    [[nodiscard]] UInt32 extractPrecision(const ColumnWithTypeAndName & precision_argument) const
-    {
-        if (!isNumber(precision_argument.type) || !precision_argument.column || (precision_argument.column->size() != 1 && !typeid_cast<const ColumnConst*>(precision_argument.column.get())))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Argument 'precision' for function {} must be constant number", getName());
-
-        /// Read the precision as its logical numeric value, exactly as the declarative signature's
-        /// `DateTime64(precision)` type function does (via `FieldVisitorConvertToNumber`). A bare
-        /// `column->getInt(0)` returns the raw underlying integer of a `Decimal` column instead of
-        /// its value (e.g. `0.001 :: Decimal(18, 3)` reads back as `1`, not `0`), which would make
-        /// the produced `DateTime64` scale disagree with the one inferred for the result type.
-        Int64 precision = applyVisitor(FieldVisitorConvertToNumber<Int64>(), (*precision_argument.column)[0]);
-
-        if (precision < 0 || precision > 9)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                "Argument 'precision' for function {} must be in range [0, 9]", getName());
-
-        return static_cast<UInt32>(precision);
     }
 };
 
@@ -405,12 +382,9 @@ public:
             " OR (Number, Number, Number, Number, Number, Number, Number, const precision Number, const tz StringOrFixedString) -> DateTime64(precision, tz)";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        /// Optional precision argument
-        Int64 precision = DEFAULT_PRECISION;
-        if (arguments.size() >= mandatory_argument_names.size() + 2)
-            precision = extractPrecision(arguments[mandatory_argument_names.size() + 1]);
+        const auto precision = assert_cast<const DataTypeDateTime64 &>(*result_type).getScale();
 
         /// Optional timezone argument
         std::string timezone;
@@ -429,7 +403,7 @@ public:
             fraction_data = typeid_cast<const ColumnFloat64 &>(*converted_arguments[6]).getData();
         }
 
-        auto res_column = ColumnDateTime64::create(input_rows_count, static_cast<UInt32>(precision));
+        auto res_column = ColumnDateTime64::create(input_rows_count, precision);
         auto & result_data = res_column->getData();
 
         const auto & year_data = typeid_cast<const ColumnFloat32 &>(*converted_arguments[0]).getData();
@@ -478,7 +452,7 @@ public:
             result_data[i] = DecimalUtils::dateTimeFromComponents(
                 date_time,
                 static_cast<Int64>(fraction),
-                static_cast<UInt32>(precision));
+                precision);
         }
 
         return res_column;
@@ -576,11 +550,9 @@ public:
             " OR (Number, const precision Number, const tz StringOrFixedString) -> DateTime64(precision, tz)";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        UInt32 precision = DEFAULT_PRECISION;
-        if (arguments.size() >= mandatory_argument_names.size() + 1)
-            precision = extractPrecision(arguments[mandatory_argument_names.size()]);
+        const auto precision = assert_cast<const DataTypeDateTime64 &>(*result_type).getScale();
 
         std::string timezone;
         if (arguments.size() == mandatory_argument_names.size() + 2)

@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Core/AccurateComparison.h>
 #include <Core/Field.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/FieldVisitorToString.h>
@@ -50,33 +51,36 @@ namespace ErrorCodes
 namespace FunctionSignatures
 {
 
-/// Read a numeric constant field as `UInt64`, regardless of whether the matcher
-/// captured it from a signed (`Int8`/`Int32`/…) or unsigned type. `Field::safeGet<UInt64>`
-/// throws `Bad get` when the field is stored as `Int64`, but matchers such as `Integer`
-/// and `Number` accept signed constants, so a positive signed scale (e.g. for `DateTime64`)
-/// must be coerced the way the legacy `extractPrecision` did via `getInt`/`get64`.
-static UInt64 fieldToUInt64(const Field & field)
-{
-    return applyVisitor(FieldVisitorConvertToNumber<UInt64>(), field);
-}
-
-/// `DataTypeDateTime64` / `DataTypeTime64` take a `UInt32` scale and validate its maximum
-/// after the conversion. A captured negative or above-`UINT32_MAX` constant would wrap before
-/// that check (e.g. `-1` becomes `4294967295` and `4294967305` becomes `9`), so range-check it
-/// here — with the same `ARGUMENT_OUT_OF_BOUND` code the legacy per-function extractors used —
-/// and let the type constructor reject any remaining out-of-range scale.
+/// Check the scale before narrowing it. A wide integer can have a valid scale in its low
+/// 64 bits even when the full value is out of range. The type constructor checks the scale limit.
 static UInt32 fieldToScale(const Field & field, const std::string & type_function_name)
 {
-    if ((field.getType() == Field::Types::Int64 && field.safeGet<Int64>() < 0)
-        || (field.getType() == Field::Types::Float64 && field.safeGet<Float64>() < 0))
+    const auto scale = Field::dispatch([]<typename T>(const T & value) -> std::optional<UInt32>
+    {
+        if constexpr (is_integer<T>)
+        {
+            UInt32 result;
+            if (accurate::convertNumeric(value, result))
+                return result;
+            return {};
+        }
+        else
+        {
+            /// Preserve the truncation of fractional precision arguments.
+            if constexpr (std::is_same_v<T, Float64>)
+                if (value < 0)
+                    return {};
+            const auto result = FieldVisitorConvertToNumber<UInt64>()(value);
+            if (result > std::numeric_limits<UInt32>::max())
+                return {};
+            return static_cast<UInt32>(result);
+        }
+    }, field);
+
+    if (!scale)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "Scale {} is out of range for type function {}", applyVisitor(FieldVisitorToString(), field), type_function_name);
-
-    const UInt64 scale = fieldToUInt64(field);
-    if (scale > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-            "Scale {} is out of range for type function {}", scale, type_function_name);
-    return static_cast<UInt32>(scale);
+    return *scale;
 }
 
 /// A parameterised type function (`FixedString(N)`, `DateTime64(scale)`, `Time64(scale)`, ...) is
