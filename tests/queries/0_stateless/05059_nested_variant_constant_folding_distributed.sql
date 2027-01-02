@@ -69,8 +69,8 @@ FROM
 
 DROP TABLE t_variant_const_pushdown;
 
--- The `OR`-to-`IN` rewrite builds the constant with its enclosing cast suppressed, so the member type has
--- to be named there too, and the `DateTime` sibling has to keep crossing as a raw timestamp: as local
+-- The `OR`-to-`IN` rewrite builds a list, which is sent under one cast to its type. The member type has
+-- to be named inside it too, and the `DateTime` sibling has to keep crossing as a raw timestamp: as local
 -- date-time text it would be re-parsed an hour early in the DST overlap and the row below would be missed
 -- through a secondary server while still matching on a single node. Only the constants carry the `Variant`:
 -- the rewrite declines a `Variant` expression.
@@ -87,7 +87,7 @@ SETTINGS prefer_localhost_replica = 0, optimize_min_equality_disjunction_chain_l
 
 -- `count` stays 1 if the rewrite declines and each equality keeps its own cast, so assert the rewritten
 -- predicate too: the `IN`, the named member and the `DateTime` sibling's raw timestamp together.
-SELECT countIf(explain ILIKE '%in(__table1.x, tuple(tuple(1698541800, _CAST(_CAST(42, ''UInt64''), ''Variant(UInt64)''%')
+SELECT countIf(explain ILIKE '%in(__table1.x, _CAST(tuple(tuple(1698541800, _CAST(_CAST(42, ''UInt64''), ''Variant(UInt64)''%')
 FROM
 (
     EXPLAIN SYNTAX run_query_tree_passes = 1

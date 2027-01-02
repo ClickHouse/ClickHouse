@@ -23,6 +23,8 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 
+#include <base/unit.h>
+
 namespace DB
 {
 
@@ -277,12 +279,14 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->parameters = function_ast->children.back();
     }
 
-    /// We have to avoid cast for second argument of `IN` functions - it can be a quite big
-    /// tuple, and adding a type may significantly increase query size.
-    /// It should be safe because set type for `column IN tuple` is deduced from `column` type.
+    /// The second argument of `IN` can be a big tuple, so its type is sent only if the literal loses it:
+    /// the shard names the set after the type of the list and converts its values from that type.
+    /// A shard does not fold a cast to a column of 1 MiB or more and would compare the values row by row.
     if (isNameOfInFunction(function_name) && argument_nodes.size() > 1 && argument_nodes[1]->getNodeType() == QueryTreeNodeType::CONSTANT
         && !static_cast<const ConstantNode *>(argument_nodes[1].get())->hasSourceExpression()
-        && !isArray(argument_nodes[1]->getResultType()))
+        && !isArray(argument_nodes[1]->getResultType())
+        && (static_cast<const ConstantNode *>(argument_nodes[1].get())->literalKeepsType()
+            || static_cast<const ConstantNode *>(argument_nodes[1].get())->getColumn()->byteSize() >= 1_MiB))
     {
         auto expression_list_ast = make_intrusive<ASTExpressionList>();
 
