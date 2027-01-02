@@ -8,6 +8,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/logger_useful.h>
+#include <base/getThreadId.h>
 
 #include <atomic>
 #include <utility>
@@ -88,6 +89,7 @@ CPULeaseAllocation::Lease::~Lease()
 void CPULeaseAllocation::Lease::startConsumption()
 {
     last_report_ns = clock_gettime_ns(CLOCK_THREAD_CPUTIME_ID);
+    consumer_thread_id = getThreadId();
     if (parent && parent->settings.trace_cpu_scheduling)
     {
         OpenTelemetry::SpanHolder span("CPU_LEASE_START");
@@ -605,6 +607,8 @@ void CPULeaseAllocation::grant()
 
 void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 {
+    const bool had_slot_without_thread = granted > 0;
+
     // Cycle is required to deal with noncompeting requests, so the main case is a single iteration here
     do
     {
@@ -620,6 +624,10 @@ void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 
     if (allParked())
         finishSurplusRequests();
+
+    /// Only the first such slot: the owner takes all of them. The mutex is held, so `free` ends all calls.
+    if (settings.on_grant && granted > 0 && !had_slot_without_thread && !shutdown)
+        settings.on_grant();
 }
 
 void CPULeaseAllocation::setMax(SlotCount new_max)
@@ -854,10 +862,15 @@ bool CPULeaseAllocation::schedule(std::unique_lock<std::mutex> &)
 
 void CPULeaseAllocation::release(Lease & lease)
 {
-    UInt64 thread_time_ns = clock_gettime_ns(CLOCK_THREAD_CPUTIME_ID);
-    chassert(thread_time_ns >= lease.last_report_ns); // This is guaranteed on Linux for thread clock
-    ResourceCost delta_ns = thread_time_ns - lease.last_report_ns;
-    lease.last_report_ns = thread_time_ns;
+    // The lease of an unfinished executor may be destroyed by another thread, whose CPU clock is unrelated to `last_report_ns`
+    ResourceCost delta_ns = 0;
+    if (lease.consumer_thread_id == getThreadId())
+    {
+        UInt64 thread_time_ns = clock_gettime_ns(CLOCK_THREAD_CPUTIME_ID);
+        chassert(thread_time_ns >= lease.last_report_ns); // This is guaranteed on Linux for thread clock
+        delta_ns = thread_time_ns - lease.last_report_ns;
+        lease.last_report_ns = thread_time_ns;
+    }
 
     // Report the last chunk of consumed resource
     std::unique_lock lock{mutex};

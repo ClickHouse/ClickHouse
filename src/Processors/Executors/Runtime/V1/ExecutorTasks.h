@@ -13,6 +13,7 @@
 #include <Common/Scheduler/MemoryReservation.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -177,7 +178,11 @@ public:
     /// Resume execution of a previously preempted slot.
     void resume(size_t slot_id);
 
-    void processAsyncTasks();
+    /// Calls `spawn_threads` when a CPU slot was granted for a requested thread.
+    void processAsyncTasks(const std::function<void()> & spawn_threads);
+
+    /// Wake up `processAsyncTasks` to start a thread on a granted CPU slot. Takes no locks.
+    void notifySlotGranted();
 
     ExecutionThreadContext & getThreadContext(size_t thread_num) { return *executor_contexts[thread_num]; }
 
