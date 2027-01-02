@@ -129,8 +129,8 @@ DataTypePtr getConstantValueType(const IColumn * column, const DataTypePtr & typ
     return removeNullable(recursiveRemoveLowCardinality(value_type));
 }
 
-/// Whether the converted constant is the only key `=` can match: `String` equals `FixedString` zero-padded, and
-/// composite elements are converted without their own types, so only a type-independent element conversion is exact.
+/// Whether the converted constant is the only key `=` can match: `String` equals `FixedString` zero-padded, and composite
+/// elements other than `Enum` are converted without their own types, so only a type-independent conversion is exact.
 bool isCompleteKeyLookup(const DataTypePtr & key_type, const DataTypePtr & value_type, bool is_element)
 {
     const auto key = removeLowCardinalityAndNullable(key_type);
@@ -169,9 +169,9 @@ bool isCompleteKeyLookup(const DataTypePtr & key_type, const DataTypePtr & value
     if (isString(key) && isFixedString(value))
         return false;
 
-    return !is_element || value->equals(*key) || isString(value) || isNumber(value) || isNothing(value)
-        || (isDateOrDate32(value) && isDateOrDate32(key)) || (isDateTime64(value) && isDateTime64(key))
-        || (isFixedString(value) && isFixedString(key));
+    return !is_element || value->equals(*key) || isString(value) || isNumber(value) || isEnum(value) || isNothing(value)
+        || (isDateOrDate32(value) && isDateOrDate32(key)) || (isDateTimeOrDateTime64(value) && isDateTime64(key))
+        || (isTimeOrTime64(value) && isTime64(key)) || (isFixedString(value) && isFixedString(key));
 }
 
 /// Single-column version of traverseDAGFilter (legacy)

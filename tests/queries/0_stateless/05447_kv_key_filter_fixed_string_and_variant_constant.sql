@@ -97,6 +97,9 @@ SELECT count() FROM t_kv_array WHERE key = [toFixedString('V0', 3)];
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM t_kv_array WHERE key = ['V0']) WHERE explain ILIKE '%ReadType%';
 SELECT count() FROM t_kv_array WHERE key = '[\'V0\']';
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM t_kv_array WHERE key = '[\'V0\']') WHERE explain ILIKE '%ReadType%';
+SELECT count() FROM t_kv_array WHERE key = [CAST('V0' AS Enum8('V0' = 1))];
+SELECT count() FROM t_kv_array WHERE key = CAST([CAST('V0' AS Enum8('V0' = 1))] AS Dynamic);
+SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM t_kv_array WHERE key = [CAST('V0' AS Enum8('V0' = 1))]) WHERE explain ILIKE '%ReadType%';
 
 DROP TABLE t_kv_array;
 
@@ -118,6 +121,16 @@ SELECT count() FROM t_kv_array_datetime64 WHERE key = [toDateTime64('2020-01-01 
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM t_kv_array_datetime64 WHERE key = [toDateTime64('2020-01-01 00:00:00.123000', 6, 'UTC')]) WHERE explain ILIKE '%ReadType%';
 
 DROP TABLE t_kv_array_datetime64;
+
+DROP TABLE IF EXISTS t_kv_array_time64;
+CREATE TABLE t_kv_array_time64 (key Array(Time64(3)), id UInt64) ENGINE = EmbeddedRocksDB PRIMARY KEY key;
+INSERT INTO t_kv_array_time64 VALUES (['-00:00:01.500'], 0), (['00:00:02.000'], 1);
+
+SELECT count() FROM t_kv_array_time64 WHERE key = [toTime64('-00:00:01.500000', 6)];
+SELECT count() FROM t_kv_array_time64 WHERE key = [toTime64('-00:00:01.500001', 6)];
+SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM t_kv_array_time64 WHERE key = [toTime64('-00:00:01.500000', 6)]) WHERE explain ILIKE '%ReadType%';
+
+DROP TABLE t_kv_array_time64;
 
 DROP TABLE IF EXISTS t_kv_tuple_fixed_string;
 CREATE TABLE t_kv_tuple_fixed_string (key Tuple(FixedString(3), UInt8), id UInt64) ENGINE = EmbeddedRocksDB PRIMARY KEY key;
