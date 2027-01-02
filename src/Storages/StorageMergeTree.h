@@ -86,6 +86,7 @@ public:
     std::optional<UInt64> totalBytes(ContextPtr) const override;
     std::optional<UInt64> totalBytesUncompressed(const Settings &) const override;
     MutationCounters getMutationCounters() const override;
+    bool isMutationRegistered(const String & partition_id, Int64 mutation_version) const override;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
 
