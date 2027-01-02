@@ -1128,7 +1128,13 @@ async function fetchReport(inputUrl, options = {}) {
       if (nameParams.length > 1) {
         const job1 = fetchResults[1] && JSON.parse(fetchResults[1]);
         const row = (jsonData.results || []).find(r => r.name === nameParams[1]);
-        if (job1 && !newerRow(row, jsonData.start_time, job1)) {
+        // A row reused from cache of this same commit links back here, so the job report holds its result.
+        const reusedHere = row && row.info === 'reused from cache' && (row.links || []).some(l => {
+          if (!l.includes('praktika.html')) return false;
+          const params = new URL(l).searchParams;
+          return params.get('sha') === sha && params.get('name_1') === nameParams[1];
+        });
+        if (job1 && (reusedHere || !newerRow(row, jsonData.start_time, job1))) {
           targetData = job1;
         } else if (jsonData.results) {
           // Fallback: navigate name_0.results
