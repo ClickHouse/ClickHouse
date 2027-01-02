@@ -72,6 +72,14 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         }
     }
 
+    if (!range_readers.empty() && !patch_readers.empty())
+    {
+        auto it = std::ranges::find_if(range_readers, [](const auto & range_reader) { return !range_reader.getReader()->producesFilterOnly(); });
+        if (it == range_readers.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "No reader in the chain can read the key columns of patch parts");
+        patches_reader_index = it - range_readers.begin();
+    }
+
     /// Patch parts in Merge mode locate the rows they update by `_part_offset`.
     if (!range_readers.empty() && std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
         range_readers.front().setNeedPartOffsetsForPatches();
@@ -429,13 +437,13 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
 
     if (read_result.num_rows != 0)
     {
-        first_reader.getReader()->fillVirtualColumns(read_result.columns, read_result.num_rows);
-
-        readPatches(first_reader.getReadSampleBlock(), patch_ranges, read_result);
-        executeActionsBeforePrewhere(read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows);
+        executeActionsBeforePrewhere(
+            read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows,
+            patches_reader_index == 0 ? &patch_ranges : nullptr);
 
         executePrewhereActions(first_reader, read_result, {}, range_readers.size() == 1, last_reader_evaluating_defaults > 0);
-        addPatchVirtuals(read_result, first_reader.getSampleBlock());
+        if (patches_reader_index == 0)
+            addPatchVirtuals(read_result, first_reader.getSampleBlock());
 
         track_prewhere_granules(0);
     }
@@ -464,11 +472,15 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
             if (num_read_rows == 0)
                 num_read_rows = read_result.num_rows;
 
-            executeActionsBeforePrewhere(read_result, columns, range_readers[i], previous_header, previous_steps_columns[i], num_read_rows);
+            executeActionsBeforePrewhere(
+                read_result, columns, range_readers[i], previous_header, previous_steps_columns[i], num_read_rows,
+                patches_reader_index == i ? &patch_ranges : nullptr);
             read_result.columns.insert(read_result.columns.end(), columns.begin(), columns.end());
         }
 
         executePrewhereActions(range_readers[i], read_result, previous_header, i + 1 == range_readers.size(), i < last_reader_evaluating_defaults);
+        if (patches_reader_index == i)
+            addPatchVirtuals(read_result, range_readers[i].getSampleBlock());
 
         track_prewhere_granules(i);
     }
@@ -593,7 +605,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     MergeTreeRangeReader & range_reader,
     const Block & previous_header,
     const NameSet & previous_step_columns,
-    size_t num_read_rows) const
+    size_t num_read_rows,
+    std::vector<MarkRanges> * patch_ranges)
 {
     auto * merge_tree_reader = range_reader.getReader();
     const auto * prewhere_info = range_reader.getPrewhereInfo();
@@ -680,6 +693,10 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         if (!result.columns_for_patches.has("_part_offset"))
             result.columns_for_patches.insert({part_offsets.front(), make_intrusive<DataTypeUInt64>(), "_part_offset"});
     }
+
+    /// The rows filtered out by the previous steps are already removed, so only patches for the remaining rows are read.
+    if (patch_ranges)
+        readPatches(range_reader, *patch_ranges, result, read_columns, should_evaluate_missing_defaults);
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
@@ -875,13 +892,13 @@ void MergeTreeReadersChain::addPatchVirtuals(Block & to, const Block & from) con
     }
 }
 
-Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result)
+Block MergeTreeReadersChain::executeSortingKeyExpressions(
+    MergeTreeRangeReader & range_reader, ReadResult & read_result, Columns & read_columns, bool has_missing_columns) const
 {
-    /// Sort-key columns of MergeOnKey patches are required for key comparisons but may be missing on disk.
-    bool should_evaluate_missing_defaults = false;
-    range_readers.front().getReader()->fillMissingColumns(read_result.columns, should_evaluate_missing_defaults, read_result.num_rows);
+    const auto & result_header = range_reader.getReadSampleBlock();
 
-    if (should_evaluate_missing_defaults)
+    /// Sort-key columns of MergeOnKey patches are required for key comparisons but may be missing on disk.
+    if (has_missing_columns)
     {
         NameSet required_key_columns;
         for (const auto & patch_reader : patch_readers)
@@ -898,7 +915,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
         auto is_missing_key_column = [&](size_t pos)
         {
             const auto & column_name = result_header.getByPosition(pos).name;
-            return !read_result.columns[pos] && required_key_columns.contains(column_name);
+            return !read_columns[pos] && required_key_columns.contains(column_name);
         };
 
         size_t num_columns = result_header.columns();
@@ -915,20 +932,20 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (has_missing_key_columns)
         {
-            auto columns_with_defaults = read_result.columns;
-            evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults);
+            auto columns_with_defaults = read_columns;
+            evaluateMissingDefaults(range_reader, read_result, /*previous_header=*/ {}, columns_with_defaults);
 
             /// The block keeps the keys that patches are matched by. Evaluated after patches are applied,
             /// they could get other values, and the rows would not be sorted by them.
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
                 if (is_missing_key_column(pos))
-                    read_result.columns[pos] = columns_with_defaults[pos];
+                    read_columns[pos] = columns_with_defaults[pos];
             }
         }
     }
 
-    auto main_block = result_header.cloneWithColumns(read_result.columns);
+    auto main_block = result_header.cloneWithColumns(read_columns);
 
     /// Materialize the sort-key result columns of MergeOnKey patches on `main_block` once per main block.
     for (const auto & patch_reader : patch_readers)
@@ -945,7 +962,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (patch.sorting_key->expression && std::ranges::any_of(patch.sorting_key->column_names, is_missing))
         {
-            auto block_for_key = result_header.cloneWithColumns(read_result.columns);
+            auto block_for_key = result_header.cloneWithColumns(read_columns);
             patch.sorting_key->expression->execute(block_for_key);
 
             for (const auto & name : patch.sorting_key->column_names)
@@ -963,7 +980,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             if (!key_column.column)
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Sorting key column '{}' of patch part '{}' has no data in part '{}'",
-                    name, patch.part->getPartName(), range_readers.front().getReader()->data_part_info_for_read->getPartName());
+                    name, patch.part->getPartName(), range_reader.getReader()->data_part_info_for_read->getPartName());
             key_column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(key_column.column->convertToFullColumnIfConst()));
             key_column.type = recursiveRemoveLowCardinality(key_column.type);
 
@@ -975,12 +992,17 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
     return main_block;
 }
 
-void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector<MarkRanges> & patch_ranges, ReadResult & read_result)
+void MergeTreeReadersChain::readPatches(
+    MergeTreeRangeReader & range_reader,
+    std::vector<MarkRanges> & patch_ranges,
+    ReadResult & read_result,
+    Columns & read_columns,
+    bool has_missing_columns)
 {
     if (patch_readers.empty())
         return;
 
-    auto main_block = executeSortingKeyExpressions(result_header, read_result);
+    auto main_block = executeSortingKeyExpressions(range_reader, read_result, read_columns, has_missing_columns);
 
     for (size_t i = 0; i < patches_results.size(); ++i)
     {

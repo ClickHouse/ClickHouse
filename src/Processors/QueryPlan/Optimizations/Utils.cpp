@@ -818,9 +818,6 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
     if (reading->isQueryWithSampling())
         return false;
 
-    if (reading->getMutationsSnapshot()->hasPatchParts())
-        return false;
-
     /// A row is addressed by the virtual columns `_part_starting_offset` and `_part_offset`, which a column of the table
     /// with the same name takes the place of: the second read would fetch the rows that column's values point to.
     const auto & columns = reading->getStorageMetadata()->getColumns();

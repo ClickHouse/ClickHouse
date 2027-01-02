@@ -1,0 +1,109 @@
+-- Lazy materialization reads the deferred columns in a second read, whose first reader is a filter by row number that
+-- reads no columns, so the patches have to be read by the next reader. Every query runs with lazy materialization and
+-- without it, and the results must be the same.
+
+SET enable_analyzer = 1;
+SET enable_parallel_replicas = 0;
+SET enable_lightweight_update = 1;
+SET lightweight_delete_mode = 'lightweight_update_force';
+SET query_plan_max_limit_for_lazy_materialization = 0;
+SET mutations_sync = 0;
+-- The test prints `_block_offset`, which depends on the order of rows in the part.
+SET force_primary_key_reverse_order = 0;
+
+{% macro check(name, query) -%}
+{% for lazy in [1, 0] -%}
+SELECT '{{ name }}', 'lazy {{ lazy }}', countIf(explain LIKE '%LazilyReadFromMergeTree%') > 0
+FROM (EXPLAIN {{ query }} SETTINGS query_plan_optimize_lazy_materialization = {{ lazy }});
+{{ query }} SETTINGS query_plan_optimize_lazy_materialization = {{ lazy }};
+{% endfor -%}
+{% endmacro -%}
+
+{# `v1` patches are applied in the `Merge` mode to the part they were created for, and in the `Join` mode after it was merged.
+   `v2` patches are applied in the `MergeOnKey` mode. -#}
+{% for version, merged in [('v1', False), ('v1', True), ('v2', False), ('v2', True)] -%}
+
+SELECT '-- patch_parts_version = {{ version }}, merged = {{ merged }}';
+
+DROP TABLE IF EXISTS t_lazy_patch;
+
+CREATE TABLE t_lazy_patch (id UInt64, k UInt64, filt UInt64, lazy String, arr Array(UInt64))
+ENGINE = MergeTree ORDER BY (intDiv(id, 100), id)
+SETTINGS
+    index_granularity = 100,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1,
+    apply_patches_on_merge = 0,
+    patch_parts_version = '{{ version }}';
+
+{% if not merged %}SYSTEM STOP MERGES t_lazy_patch;{% endif %}
+
+-- `k` is a permutation of the rows: neighbours in the result are far from each other in the part.
+INSERT INTO t_lazy_patch SELECT number, number * 7919 % 2003, number % 3, 'v' || toString(number), [number] FROM numbers(1000);
+INSERT INTO t_lazy_patch SELECT number, number * 7919 % 2003, number % 3, 'v' || toString(number), [number] FROM numbers(1000, 1000);
+
+-- Several patches of deferred columns, the last one wins.
+UPDATE t_lazy_patch SET lazy = 'first_' || toString(id) WHERE k % 2 = 0;
+UPDATE t_lazy_patch SET lazy = 'second_' || toString(id), arr = [id, id] WHERE k % 4 = 0;
+{% if merged %}OPTIMIZE TABLE t_lazy_patch FINAL;{% endif %}
+
+{{ check('deferred column', 'SELECT k, lazy, arr FROM t_lazy_patch ORDER BY k LIMIT 6') }}
+
+-- Patches of the filter column move rows out of the top and into it.
+UPDATE t_lazy_patch SET filt = 0 WHERE k IN (1, 2, 3);
+UPDATE t_lazy_patch SET filt = 7 WHERE k IN (4, 5);
+{% if merged %}OPTIMIZE TABLE t_lazy_patch FINAL;{% endif %}
+
+{{ check('filter column, WHERE', 'SELECT k, filt, lazy, arr FROM t_lazy_patch WHERE filt > 0 ORDER BY k LIMIT 6') }}
+{{ check('filter column, PREWHERE', 'SELECT k, lazy, arr FROM t_lazy_patch PREWHERE filt > 0 ORDER BY k LIMIT 6') }}
+
+-- A patch of the column of ORDER BY.
+UPDATE t_lazy_patch SET k = 5000 + id WHERE id IN (10, 1500);
+{% if merged %}OPTIMIZE TABLE t_lazy_patch FINAL;{% endif %}
+
+{{ check('sorting column', 'SELECT k, lazy, arr FROM t_lazy_patch ORDER BY k DESC LIMIT 4') }}
+
+-- The key columns of patches are requested by the query too.
+{{ check('block columns', 'SELECT k, _block_number - (SELECT min(_block_number) FROM t_lazy_patch) AS block, _block_offset, lazy FROM t_lazy_patch ORDER BY k LIMIT 6') }}
+
+-- Deleted rows are filtered by a separate step of the second read, before the one that reads the patched columns.
+DELETE FROM t_lazy_patch WHERE k IN (0, 6, 7);
+{% if merged %}OPTIMIZE TABLE t_lazy_patch FINAL;{% endif %}
+
+{{ check('lightweight delete', 'SELECT k, lazy, arr FROM t_lazy_patch ORDER BY k LIMIT 6') }}
+
+-- Rows of many granules and blocks.
+{{ check('many rows', 'SELECT count(), sum(cityHash64(k, lazy, arr, bn, bo)) FROM (SELECT k, lazy, arr, _block_number AS bn, _block_offset AS bo FROM t_lazy_patch WHERE filt > 0 ORDER BY k LIMIT 700 SETTINGS max_block_size = 65)') }}
+
+-- A column absent in the part, with the default computed from a patched column.
+ALTER TABLE t_lazy_patch ADD COLUMN def String DEFAULT concat('def_', lazy);
+{{ check('missing column', 'SELECT k, def FROM t_lazy_patch ORDER BY k LIMIT 6') }}
+
+-- Patches older and newer than a mutation applied on the fly.
+SYSTEM STOP MERGES t_lazy_patch;
+ALTER TABLE t_lazy_patch UPDATE lazy = lazy || '_mutated' WHERE k < 5;
+UPDATE t_lazy_patch SET lazy = lazy || '_patched' WHERE k IN (3, 4, 5) SETTINGS apply_mutations_on_fly = 1;
+SET apply_mutations_on_fly = 1;
+{{ check('mutation on the fly', 'SELECT k, lazy, arr FROM t_lazy_patch ORDER BY k LIMIT 6') }}
+SET apply_mutations_on_fly = 0;
+
+DROP TABLE t_lazy_patch;
+
+{% endfor -%}
+
+SELECT '-- FINAL';
+
+DROP TABLE IF EXISTS t_lazy_patch_final;
+
+CREATE TABLE t_lazy_patch_final (id UInt64, k UInt64, version UInt64, lazy String)
+ENGINE = ReplacingMergeTree(version) ORDER BY id
+SETTINGS index_granularity = 10, enable_block_number_column = 1, enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_lazy_patch_final;
+INSERT INTO t_lazy_patch_final SELECT number, 100 - number, 1, 'old' || toString(number) FROM numbers(100);
+INSERT INTO t_lazy_patch_final SELECT number, 100 - number, 2, 'new' || toString(number) FROM numbers(50, 50);
+UPDATE t_lazy_patch_final SET lazy = 'patched_' || lazy WHERE id % 2 = 0;
+
+{{ check('final', 'SELECT id, lazy FROM t_lazy_patch_final FINAL ORDER BY k LIMIT 5') }}
+
+DROP TABLE t_lazy_patch_final;
