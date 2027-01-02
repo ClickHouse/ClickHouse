@@ -85,3 +85,9 @@ SELECT * EXCEPT (b) APPLY sum, toTypeName(a) FROM (SELECT number AS a, number AS
 SELECT 'names of the columns';
 WITH (x -> sum(x)) AS f SELECT f(number + 1), f(number) AS q, number, f((SELECT 1)), (SELECT 2) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL FORMAT TSVWithNamesAndTypes;
 SELECT * APPLY (x -> x + 1) APPLY sum, * APPLY (x -> x + (SELECT 1)) APPLY (x -> sum(x)), (SELECT 2) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL FORMAT TSVWithNamesAndTypes;
+
+SELECT 'nested calls of the same lambda';
+WITH ((h, x) -> h(x)) AS f SELECT f(x -> sum(x), f(x -> x, number)) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH ((h, x) -> h(x)) AS f SELECT f(x -> sum(x), f(x -> x, number)) FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH ((h, x) -> h(x)) AS f SELECT f(x -> sum(x), f(x -> x, number)) FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH (x -> sum(g(x))) AS f, (x -> f(x)) AS g SELECT f(number) FROM numbers(3) GROUP BY number WITH ROLLUP; -- { serverError UNSUPPORTED_METHOD }

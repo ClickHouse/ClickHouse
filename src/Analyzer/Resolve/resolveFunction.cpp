@@ -1914,7 +1914,19 @@ NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNod
             || function->hasWindow() || !isLambdaName(function->getFunctionName(), scope))
             return false;
 
-        const auto * alias_node = findAliasInScopes(function->getFunctionName(), IdentifierLookupContext::FUNCTION, scope);
+        /// The alias can name another alias of the lambda: WITH (x -> number) AS h0, h0 AS h.
+        static constexpr size_t max_followed_aliases = 100;
+        IdentifierResolveScope * alias_scope = &scope;
+        const IQueryTreeNode * alias_node = findAliasInScopes(function->getFunctionName(), IdentifierLookupContext::FUNCTION, scope, &alias_scope);
+        for (size_t followed_aliases = 0; alias_node && followed_aliases < max_followed_aliases; ++followed_aliases)
+        {
+            const auto * identifier_node = alias_node->as<IdentifierNode>();
+            if (!identifier_node || !identifier_node->getIdentifier().isShort())
+                break;
+            auto * found_scope = alias_scope;
+            alias_node = findAliasInScopes(identifier_node->getIdentifier().getFullName(), IdentifierLookupContext::FUNCTION, *found_scope, &alias_scope);
+        }
+
         lambda = alias_node ? alias_node->as<LambdaNode>() : nullptr;
         if (!lambda)
             return false;
@@ -1950,7 +1962,11 @@ NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNod
         if (const auto * identifier_node = node->as<IdentifierNode>())
         {
             const auto & name = identifier_node->getIdentifier().at(0);
-            if (name == argument_name || findAliasInScopes(name, IdentifierLookupContext::FUNCTION, scope) || isLambdaName(name, scope))
+            /// An alias of an expression can use the argument: WITH x + 1 AS z SELECT * APPLY (x -> z) APPLY sum.
+            if (name == argument_name
+                || findAliasInScopes(name, IdentifierLookupContext::FUNCTION, scope)
+                || findAliasInScopes(name, IdentifierLookupContext::EXPRESSION, scope)
+                || isLambdaName(name, scope))
                 return false;
         }
 
@@ -2200,9 +2216,23 @@ NO_INLINE void QueryAnalyzer::setExpressionArgumentResolver(
     if (!arguments_as_written)
         return;
 
+    /** The argument is resolved where the function is called, where neither the called lambda nor the lambdas that its body
+      * calls are resolved yet. So the check of recursive lambdas sees the lambdas that are resolved at the call. Otherwise a nested
+      * call of the same lambda would be taken for a recursion:
+      *
+      * WITH ((h, x) -> h(x)) AS f SELECT f(x -> sum(x), f(x -> x, number))
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * A real recursion is still found: the call is in the body of the lambda, and the lambda is resolved at the call.
+      */
+    auto lambdas_in_resolve_process_at_call = std::make_shared<const QueryTreeNodePtrWithHashSet>(lambdas_in_resolve_process);
+
     lambda_scope.resolve_expression_argument_before_aggregation
-        = [this, &scope, allow_niladic_functions, arguments_as_written](size_t argument_index)
+        = [this, &scope, allow_niladic_functions, arguments_as_written, lambdas_in_resolve_process_at_call](size_t argument_index)
     {
+        auto saved_lambdas_in_resolve_process = std::exchange(lambdas_in_resolve_process, *lambdas_in_resolve_process_at_call);
+        SCOPE_EXIT({ lambdas_in_resolve_process = std::move(saved_lambdas_in_resolve_process); });
+
         /// The argument of the lambda is one of the nodes that an argument as it is written is resolved into.
         const auto & written_arguments = arguments_as_written->list->as<ListNode &>().getNodes();
         const auto & expanded_sizes = arguments_as_written->expanded_sizes;

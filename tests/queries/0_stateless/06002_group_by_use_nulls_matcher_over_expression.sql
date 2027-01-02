@@ -53,3 +53,12 @@ WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid')))
 WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
 WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
 WITH (x -> x * 2) AS h, tuple(number) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> number) AS h0, h0 AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> number) AS h0, h0 AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH (x -> number) AS h0, h0 AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'an APPLY lambda that uses its argument through an alias of an expression';
+WITH x + 1 AS z SELECT * APPLY (x -> z) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH x + 1 AS z SELECT * APPLY (x -> z) APPLY sum FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH x + 1 AS z SELECT * APPLY (x -> z) APPLY sum FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH x + 1 AS z0, z0 AS z SELECT * APPLY (x -> z) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

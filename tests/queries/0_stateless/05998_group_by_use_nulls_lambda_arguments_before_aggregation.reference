@@ -207,3 +207,16 @@ UInt64	Nullable(UInt64)	Nullable(UInt8)
 2	2	2
 3	3	2
 6	6	2
+nested calls of the same lambda
+0
+1
+2
+3
+0
+1
+2
+3
+0
+1
+2
+3
