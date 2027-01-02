@@ -111,3 +111,36 @@ SELECT materialize(1) = 1 OR materialize(1) = NULL SETTINGS optimize_min_equalit
 
 DROP TABLE t_dt;
 DROP TABLE t_var;
+
+-- `in` reads its constant tuple as a list of members only when the nesting depths differ by one, and a
+-- Variant is not descended, so a Variant whose alternative is an Array or a Tuple on either side makes
+-- the merged form unbuildable while one comparison and a raised threshold both answer.
+SET use_variant_default_implementation_for_comparisons = 1;
+SET optimize_and_compare_chain = 1;
+SET transform_null_in = 0;
+
+-- A Variant expression:
+SELECT count() FROM (SELECT CAST([toInt64(number)], 'Variant(Array(Int64))') AS v FROM numbers(10))
+WHERE v = [toInt64(1)] OR v = [toInt64(2)] OR v = [toInt64(3)];
+SELECT count() FROM (SELECT CAST(tuple(toInt64(number)), 'Variant(Tuple(Int64))') AS v FROM numbers(10))
+WHERE v = tuple(toInt64(1)) OR v = tuple(toInt64(2)) OR v = tuple(toInt64(3));
+
+-- Variant constants against a plain Array or Tuple expression:
+SELECT count() FROM (SELECT [toInt64(number)] AS v FROM numbers(10))
+WHERE v = CAST([toInt64(1)], 'Variant(Array(Int64))') OR v = CAST([toInt64(2)], 'Variant(Array(Int64))') OR v = CAST([toInt64(3)], 'Variant(Array(Int64))');
+SELECT count() FROM (SELECT [toInt64(number)] AS v FROM numbers(10))
+WHERE v = CAST([toInt64(1)], 'Variant(Array(Int64))') OR v = CAST([toInt64(2)], 'Variant(Array(Int64))') OR v = CAST([toInt64(3)], 'Variant(Array(Int64))')
+SETTINGS optimize_min_equality_disjunction_chain_length = 100;
+SELECT count() FROM (SELECT tuple(toInt64(number)) AS v FROM numbers(10))
+WHERE v = CAST(tuple(toInt64(1)), 'Variant(Tuple(Int64))') OR v = CAST(tuple(toInt64(2)), 'Variant(Tuple(Int64))') OR v = CAST(tuple(toInt64(3)), 'Variant(Tuple(Int64))');
+SELECT count() FROM (SELECT [toInt64(number)] AS v FROM numbers(10))
+WHERE v != CAST([toInt64(1)], 'Variant(Array(Int64))') AND v != CAST([toInt64(2)], 'Variant(Array(Int64))') AND v != CAST([toInt64(3)], 'Variant(Array(Int64))');
+-- ... and the rewrite is the thing being skipped there:
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT count() FROM (SELECT [toInt64(number)] AS v FROM numbers(10)) WHERE v = CAST([toInt64(1)], 'Variant(Array(Int64))') OR v = CAST([toInt64(2)], 'Variant(Array(Int64))') OR v = CAST([toInt64(3)], 'Variant(Array(Int64))')) WHERE explain ILIKE '%function_name: in%';
+-- ... while a Variant constant still folds when it sits at the expression's own depth, so the guard is
+-- not a blanket exclusion of the type:
+SELECT count() FROM (SELECT toInt64(number) AS v FROM numbers(10))
+WHERE v = CAST(toInt64(1), 'Variant(Int64)') OR v = CAST(toInt64(2), 'Variant(Int64)') OR v = CAST(toInt64(3), 'Variant(Int64)');
+SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT count() FROM (SELECT toInt64(number) AS v FROM numbers(10)) WHERE v = CAST(toInt64(1), 'Variant(Int64)') OR v = CAST(toInt64(2), 'Variant(Int64)') OR v = CAST(toInt64(3), 'Variant(Int64)')) WHERE explain ILIKE '%function_name: in%';
+-- ... and plain Array constants still fold, so it is the Variant wrapper that stops it:
+SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT count() FROM (SELECT [toInt64(number)] AS v FROM numbers(10)) WHERE v = [toInt64(1)] OR v = [toInt64(2)] OR v = [toInt64(3)]) WHERE explain ILIKE '%function_name: in%';
