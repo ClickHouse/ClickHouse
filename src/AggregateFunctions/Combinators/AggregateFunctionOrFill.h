@@ -6,6 +6,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Common/memory.h>
 #include <Common/typeid_cast.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 
 
@@ -112,6 +113,20 @@ public:
     void destroyUpToState(AggregateDataPtr __restrict place) const noexcept override
     {
         nested_function->destroyUpToState(place);
+    }
+
+    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
+    {
+        auto nested_state_type = nested_function->getNormalizedStateType();
+        const auto * nested_state = typeid_cast<const DataTypeAggregateFunction *>(nested_state_type.get());
+        if (!nested_state)
+            return IAggregateFunction::getNormalizedStateType();
+
+        auto normalized_function = std::make_shared<AggregateFunctionOrFill<UseNull>>(
+            nested_state->getFunction(), nested_state->getArgumentsDataTypes(), nested_state->getParameters());
+
+        return make_intrusive<DataTypeAggregateFunction>(
+            std::move(normalized_function), nested_state->getArgumentsDataTypes(), nested_state->getParameters());
     }
 
     void add(
