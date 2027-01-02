@@ -45,6 +45,13 @@ CREATE TABLE m_d AS d ENGINE = Merge(currentDatabase(), '^out_d$');
 CREATE TABLE m_d2 AS d ENGINE = Merge(currentDatabase(), '^out_d2$');
 CREATE TABLE m_d_str (key String, p Tuple(y String)) ENGINE = Merge(currentDatabase(), '^out_d$');
 
+-- The shards have different rows here. The shard of `out_s` must not skip a shard of `in_s` by a filter that `Merge` runs later.
+CREATE VIEW d_s AS SELECT key, o FROM d WHERE o % 2 = shardNum() - 1;
+CREATE TABLE in_s (key Int32, o Int32) ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), d_s, o);
+CREATE TABLE out_s (key Int32, o Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), in_s);
+CREATE TABLE m_s (key Int32, o Int32) ENGINE = Merge(currentDatabase(), '^out_s$');
+CREATE TABLE m_s_bool (key Int32, o Bool) ENGINE = Merge(currentDatabase(), '^out_s$');
+
 {% for prefer_localhost_replica in [1, 0] -%}
 SET prefer_localhost_replica = {{ prefer_localhost_replica }};
 SELECT '-- one shard, prefer_localhost_replica = {{ prefer_localhost_replica }}';
@@ -70,6 +77,10 @@ SELECT '-- RIGHT JOIN, no rows';
 SELECT d.key FROM m_d RIGHT JOIN d ON m_d.key = d.key WHERE m_d.o = 0 ORDER BY d.key;
 SELECT '-- FULL JOIN, no rows';
 SELECT d.key FROM m_d FULL JOIN d ON m_d.key = d.key WHERE m_d.o = 0 ORDER BY d.key;
+SELECT '-- optimize_skip_unused_shards';
+SELECT key FROM m_s_bool WHERE o = true ORDER BY key SETTINGS optimize_skip_unused_shards = 1;
+SELECT '-- optimize_skip_unused_shards, RIGHT JOIN, no rows';
+SELECT d.key FROM m_s RIGHT JOIN d ON m_s.key = d.key WHERE m_s.o = 0 ORDER BY d.key SETTINGS optimize_skip_unused_shards = 1;
 
 {% endfor -%}
 
@@ -100,4 +111,6 @@ DROP TABLE out1, out1_rw, out2, out_buf, out_buf2, out_mid, out_v;
 DROP VIEW v;
 DROP TABLE in1, in2, in2_rw;
 DROP TABLE t, loc;
+DROP TABLE m_s, m_s_bool, out_s, in_s;
+DROP VIEW d_s;
 DROP TABLE m_d, m_d2, m_d_str, out_d, out_d2, in_d, in_d2, d;

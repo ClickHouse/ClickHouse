@@ -37,6 +37,11 @@
 7
 -- RIGHT JOIN, no rows
 -- FULL JOIN, no rows
+-- optimize_skip_unused_shards
+1
+2
+9
+-- optimize_skip_unused_shards, RIGHT JOIN, no rows
 -- one shard, prefer_localhost_replica = 0
 1	10
 2	10
@@ -76,6 +81,11 @@
 7
 -- RIGHT JOIN, no rows
 -- FULL JOIN, no rows
+-- optimize_skip_unused_shards
+1
+2
+9
+-- optimize_skip_unused_shards, RIGHT JOIN, no rows
 -- additional_table_filters on a view
 2
 -- distributed_group_by_no_merge = 1
