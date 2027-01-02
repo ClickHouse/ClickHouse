@@ -1,0 +1,5 @@
+safe	(3,3)
+safe getSubcolumn	[1,2]	3
+alter	Tuple(a SimpleAggregateFunction(max, UInt64), `a.b` UInt64)
+nested safe	0
+inner	0

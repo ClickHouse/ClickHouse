@@ -12,8 +12,10 @@ DROP TABLE IF EXISTS t_saf_array;
 DROP TABLE IF EXISTS t_array_saf;
 DROP TABLE IF EXISTS t_ctl;
 
+-- The key is computed from a `SimpleAggregateFunction` column, which `AggregatingMergeTree` rejects by default; here no rows are merged.
 CREATE TABLE t_saf (k UInt8, b SimpleAggregateFunction(anyLast, Bool))
-ENGINE = AggregatingMergeTree ORDER BY (toString(b), k) SETTINGS index_granularity = 1;
+ENGINE = AggregatingMergeTree ORDER BY (toString(b), k)
+SETTINGS index_granularity = 1, allow_aggregating_columns_in_partition_or_order_key = 1;
 INSERT INTO t_saf SELECT number + 1, [toUInt8(2), 1, 0][number + 1] FROM numbers(3);
 
 SELECT 'saf bytes', arraySort(groupArray(reinterpretAsUInt8(b))) FROM t_saf;
