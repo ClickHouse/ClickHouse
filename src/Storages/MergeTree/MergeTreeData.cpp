@@ -663,6 +663,33 @@ static bool isLossyStream(const ISerialization::SubstreamPath & substream_path, 
     return codec && CompressionCodecFactory::instance().get(codec, substream_path.back().data.type.get())->isLossyCompression();
 }
 
+/// Whether the values of a key column (or subcolumn) `name` are written with a lossy codec (e.g. SZ3),
+/// so that a key calculated from the block before compression does not describe the data on disk.
+static bool isKeyColumnCompressedLossily(const ColumnsDescription & columns, const String & name)
+{
+    /// A key may use a subcolumn, whose streams are a part of the streams of its column.
+    const auto written_column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), name);
+    const auto * column = written_column ? columns.tryGet(written_column->getNameInStorage()) : nullptr;
+    if (!column || (!column->codec && column->subcolumn_codecs.empty()))
+        return false;
+
+    /// A codec applies to `Array(Float64)` through its float substream, not through the outer type,
+    /// so lossiness is resolved per substream the way the part writer resolves it.
+    bool is_lossy = false;
+    ISerialization::StreamCallback callback = [&](const auto & substream_path)
+    {
+        if (!is_lossy)
+            is_lossy = isLossyStream(substream_path, *column);
+    };
+    /// The serialization of a subcolumn enumerates its streams with the full path from the column, as the writer does.
+    const auto & type_in_storage = written_column->getTypeInStorage();
+    auto serialization = written_column->isSubcolumn()
+        ? type_in_storage->getSubcolumnSerialization(written_column->getSubcolumnName(), type_in_storage->getDefaultSerialization())
+        : type_in_storage->getDefaultSerialization();
+    serialization->enumerateStreams(callback, written_column->type);
+    return is_lossy;
+}
+
 /// A textual signature of the `Quantized(...)` codec of a column, or an empty string if the column has no such codec.
 /// Two columns with the same signature write the same companion codes stream.
 static String getQuantizedCodecSignature(const ASTPtr & codec)
@@ -1859,29 +1886,7 @@ void MergeTreeData::checkProperties(
 
         for (const auto & name : key_columns)
         {
-            /// A key may use a subcolumn, whose streams are a part of the streams of its column.
-            const auto written_column = new_metadata.columns.tryGetColumn(
-                GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), name);
-            const auto * column = written_column ? new_metadata.columns.tryGet(written_column->getNameInStorage()) : nullptr;
-            if (!column || (!column->codec && column->subcolumn_codecs.empty()))
-                continue;
-
-            /// A codec applies to `Array(Float64)` through its float substream, not through the outer type,
-            /// so lossiness is resolved per substream the way the part writer resolves it.
-            bool is_lossy = false;
-            ISerialization::StreamCallback callback = [&](const auto & substream_path)
-            {
-                if (!is_lossy)
-                    is_lossy = isLossyStream(substream_path, *column);
-            };
-            /// The serialization of a subcolumn enumerates its streams with the full path from the column, as the writer does.
-            const auto & type_in_storage = written_column->getTypeInStorage();
-            auto serialization = written_column->isSubcolumn()
-                ? type_in_storage->getSubcolumnSerialization(written_column->getSubcolumnName(), type_in_storage->getDefaultSerialization())
-                : type_in_storage->getDefaultSerialization();
-            serialization->enumerateStreams(callback, written_column->type);
-
-            if (is_lossy)
+            if (isKeyColumnCompressedLossily(new_metadata.columns, name))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Column {} is used in the sorting key or the partition key, so it cannot be compressed "
                     "with a lossy codec",
@@ -9396,6 +9401,39 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     "They are rewritten with the current sorting key by merges, "
                     "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER",
                     fmt::join(old_key.column_names, ", "));
+        }
+    }
+
+    /// A previous key and its primary index are calculated from the values before compression, and a mutation
+    /// that rewrites a part keeps its key but compresses the columns with their current codecs.
+    /// So a lossy codec on a column of a previous key that some data parts are sorted by makes their primary index
+    /// describe values that the part no longer holds, and the filtering by it would lose rows.
+    /// The same is checked for the current keys in `checkProperties`.
+    if (is_initial_alter && !new_metadata.previous_sorting_keys.empty())
+    {
+        std::optional<std::set<UInt32>> versions_of_parts;
+        for (size_t version = 0; version < new_metadata.previous_sorting_keys.size(); ++version)
+        {
+            const KeyDescription & key = new_metadata.previous_sorting_keys[version].sorting_key;
+            if (key.column_names.empty())
+                continue;
+
+            for (const auto & name : key.expression->getRequiredColumns())
+            {
+                if (!isKeyColumnCompressedLossily(new_metadata.columns, name) || isKeyColumnCompressedLossily(old_metadata.columns, name))
+                    continue;
+
+                if (!versions_of_parts)
+                    versions_of_parts = getSortingKeyVersionsOfParts();
+
+                if (versions_of_parts->contains(static_cast<UInt32>(version)))
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Column {} is used in the previous sorting key ({}) of the table, so it cannot be compressed "
+                        "with a lossy codec while the table has data parts that are sorted by that key. "
+                        "They are rewritten with the current sorting key by merges, "
+                        "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER",
+                        backQuoteIfNeed(name), fmt::join(key.column_names, ", "));
+            }
         }
     }
 
