@@ -47,7 +47,7 @@ private:
         String path;
         ColumnPtr keys;
         ColumnPtr offsets;
-        /// A scalar is one field with an empty path.
+        /// Their paths continue the path of the key: empty for a scalar, `.x` for the field `x` of a message.
         Fields values;
     };
 
@@ -62,8 +62,11 @@ private:
 
     const bool escape_dots_in_keys;
 
+    void addMessage(
+        const DataTypeObject & object_type, const String & prefix, const DataTypePtr & type, const MCAPFields & message_fields,
+        const ColumnPtr & column, const ColumnPtr & nulls, Fields & fields) const;
     /// `message_fields` is empty for scalars.
-    void addFields(
+    void addValue(
         const DataTypeObject & object_type, const String & path, DataTypePtr type, const MCAPFields & message_fields,
         ColumnPtr column, ColumnPtr nulls, Fields & fields) const;
     void addMap(
@@ -71,7 +74,7 @@ private:
         const ColumnPtr & column, Fields & fields) const;
 
     static MutableColumnPtr makeObjects(const DataTypeObject & object_type, Fields fields, size_t num_rows);
-    static void addMapValues(const Map & map, const String & path, size_t row, PathValues & values);
+    static void addMapValues(const Map & map, const String & prefix, size_t row, PathValues & values);
 };
 
 }

@@ -511,6 +511,35 @@ write_messages(
     ],
 )
 
+part = describe_message(
+    b"Part",
+    [describe_field(b"x", 1, INT32), describe_field(b"numbers", 2, MESSAGE, b".p.Part.NumbersEntry", REPEATED)],
+    nested=[describe_map(b"NumbersEntry", STRING, INT32)],
+)
+keys = describe_message(
+    b"Keys",
+    [
+        describe_field(b"numbers", 1, MESSAGE, b".p.Keys.NumbersEntry", REPEATED),
+        describe_field(b"parts", 2, MESSAGE, b".p.Keys.PartsEntry", REPEATED),
+        describe_field(b"list", 3, MESSAGE, b".p.Part", REPEATED),
+    ],
+    nested=[describe_map(b"NumbersEntry", STRING, INT32), describe_map(b"PartsEntry", STRING, MESSAGE, b".p.Part")],
+)
+keys_schema = pack_protobuf((1, describe_file(b"keys.proto", b"p", [part, keys])))
+
+
+def pack_numbers(field, *numbers):
+    return b"".join(pack_protobuf((field, pack_protobuf((1, key), (2, value)))) for key, value in numbers)
+
+
+empty_keys = (
+    pack_numbers(1, (b"", 1))
+    + pack_protobuf((2, pack_protobuf((1, b""), (2, pack_protobuf((1, 2)) + pack_numbers(2, (b"", 3))))))
+    + pack_protobuf((3, pack_numbers(2, (b"", 4))))
+)
+other_keys = pack_numbers(1, (b"", 1), (b".", 2), (b"a", 3), (b"b.", 4), (b"b.c", 5))
+write_messages("messages/protobuf_map_keys", [(b"/keys", b"protobuf", (b"p.Keys", b"protobuf", keys_schema), [empty_keys, other_keys])])
+
 # The same in Protobuf. `Node` inside of `Node` is not read.
 part = describe_message(b"Part", [describe_field(b"null", 1, INT32), describe_field(b"x", 2, INT32)])
 node = describe_message(b"Node", [describe_field(b"null", 1, INT32), describe_field(b"child", 2, MESSAGE, b".p.Node")])
