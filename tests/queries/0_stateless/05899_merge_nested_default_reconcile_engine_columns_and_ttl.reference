@@ -12,8 +12,9 @@ A merge calculates the TTL of the rows from the reconciled column
 2100-01-01 00:00:00	2100-01-01 00:00:00
 2	[30]	['x']
 2100-01-01 00:00:00	2100-01-01 00:00:00
-A merge calculates the TTL that reads a stored column computed again from the reconciled column
+A merge keeps the stored column that the TTL reads, even if it was computed from the reconciled column
 2100-01-01 00:00:00	2100-01-01 00:00:00
+1	[10,20]	['','']	2100-01-01 00:00:00
 2	[30]	['x']	2100-01-01 00:00:00
 2100-01-01 00:00:00	2100-01-01 00:00:00
 A mutation that rewrites the whole part and stores the reconciled column calculates the TTL bounds from it

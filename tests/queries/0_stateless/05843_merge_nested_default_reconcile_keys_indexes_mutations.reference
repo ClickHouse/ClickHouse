@@ -9,11 +9,11 @@ A stored sorting key column is not recomputed
 A stored column with a non-deterministic function behind an alias is not recomputed
 1	0	[10,20]	['','']
 2	0	[30]	['x']
-A text index over a recomputed stored column is rebuilt by the merge
-1	 	[10,20]	['','']
+A text index over a stored column agrees with the column after the merge
+1	x	[10,20]	['','']
 2	x	[30]	['x']
-1
-1
+2
+2
 A projection is rebuilt by an unrelated mutation that rewrites the whole part
 1	[10,20]	['','']
 2	[30,40]	['','']
@@ -29,8 +29,8 @@ MATERIALIZE INDEX that records the missing subcolumn keeps the shared offsets
 1
 1
 1
-A recomputed stored column reads its other inputs in a vertical merge
+A stored column computed from a reconciled default keeps its value in a vertical merge
 1	['x']	100	301	301
 2	['x']	200	601	601
-1	['','']	100	302	302
+1	['','']	100	301	302
 2	['x']	200	601	601

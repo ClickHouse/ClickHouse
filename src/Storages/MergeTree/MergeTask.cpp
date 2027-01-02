@@ -664,10 +664,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
             return std::ranges::any_of(part_column_names, [&](const NameSet & names) { return !names.contains(lhs) && !names.contains(rhs); });
         };
 
-        /// The stored values of a deterministic `MATERIALIZED` column are computed again from the
-        /// reconciled value of its dependency, so it is read in the same step even where it is stored.
-        const auto reconciled_in_some_part = getNestedColumnsReconciledInSomePart(global_ctx->storage_columns, global_ctx->future_part->parts);
-
         const auto & columns_desc = global_ctx->metadata_snapshot->getColumns();
         for (const auto & storage_column : global_ctx->storage_columns)
         {
@@ -675,41 +671,16 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
             if (!column_default || !column_default->expression)
                 continue;
 
-            std::optional<bool> recomputed_where_stored;
-            auto is_recomputed_where_stored = [&]
-            {
-                if (!recomputed_where_stored)
-                    recomputed_where_stored = isStoredMaterializedColumnRecomputable(
-                        storage_column.name, columns_desc, *global_ctx->metadata_snapshot, global_ctx->merging_params, global_ctx->context);
-                return *recomputed_where_stored;
-            };
-
-            const auto dependencies = collectDefaultStorageDependencies(column_default->expression, columns_desc, storage_columns);
-
-            bool recomputed_from_stored_values = false;
-            for (const auto & dependency : dependencies)
+            for (const auto & dependency : collectDefaultStorageDependencies(column_default->expression, columns_desc, storage_columns))
             {
                 if (dependency == storage_column.name || !has_shared_offsets(dependency))
                     continue;
 
-                const bool recomputed = reconciled_in_some_part.contains(dependency) && is_recomputed_where_stored();
-                if (recomputed || missing_together_in_some_part(storage_column.name, dependency))
+                if (missing_together_in_some_part(storage_column.name, dependency))
                 {
                     key_columns.insert(storage_column.name);
                     key_columns.insert(dependency);
                 }
-                recomputed_from_stored_values |= recomputed;
-            }
-
-            /// Recomputing a stored column evaluates its whole expression again, so every column the
-            /// expression reads has to be in the same step, not only the reconciled one: the reader
-            /// does not inject the inputs of a column the part stores. The closure is transitive
-            /// through the defaults of the intermediate columns.
-            if (recomputed_from_stored_values)
-            {
-                for (const auto & dependency : dependencies)
-                    if (storage_columns.contains(dependency))
-                        key_columns.insert(dependency);
             }
         }
     }

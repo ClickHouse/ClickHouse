@@ -4,8 +4,8 @@
 1	['','']
 2	['','']
 -- dependent column materialized before the merge: horizontal, full storage
-1	['','']	2	2
-2	['','']	2	2
+1	['','']	1	2
+2	['','']	1	2
 -- projection materialized before the merge: vertical, packed storage
 1	['','']
 2	['','']
@@ -20,8 +20,8 @@
 1	['','']
 2	['','']
 -- dependent column materialized before the merge: vertical, full storage
-1	['','']	2	2
-2	['','']	2	2
+1	['','']	1	2
+2	['','']	1	2
 -- projection materialized before the merge: horizontal, packed storage
 1	['','']
 2	['','']

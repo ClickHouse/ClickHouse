@@ -1,8 +1,9 @@
 -- A merge reconciles a `Nested` default with the shared offsets of the source parts. The data
 -- derived from the default before the merge must agree with the reconciled value afterwards: a
--- projection materialized before the merge is rebuilt, and a stored deterministic `MATERIALIZED`
--- column computed from the default is computed again. A mutation that rewrites the whole part
--- (packed part storage) reconciles the defaults it writes as a merge does.
+-- projection materialized before the merge is rebuilt. A stored `MATERIALIZED` column computed from
+-- the default keeps its stored value: nothing proves that the current expression produced it. A
+-- mutation that rewrites the whole part (packed part storage) reconciles the defaults it writes as
+-- a merge does, so there `MATERIALIZE COLUMN` already sees the reconciled value.
 
 SET optimize_functions_to_subcolumns = 0;
 

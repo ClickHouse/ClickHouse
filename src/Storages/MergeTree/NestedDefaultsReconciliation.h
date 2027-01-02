@@ -16,8 +16,12 @@ struct StorageInMemoryMetadata;
 /// `Nested` structure with the offsets its siblings share (see
 /// `reconcileEvaluatedDefaultWithSharedOffsets`): merges and the mutations that rewrite every column
 /// of a part. The reconciliation may change the value the default expression produces, so everything
-/// derived from that value before the part was rewritten (projections, skip indexes, stored
-/// `MATERIALIZED` columns) has to be invalidated by the same rules in every such writer.
+/// derived from that value before the part was rewritten (projections, skip indexes, TTL bounds)
+/// has to be invalidated by the same rules in every such writer.
+///
+/// The stored values of a `MATERIALIZED` column are never computed again: nothing proves that its
+/// current expression produced them (`MODIFY COLUMN` replaces the expression without rewriting the
+/// data), and they already agree with the shared offsets of the part that stores them.
 
 /// Collect the physical storage columns that a column's `DEFAULT` expression semantically
 /// depends on. It uses the same scope-aware dependency analysis as default evaluation
@@ -63,28 +67,6 @@ bool mayReadReconciledNestedDefault(
     const NameSet & reconciled_columns,
     const ColumnsDescription & columns_desc,
     const NameSet & storage_column_names);
-
-/// Whether the stored values of the column may be computed again from its expression when a column
-/// the expression reads is reconciled: it is a `MATERIALIZED` column, the expression is deterministic
-/// after the `ALIAS` columns it reads are expanded (`s MATERIALIZED length(n.b) + r` with
-/// `r ALIAS rand64()` is not), it reads no `EPHEMERAL` column, and the column takes no part in the
-/// partition, sorting or primary key: a new value would not move the row to another partition or
-/// to another position in the part.
-///
-/// The stored value must also mean nothing to the merging algorithm of the table engine:
-/// - A column that controls which rows survive a merge is kept as stored: the version and the
-///   deletion marker of `ReplacingMergeTree`, the sign of `CollapsingMergeTree`, the sign and the
-///   version of `VersionedCollapsingMergeTree`. A new value would change the row that wins.
-/// - In the engines that combine the values of several rows (`SummingMergeTree`,
-///   `AggregatingMergeTree`, `CoalescingMergeTree`, `GraphiteMergeTree`) a stored value may already
-///   be the result of an earlier merge, which the expression cannot produce from the surviving row,
-///   so no stored column is computed again there.
-bool isStoredMaterializedColumnRecomputable(
-    const String & column_name,
-    const ColumnsDescription & columns_desc,
-    const StorageInMemoryMetadata & metadata,
-    const MergeTreeData::MergingParams & merging_params,
-    const ContextPtr & context);
 
 /// The columns that the TTL expressions of the table read (of the rows, of a column, `GROUP BY`, move
 /// or recompression TTL, including the `WHERE` conditions).

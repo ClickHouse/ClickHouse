@@ -1,6 +1,6 @@
 -- A merge and a mutation that rewrites the whole part reconcile the `DEFAULT` of a missing `Nested` subcolumn with the
--- shared offsets. The columns that the merging algorithm of the table engine reads keep their stored values, and the TTL
--- bounds that depend on the reconciled column are calculated again.
+-- shared offsets. The stored columns, including the ones that the merging algorithm of the table engine reads, keep their
+-- values, and the TTL bounds that depend on the reconciled column are calculated again.
 
 SET optimize_functions_to_subcolumns = 0;
 SET materialize_ttl_after_modify = 0;
@@ -70,7 +70,7 @@ SELECT toTimeZone(delete_ttl_info_min, 'UTC'), toTimeZone(delete_ttl_info_max, '
 WHERE database = currentDatabase() AND table = 't_nested_reconcile_ttl_merge' AND active;
 DROP TABLE t_nested_reconcile_ttl_merge;
 
-SELECT 'A merge calculates the TTL that reads a stored column computed again from the reconciled column';
+SELECT 'A merge keeps the stored column that the TTL reads, even if it was computed from the reconciled column';
 DROP TABLE IF EXISTS t_nested_reconcile_ttl_dependent;
 CREATE TABLE t_nested_reconcile_ttl_dependent (id UInt32, `n.a` Array(UInt32))
 ENGINE = MergeTree ORDER BY id

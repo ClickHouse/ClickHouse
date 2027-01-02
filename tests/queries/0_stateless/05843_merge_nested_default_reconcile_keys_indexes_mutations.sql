@@ -46,7 +46,7 @@ SELECT t.id, t.s != old.s, t.`n.a`, t.`n.b` FROM t_nested_reconcile_alias AS t J
 DROP TABLE t_nested_reconcile_alias;
 DROP TABLE t_nested_reconcile_alias_old;
 
-SELECT 'A text index over a recomputed stored column is rebuilt by the merge';
+SELECT 'A text index over a stored column agrees with the column after the merge';
 DROP TABLE IF EXISTS t_nested_reconcile_text_index;
 CREATE TABLE t_nested_reconcile_text_index (id UInt32, `n.a` Array(UInt32))
 ENGINE = MergeTree ORDER BY id
@@ -105,7 +105,7 @@ SELECT count() FROM t_nested_reconcile_materialize_index WHERE has(`n.b`, '') SE
 CHECK TABLE t_nested_reconcile_materialize_index SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_nested_reconcile_materialize_index;
 
-SELECT 'A recomputed stored column reads its other inputs in a vertical merge';
+SELECT 'A stored column computed from a reconciled default keeps its value in a vertical merge';
 DROP TABLE IF EXISTS t_nested_reconcile_other_inputs;
 CREATE TABLE t_nested_reconcile_other_inputs (id UInt32, other UInt64, `n.a` Array(UInt32))
 ENGINE = MergeTree ORDER BY id

@@ -2,14 +2,9 @@
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
-#include <Functions/FunctionFactory.h>
-#include <Functions/IFunction.h>
-#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
-#include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -49,58 +44,6 @@ String resolveDefaultDependencyToStorage(const String & required_name, const Col
             storage_name = column.name;
     }
     return storage_name;
-}
-
-/// Functions whose determinism is decided by an argument, and is therefore not known from the name
-/// alone: the aggregate function named by the first argument (`groupArraySample` without a seed) may
-/// be non-deterministic, while the overload resolver reports the function as deterministic.
-bool isDeterminismDecidedByArguments(const String & function_name)
-{
-    static const NameSet functions{"arrayReduce", "arrayReduceInRanges", "initializeAggregation"};
-    return functions.contains(function_name);
-}
-
-/// Whether the expression contains only functions known to be deterministic. A function whose
-/// determinism depends on its arguments (`arrayReduce`), or a function that is not found by name
-/// (an executable user-defined function), is conservatively treated as non-deterministic.
-/// So is an expression that reads mutable external state: a subquery, or an `IN` operator whose
-/// right side names a table (`id IN allowed` with a `Set` table): the deterministic resolver of
-/// `in` does not mean the result stays the same after the table changes.
-bool hasOnlyDeterministicFunctions(const ASTPtr & expression, const ContextPtr & context)
-{
-    if (!expression)
-        return true;
-
-    if (expression->as<ASTSubquery>())
-        return false;
-
-    if (const auto * function = expression->as<ASTFunction>())
-    {
-        if (function->name != "lambda")
-        {
-            if (isDeterminismDecidedByArguments(function->name))
-                return false;
-
-            if (functionIsInOrGlobalInOperator(function->name) && function->arguments
-                && function->arguments->children.size() == 2)
-            {
-                const auto & set_argument = function->arguments->children[1];
-                if (set_argument->as<ASTIdentifier>() || set_argument->as<ASTTableIdentifier>())
-                    return false;
-            }
-
-            /// Only the name: resolving it does not touch the dictionary for `dictGet` and the like.
-            auto resolver = FunctionFactory::instance().tryGet(function->name, context);
-            if (!resolver || !resolver->isDeterministic())
-                return false;
-        }
-    }
-
-    for (const auto & child : expression->children)
-        if (!hasOnlyDeterministicFunctions(child, context))
-            return false;
-
-    return true;
 }
 
 }
@@ -215,55 +158,6 @@ bool mayReadReconciledNestedDefault(
         }
     }
     return false;
-}
-
-bool isStoredMaterializedColumnRecomputable(
-    const String & column_name,
-    const ColumnsDescription & columns_desc,
-    const StorageInMemoryMetadata & metadata,
-    const MergeTreeData::MergingParams & merging_params,
-    const ContextPtr & context)
-{
-    auto column_default = columns_desc.getDefault(column_name);
-    if (!column_default || column_default->kind != ColumnDefaultKind::Materialized || !column_default->expression)
-        return false;
-
-    if (metadata.getStorageColumnsRequiredForKeys().contains(column_name))
-        return false;
-
-    /// A stored value may be combined from several rows by an earlier `TTL ... GROUP BY ... SET`,
-    /// and the rows it was combined from are gone.
-    for (const auto & ttl : metadata.getGroupByTTLs())
-        for (const auto & set_part : ttl.set_parts)
-            if (set_part.column_name == column_name)
-                return false;
-
-    switch (merging_params.mode)
-    {
-        case MergeTreeData::MergingParams::Ordinary:
-            break;
-        case MergeTreeData::MergingParams::Replacing:
-        case MergeTreeData::MergingParams::Collapsing:
-        case MergeTreeData::MergingParams::VersionedCollapsing:
-            /// The columns that decide which rows survive a merge.
-            if (column_name == merging_params.version_column
-                || column_name == merging_params.is_deleted_column
-                || column_name == merging_params.sign_column)
-                return false;
-            break;
-        case MergeTreeData::MergingParams::Summing:
-        case MergeTreeData::MergingParams::Aggregating:
-        case MergeTreeData::MergingParams::Coalescing:
-        case MergeTreeData::MergingParams::Graphite:
-            /// A stored value may be combined from several rows by an earlier merge.
-            return false;
-    }
-
-    /// The node holds the expression with the `ALIAS` references expanded, so a non-deterministic
-    /// function behind an alias is seen as well.
-    MaterializedColumnDependencies dependencies(columns_desc, context);
-    const auto * node = dependencies.findNode(column_name);
-    return node && !node->reads_ephemeral && hasOnlyDeterministicFunctions(node->expression, context);
 }
 
 Names getColumnsReadByTTLExpressions(const StorageInMemoryMetadata & metadata)
