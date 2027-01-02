@@ -98,14 +98,20 @@ void startStopAction(SystemCommandContext & context, StorageActionBlockType acti
             /// An `Alias` forwards the action lock to its target, so the action needs the privilege on every table
             /// the alias resolves through. `isTargetTableGranted` checks each table before looking it up, because
             /// looking up a table of a remote database connects to its server, and the denial names only the alias,
-            /// because `system.tables` hides its target from a user without access to it.
-            if (const auto * alias = table->as<StorageAlias>();
-                alias && !alias->isTargetTableGranted(context.getContext(), required_access_type, {}))
-                throw Exception(
-                    ErrorCodes::ACCESS_DENIED,
-                    "Not enough privileges. To execute this query, it's necessary to have the grant {} on every table that {} points to",
-                    toString(required_access_type),
-                    context.table_id.getNameForLogs());
+            /// because `system.tables` hides its target from a user without access to it. A host of `ON CLUSTER` that executes
+            /// the query without the user would pass these checks whatever the user is granted, so it refuses an alias.
+            if (const auto * alias = table->as<StorageAlias>())
+            {
+                StorageAlias::checkHostWithoutInitiatorUser(context.table_id, context.getContext());
+                if (!alias->isTargetTableGranted(context.getContext(), required_access_type, {}))
+                {
+                    throw Exception(
+                        ErrorCodes::ACCESS_DENIED,
+                        "Not enough privileges. To execute this query, it's necessary to have the grant {} on every table that {} points to",
+                        toString(required_access_type),
+                        context.table_id.getNameForLogs());
+                }
+            }
 
             if (start)
             {

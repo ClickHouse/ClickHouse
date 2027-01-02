@@ -76,7 +76,8 @@ run_case c1 "UPDATE ${CLICKHOUSE_DATABASE}.t ON CLUSTER test_shard_localhost SET
 run_case c2 "ALTER TABLE ${CLICKHOUSE_DATABASE}.t ON CLUSTER test_shard_localhost UPDATE v = 2 WHERE p = 2" --alter_update_mode heavy
 run_case c3 "ALTER TABLE t DELETE WHERE p = 3"
 run_case c4 "ALTER TABLE ${CLICKHOUSE_DATABASE}.t ON CLUSTER test_shard_localhost UPDATE v = 4 WHERE p = 4" --alter_update_mode lightweight_force
-run_case c5 "UPDATE ${CLICKHOUSE_DATABASE}.t_alias ON CLUSTER test_shard_localhost SET v = 5 WHERE p = 5"
+# `ON CLUSTER` over an `Alias` is refused unless the hosts run the query as the initiating user, so this case is local.
+run_case c5 "UPDATE ${CLICKHOUSE_DATABASE}.t_alias SET v = 5 WHERE p = 5"
 run_case c6 "DELETE FROM ${CLICKHOUSE_DATABASE}.t ON CLUSTER test_shard_localhost WHERE p = 6" --lightweight_delete_mode lightweight_update_force
 
 for _ in {1..600}; do
