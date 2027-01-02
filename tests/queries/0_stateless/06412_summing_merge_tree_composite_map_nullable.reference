@@ -1,0 +1,29 @@
+NULL then 5
+1	[1]	[1]	[5]
+1	[1]	[1]	[5]
+5 then NULL
+1	[1]	[1]	[5]
+1	[1]	[1]	[5]
+NULL then NULL
+1	[]	[]	[]
+1	[]	[]	[]
+5 then -5
+1	[]	[]	[]
+1	[]	[]	[]
+several value columns
+1	[1,2]	['x','y']	[4,3]	[1.5,2.5]	[1.25,NULL]
+1	[1,2]	['x','y']	[4,3]	[1.5,2.5]	[1.25,NULL]
+LowCardinality(Nullable)
+1	[1]	[1]	[5]
+1	[1]	[1]	[5]
+one block, optimize_on_insert
+1	[1]	[1]	[5]
+Tuple
+1	([1],['a'],[5])
+1	([1],['a'],[5])
+single key
+1	[1]	[5]
+1	[1]	[5]
+no value columns
+1	[1,2]	['a','b']
+1	[1,2]	['a','b']
