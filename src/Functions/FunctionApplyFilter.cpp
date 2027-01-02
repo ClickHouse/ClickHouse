@@ -114,6 +114,8 @@ public:
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// The filter is looked up with the column of the same type as the filter was built for, `FixedArray` is not converted.
+    [[nodiscard]] bool useDefaultImplementationForFixedArray() const override { return false; }
 
     /// The filter gets the key column as it is, so that its statistics count rows.
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return !passes_key_as_is; }

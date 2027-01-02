@@ -252,6 +252,8 @@ public:
 
         const auto & settings_ref = context_->getSettingsRef();
         DataTypeValidationSettings validation_settings(settings_ref);
+        /// The setting only gates the columns of tables, `FixedArray` values can be used in queries without it.
+        validation_settings.allow_experimental_fixed_array_type = true;
         /// A `CAST` of a stored definition (a key, an index, a TTL) keeps the version it spells,
         /// and a DDL worker replays what its initiator accepted.
         if (!context_->shouldCheckAggregateFunctionsAgainstSettings() || context_->isDDLOrOnClusterInternal())
@@ -351,6 +353,7 @@ protected:
     bool useDefaultImplementationForNulls() const override { return false; }
     bool useDefaultImplementationForNothing() const override { return false; }
     bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    bool useDefaultImplementationForFixedArray() const override { return false; }
 
 private:
     CastType cast_type;

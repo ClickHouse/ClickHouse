@@ -8,6 +8,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/inlineMaterializedCTEIfNeeded.h>
+#include <Interpreters/ArrayJoinAction.h>
 #include <Analyzer/moveNonAggregateHavingConjunctsToWhere.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Analyzer/InterpolateNode.h>
@@ -7332,14 +7333,14 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
 
         /// If the identifier resolved to a same-named column of a table that participates
         /// in the ARRAY JOIN's input join tree (e.g. an `ALIAS` column shadowing a Nested
-        /// prefix like `loc` vs `loc.x`/`loc.y`) and the resulting type is not Array/Map,
+        /// prefix like `loc` vs `loc.x`/`loc.y`) and the resulting type is not Array/FixedArray/Map,
         /// retry by expanding the identifier as a Nested prefix over the per-field columns
         /// of that same source table. This restores the legacy analyzer's behavior for
         /// `ARRAY JOIN <nested_prefix>` when an `ALIAS` column occupies the same name.
         if (auto * resolved_column_node = array_join_expression->as<ColumnNode>())
         {
             auto current_result_type = resolved_column_node->getResultType();
-            if (current_result_type && !isArray(current_result_type) && !isMap(current_result_type))
+            if (current_result_type && !getArrayJoinDataType(current_result_type))
             {
                 auto column_source = resolved_column_node->getColumnSourceOrNull();
                 if (column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE)
@@ -7370,10 +7371,10 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
         auto process_array_join_expression = [&](const QueryTreeNodePtr & expression)
         {
             auto result_type = expression->getResultType();
-            bool is_array_type = isArray(result_type);
-            bool is_map_type = isMap(result_type);
+            /// Array, FixedArray or Map.
+            auto array_join_type = getArrayJoinDataType(result_type);
 
-            if (!is_array_type && !is_map_type)
+            if (!array_join_type)
                 throw Exception(ErrorCodes::TYPE_MISMATCH,
                     "{} requires expression {} with Array or Map type. Actual: {}. In scope {}",
                     array_join_node_typed.formatASTForErrorMessage(),
@@ -7381,10 +7382,7 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
                     result_type->getName(),
                     scope.scope_node->formatASTForErrorMessage());
 
-            if (is_map_type)
-                result_type = assert_cast<const DataTypeMap &>(*result_type).getNestedType();
-
-            result_type = assert_cast<const DataTypeArray &>(*result_type).getNestedType();
+            result_type = array_join_type->getNestedType();
 
             String array_join_column_name;
 

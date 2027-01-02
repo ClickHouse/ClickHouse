@@ -26,6 +26,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -385,12 +386,12 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
         buf->rollbackToCheckpoint();
 
         /// We might hit something like ('{\'key1\':1, \'key2\':10}') which is valid, but escaped text
-        /// for Map/Array/Tuple. Try reading it here rather than falling back to the more expensive
+        /// for Map/Array/FixedArray/Tuple. Try reading it here rather than falling back to the more expensive
         /// expression parser.
         if (!buf->eof() && *buf->position() == '\'')
         {
             WhichDataType which(removeNullable(removeLowCardinality(types[column_idx])));
-            if (which.isMap() || which.isArray() || which.isTuple())
+            if (which.isMap() || which.isArray() || which.isFixedArray() || which.isTuple())
             {
                 String string_value;
                 const bool parsed_string = tryReadQuotedStringWithSQLStyle(string_value, *buf)
@@ -755,16 +756,22 @@ namespace
 
             return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings, merge_failed);
         }
-        else if (type.isArray() && value.getType() == Field::Types::Array)
+        else if ((type.isArray() || type.isFixedArray()) && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(*data_type);
-            const auto & element_type = type_array.getNestedType();
+            /// `FixedArray` has the same `Field` representation as `Array`. The size is checked later by `convertFieldToType`.
+            const auto & element_type = type.isArray()
+                ? static_cast<const DataTypeArray &>(*data_type).getNestedType()
+                : static_cast<const DataTypeFixedArray &>(*data_type).getNestedType();
 
             if (element_type->isNullable())
                 return source_type;
 
-            const auto * source_array = typeid_cast<const DataTypeArray *>(source);
-            DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
+            DataTypePtr element_source_type;
+            if (const auto * source_array = typeid_cast<const DataTypeArray *>(source))
+                element_source_type = source_array->getNestedType();
+            else if (const auto * source_fixed_array = typeid_cast<const DataTypeFixedArray *>(source))
+                element_source_type = source_fixed_array->getNestedType();
+            const bool has_source = element_source_type != nullptr;
 
             Array & array_value = value.safeGet<Array>();
             VectorWithMemoryTracking<CompositeElement> elements;
@@ -772,7 +779,7 @@ namespace
             for (auto & element : array_value)
                 elements.push_back({element, element_type, element_source_type});
 
-            return replaceNullElementsWithDefaultValues(value, elements, source_array != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
+            return replaceNullElementsWithDefaultValues(value, elements, has_source, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
         {
@@ -834,10 +841,12 @@ namespace
                 replaceNullFieldsWithDefaultValuesKeepingTypes(tuple_value[i], element_type);
             }
         }
-        else if (type.isArray() && value.getType() == Field::Types::Array)
+        else if ((type.isArray() || type.isFixedArray()) && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(data_type);
-            const auto & element_type = *(type_array.getNestedType());
+            /// `FixedArray` has the same `Field` representation as `Array`. The size is checked later by `convertFieldToType`.
+            const auto & element_type = type.isArray()
+                ? *static_cast<const DataTypeArray &>(data_type).getNestedType()
+                : *static_cast<const DataTypeFixedArray &>(data_type).getNestedType();
 
             if (element_type.isNullable())
                 return;
@@ -890,6 +899,12 @@ namespace
         if (const auto * type_array = typeid_cast<const DataTypeArray *>(type.get()); type_array && value.getType() == Field::Types::Array)
         {
             const auto & element_type = *type_array->getNestedType();
+            return std::ranges::any_of(value.safeGet<Array>(), [&](const Field & element) { return hasNullThatTypeCannotHold(element, element_type); });
+        }
+
+        if (const auto * type_fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()); type_fixed_array && value.getType() == Field::Types::Array)
+        {
+            const auto & element_type = *type_fixed_array->getNestedType();
             return std::ranges::any_of(value.safeGet<Array>(), [&](const Field & element) { return hasNullThatTypeCannotHold(element, element_type); });
         }
 
@@ -1201,7 +1216,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// is replaced above), but a NULL in a `Nullable` element of the source is valid and stays. A `Variant` converts the value to one of its
     /// types, so an element of a composite one can get NULL the same way; when no type fits, the whole value is NULL, as for a scalar.
     const auto nested_type = removeNullable(removeLowCardinality(type.getPtr()));
-    const bool is_composite = isArray(nested_type) || isMap(nested_type) || isTuple(nested_type);
+    const bool is_composite = isArray(nested_type) || isFixedArray(nested_type) || isMap(nested_type) || isTuple(nested_type);
     if ((is_composite || (isVariant(nested_type) && !value.isNull())) && !expression_value.isNull()
         && !hasNullThatTypeCannotHold(expression_value, type) && hasNullFromFailedConversion(expression_value, value))
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Cannot convert value '{}' from {}: it cannot be represented as {}",

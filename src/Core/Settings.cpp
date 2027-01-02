@@ -12471,6 +12471,12 @@ Enables the experimental aggregate function `sequenceNextNode`, which is used fo
 Enable functions for natural language processing.
 )", BETA | FEATURE_GATE, allow_experimental_nlp_functions, \
         {"27.1", false, false, "Added an alias for setting `allow_experimental_nlp_functions`. The natural language processing functions were moved to Beta."}) \
+    DECLARE(Bool, allow_experimental_fixed_array_type, false, R"(
+Allows creation of columns of the experimental [FixedArray](/reference/data-types/fixedarray) data type in tables
+(with `CREATE TABLE` and `ALTER TABLE`). It does not affect the use of `FixedArray` in queries, and the tables
+that already have such columns can be attached and used regardless of this setting.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New experimental setting for the `FixedArray` data type."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \

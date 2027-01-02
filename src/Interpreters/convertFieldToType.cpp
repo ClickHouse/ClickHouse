@@ -7,6 +7,7 @@
 #include <Columns/ColumnVariant.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -597,6 +598,12 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
     }
 
+    if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()))
+    {
+        auto nested = widenIntegerElements(fixed_array->getNestedType(), carrier);
+        return nested ? make_intrusive<DataTypeFixedArray>(fixed_array->getArraySize(), nested) : nullptr;
+    }
+
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         DataTypes elements = tuple->getElements();
@@ -818,6 +825,17 @@ const IDataType * unknownElementSourceHint(const IDataType * from_type_hint, boo
     return unknown_element_type.get();
 }
 
+/// `compositeSourceHint` for the elements of an `Array` or a `FixedArray` target: the element type of an `Array` or a
+/// `FixedArray` source, which have the same `Field` representation, or `unknownElementSourceHint` for another source.
+const IDataType * arrayElementSourceHint(const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
+{
+    if (const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats))
+        return array_hint->getNestedType().get();
+    if (const auto * fixed_array_hint = compositeSourceHint<DataTypeFixedArray>(from_type_hint, strict, convert_inexact_floats))
+        return fixed_array_hint->getNestedType().get();
+    return unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+}
+
 /// Whether a type has a `Bool` part (also nested). `Bool` is `UInt8` with a custom name and holds only 0 or 1, but its
 /// constant is not necessarily normalized: `reinterpret(toUInt8(2), 'Bool')` holds 2.
 bool containsBool(const IDataType & type)
@@ -830,6 +848,8 @@ bool containsBool(const IDataType & type)
         return containsBool(*low_cardinality->getDictionaryType());
     if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
         return containsBool(*array->getNestedType());
+    if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(&type))
+        return containsBool(*fixed_array->getNestedType());
     if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
         return containsBool(*map->getKeyType()) || containsBool(*map->getValueType());
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
@@ -866,6 +886,8 @@ bool hasEnum(const IDataType * type)
         return true;
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type))
         return hasEnum(array_type->getNestedType().get());
+    if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(type))
+        return hasEnum(fixed_array_type->getNestedType().get());
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type))
     {
         for (const auto & element : tuple_type->getElements())
@@ -886,6 +908,20 @@ const IDataType * elementHint(const DataTypePtr & hint_type, const DataTypePtr &
 {
     if (hasEnum(hint_type.get()) || (hint_type->equals(*element_type) && isBool(hint_type) == isBool(element_type)))
         return hint_type.get();
+    return nullptr;
+}
+
+/// The hint for the elements of an `Array` or a `FixedArray` target: `arrayElementSourceHint` for a materialization
+/// caller, otherwise `elementHint` for the element type of an `Array` or a `FixedArray` source.
+const IDataType * arrayElementHint(const IDataType * from_type_hint, const DataTypePtr & element_type, bool strict, bool convert_inexact_floats)
+{
+    if (const auto * hint = arrayElementSourceHint(from_type_hint, strict, convert_inexact_floats))
+        return hint;
+    const IDataType * unwrapped_hint = unwrapNullableAndLowCardinalityHint(from_type_hint);
+    if (const auto * from_type_array = typeid_cast<const DataTypeArray *>(unwrapped_hint))
+        return elementHint(from_type_array->getNestedType(), element_type);
+    if (const auto * from_type_fixed_array = typeid_cast<const DataTypeFixedArray *>(unwrapped_hint))
+        return elementHint(from_type_fixed_array->getNestedType(), element_type);
     return nullptr;
 }
 
@@ -1664,15 +1700,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t src_arr_size = src_arr.size();
 
             const auto & element_type = *(type_array->getNestedType());
-            const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
-            const IDataType * element_hint = array_hint
-                ? array_hint->getNestedType().get()
-                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
-            if (!element_hint)
-            {
-                const auto * from_type_array = typeid_cast<const DataTypeArray *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
-                element_hint = from_type_array ? elementHint(from_type_array->getNestedType(), type_array->getNestedType()) : nullptr;
-            }
+            const IDataType * element_hint = arrayElementHint(from_type_hint, type_array->getNestedType(), strict, convert_inexact_floats);
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
@@ -1683,6 +1711,37 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     // See the comment for Tuples below.
                     have_unconvertible_element = true;
                 }
+            }
+
+            return have_unconvertible_element ? Field(Null()) : Field(res);
+        }
+    }
+    else if (const DataTypeFixedArray * type_fixed_array = typeid_cast<const DataTypeFixedArray *>(&type))
+    {
+        if (src.getType() == Field::Types::Array)
+        {
+            const Array & src_arr = src.safeGet<Array>();
+            size_t size = type_fixed_array->getArraySize();
+            /// Strict: an array of another size is not representable, like a value out of range,
+            /// so that it is skipped in a set, like `[]` in `fixed_array IN ([], [1, 2])`.
+            if (src_arr.size() != size && strict)
+                return Field(Null());
+            if (src_arr.size() != size)
+                throw Exception(
+                    ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of array when converting to {}. Expected size: {}, actual size: {}",
+                    type.getName(), size, src_arr.size());
+
+            const auto & element_type = *(type_fixed_array->getNestedType());
+            const IDataType * element_hint = arrayElementHint(from_type_hint, type_fixed_array->getNestedType(), strict, convert_inexact_floats);
+            bool have_unconvertible_element = false;
+            Array res(size);
+            for (size_t i = 0; i < size; ++i)
+            {
+                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
+                /// The same as for Array above.
+                if (isUnconvertibleElement(src_arr[i], res[i], element_type, strict))
+                    have_unconvertible_element = true;
             }
 
             return have_unconvertible_element ? Field(Null()) : Field(res);
@@ -2111,7 +2170,7 @@ std::optional<StringParsedForConversion> parseStringForConversion(
         promoted_type = type.promoteNumericType();
 
     /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
-    const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
+    const bool parse_composite = which_type.isArray() || which_type.isFixedArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
     std::optional<FormatSettings> composite_settings;
     if (parse_composite)
     {
@@ -2203,7 +2262,7 @@ Field convertFieldToTypeWithWiderIntegers(const Field & src, DataTypePtr & type,
         return {};
 
     const WhichDataType which(removeNullable(type));
-    if (!which.isArray() && !which.isTuple() && !which.isMap())
+    if (!which.isArray() && !which.isFixedArray() && !which.isTuple() && !which.isMap())
         return {};
 
     for (auto carrier : {WideIntegerCarrier::SameSignedness, WideIntegerCarrier::SignedExceptUInt256, WideIntegerCarrier::Signed,
