@@ -11,6 +11,7 @@ namespace DB
 {
 
 struct MergeTreeReaderSettings;
+struct StorageInMemoryMetadata;
 class IMergeTreeDataPartInfoForReader;
 struct IMergeTreeIndex;
 
@@ -36,6 +37,14 @@ bool isSubcolumnMissingFromMarkerType(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name);
 
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
+
+/// Whether the part stores the column or omits it with a `MissingColumnInfo` marker, and no `CLEAR COLUMN` of it is pending.
+bool hasColumnValuesInPart(const IMergeTreeDataPartInfoForReader & part, const ColumnsDescription & columns, const String & name_in_storage);
+
+/// The sorting key columns that the part has no values for and whose defaults read one of `changed_columns`, directly or not.
+/// The rows of the part are sorted by the values that these columns have before the change.
+NameSet getSortingKeyColumnsFromDefaults(
+    const StorageInMemoryMetadata & metadata, const IMergeTreeDataPartInfoForReader & part, const NameSet & changed_columns);
 
 void addPatchPartsColumns(
     MergeTreeReadTaskColumns & result,

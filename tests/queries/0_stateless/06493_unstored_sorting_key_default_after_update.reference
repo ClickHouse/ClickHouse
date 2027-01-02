@@ -1,0 +1,21 @@
+attached	0	[1]	0	0	0
+ALTER UPDATE, wide	0	[1]	10	0	1
+OPTIMIZE FINAL	0	[1]	10	0	1
+ALTER UPDATE, compact	0	[1]	10	0	1
+UPDATE v1	0	[1]	10	0	0
+UPDATE v1, PREWHERE	10	10
+UPDATE v1, ALTER UPDATE of another column	0	[1]	10	0	1
+UPDATE v1, ALTER DELETE	0	[1]	10	0	1
+UPDATE v1, UPDATE v2	0	[1]	10	20	0
+UPDATE v2, APPLY PATCHES	0	[1]	10	0	1
+UPDATE v2 next to a pending ALTER UPDATE	0	[1]	10	20	1
+chain of defaults	0	[1]	[1,3]
+column computed from the sorting key	[2]
+subcolumn	0	[1]
+whole column	[(1)]
+pending MODIFY COLUMN	1090	[1]
+finished MODIFY COLUMN	1090	[1]	0
+pending MODIFY COLUMN, UPDATE v1 of another column	[1]	10
+column TTL	0	[1]	10	1
+MATERIALIZE COLUMN	0	[1]	10	1
+ALTER UPDATE next to a pending CLEAR COLUMN	0	[1]	1

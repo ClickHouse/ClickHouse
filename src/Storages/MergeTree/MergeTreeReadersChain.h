@@ -74,7 +74,8 @@ private:
         MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
-        Columns & columns) const;
+        Columns & columns,
+        const NameSet * key_columns_before_conversions = nullptr) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -131,6 +132,8 @@ private:
     NameSet columns_consumed_by_chain_actions;
 
     NameSet columns_computed_by_mutation_steps;
+
+    NameSet key_columns_changed_by_patches;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user
