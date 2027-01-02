@@ -445,6 +445,20 @@ static void addIndexReadSteps(PrewhereExprSteps & steps, const IndexReadTasks & 
         }
     }
 
+    /// Columns that are read together are read before the first step that uses either of them.
+    for (const auto & [_, index_task] : index_read_tasks)
+    {
+        for (const auto & column : index_task.columns)
+        {
+            if (column.read_together_with.empty())
+                continue;
+
+            auto & step = first_step_using_column.at(column.name);
+            auto & other_step = first_step_using_column.at(column.read_together_with);
+            step = other_step = std::min(step, other_step);
+        }
+    }
+
     /// Position of the first step that uses the columns -> columns to read, one element per index read task.
     std::vector<std::vector<NamesAndTypesList>> columns_to_read_by_step(steps.size() + 1, std::vector<NamesAndTypesList>(index_read_tasks.size()));
 

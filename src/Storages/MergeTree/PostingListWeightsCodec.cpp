@@ -6,6 +6,8 @@
 #include <Common/Exception.h>
 #include <Common/PODArray.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -36,6 +38,23 @@ namespace
     {
         for (size_t i = 0; i < count; ++i)
             values[i] += 1;
+    }
+
+    /// Implements `IPostingListWeightsCodec::calculateBlockOffsets`. `get_block_bytes` returns the size of the block
+    /// of the given number of weights at the start of the given span and checks that the block fits in it.
+    template <typename GetBlockBytes>
+    size_t calculateBlockOffsetsImpl(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets, GetBlockBytes && get_block_bytes)
+    {
+        chassert(offsets.size() == (count + BLOCK_SIZE - 1) / BLOCK_SIZE);
+        size_t offset = 0;
+
+        for (size_t i = 0; i < offsets.size(); ++i)
+        {
+            offsets[i] = offset;
+            offset += get_block_bytes(in.subspan(offset), std::min(BLOCK_SIZE, count - i * BLOCK_SIZE));
+        }
+
+        return offset;
     }
 
     /// [1 byte bits][bit-packed payload]. A block of zeros has `bits = 0` and no payload.
@@ -92,13 +111,12 @@ namespace
             return 1 + payload_bytes;
         }
 
-        size_t skipBlock(std::span<const std::byte> & in, size_t count) override
+        [[nodiscard]] size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const override
         {
-            chassert(count > 0 && count <= BLOCK_SIZE);
-
-            const size_t payload_bytes = readHeader(in, count).second;
-            in = in.subspan(payload_bytes);
-            return 1 + payload_bytes;
+            return calculateBlockOffsetsImpl(in, count, offsets, [](std::span<const std::byte> block, size_t block_size)
+            {
+                return 1 + readHeader(block, block_size).second;
+            });
         }
 
         /// `1` (bits header) + `4 * BLOCK_SIZE` (bit-pure max at `bits = 32`) + 16 (SIMD alignment slack).
@@ -107,7 +125,7 @@ namespace
     private:
         /// Reads the bits byte of a block of `count` values and checks that its payload is in `in`.
         /// Returns the bits and the payload size.
-        static std::pair<uint8_t, size_t> readHeader(std::span<const std::byte> & in, size_t count)
+        static ALWAYS_INLINE std::pair<uint8_t, size_t> readHeader(std::span<const std::byte> & in, size_t count)
         {
             if (in.empty())
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: expected at least {} bytes, but got {}", 1, in.size());
@@ -177,18 +195,19 @@ namespace
             return consumed;
         }
 
-        size_t skipBlock(std::span<const std::byte> & in, size_t count) override
+        [[nodiscard]] size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const override
         {
-            chassert(count > 0 && count <= BLOCK_SIZE);
-            const auto * data = reinterpret_cast<const uint8_t *>(in.data());
+            return calculateBlockOffsetsImpl(in, count, offsets, [](std::span<const std::byte> block, size_t block_size)
+            {
+                const auto * data = reinterpret_cast<const uint8_t *>(block.data());
 
-            /// The block size follows from its header, so the values are not decoded.
-            const size_t skipped = PFor::skipBlocks<uint32_t>(data, count, data + in.size());
-            if (skipped == 0)
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: malformed PFor block of {} values in {} available bytes", count, in.size());
+                /// The block size follows from its header, so the values are not decoded.
+                const size_t block_bytes = PFor::skipBlocks<uint32_t>(data, block_size, data + block.size());
+                if (block_bytes == 0)
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: malformed PFor block of {} values in {} available bytes", block_size, block.size());
 
-            in = in.subspan(skipped);
-            return skipped;
+                return block_bytes;
+            });
         }
 
         [[nodiscard]] size_t maxBlockBytes() const override { return MAX_BLOCK_BYTES; }

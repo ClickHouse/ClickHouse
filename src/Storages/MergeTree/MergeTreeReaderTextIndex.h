@@ -5,9 +5,12 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/PostingListCursor.h>
+#include <Storages/MergeTree/PostingListBM25ScoringCursor.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexCache.h>
+#include <Storages/MergeTree/BM25State.h>
+#include <Storages/MergeTree/TextIndexDocLengthsReader.h>
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Interpreters/ExpressionActions.h>
 
@@ -31,6 +34,10 @@ using PostingsBlocksMap = AbslFlatHashMap<std::string_view, AbslBTreeMap<size_t,
 /// the posting lists read from the index.
 ///
 /// E.g. `__text_index_<name>_hasToken` column created for `hasToken` function.
+///
+/// For `bm25()` it also fills the score columns (`__text_index_<name>_bm25_<hash>`) of the scoring predicates:
+/// the BM25 score for the matching rows and 0 for the others. The score and match columns of a predicate
+/// are filled in one pass over its postings.
 class MergeTreeReaderTextIndex : public IMergeTreeReader
 {
 public:
@@ -82,6 +89,7 @@ private:
     [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> makePostingsStream(const TokenPostingsInfo & token_info) const;
     /// The postings stream of a token, opened on first use and kept in `postings_streams`.
     MergeTreeReaderStream & getPostingsStream(std::string_view token, const TokenPostingsInfo & token_info);
+    std::unique_ptr<MergeTreeReaderStream> makeDocLengthsStream(const MergeTreeIndexSubstream & substream) const;
 
     /// Returns combined postings per column for the given mark, clipped to `slice_range`
     /// (the actual read window, which may be narrower than the mark on partial-mark reads).
@@ -103,8 +111,7 @@ private:
     /// Fills `column_sources` and builds the fallback path if it is needed.
     void initializeColumnSources();
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
-    /// Returns the postings folded by the index analysis for the query of the column, if they answer it
-    /// completely (no postings of the query are read per mark) and lazy mode is off, and nullptr otherwise.
+    /// Returns the postings folded by the index analysis for the query of the column, if they answer it completely.
     [[nodiscard]] const PostingList * getFoldedPostings(size_t column_idx) const;
     /// Fills rows [row_offset, row_offset + num_rows) from `postings` of the whole part.
     void fillColumnFromPostings(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
@@ -114,12 +121,15 @@ private:
     struct ResolvedSearch
     {
         std::vector<PostingListCursor *> cursors;
+        std::vector<ScoreCursor> score_cursors; /// Only for a score column. Empty for other columns.
         TextSearchMode mode = TextSearchMode::Any;
         TextIndexPostingsIntersectionAlgorithm intersection_algorithm = TextIndexPostingsIntersectionAlgorithm::Leapfrog;
     };
 
     /// Also creates the cursors of the column in `lazy_cursors`.
     ResolvedSearch resolveSearch(size_t column_idx);
+    /// The same for a score column, which has no cursors in `lazy_cursors`.
+    ResolvedSearch resolveScoreSearch(size_t column_idx);
 
     /// Evaluates a virtual column for an abandoned pattern query from the virtual column's
     /// default expression (the original search predicate) on the physical columns, for all rows of the block.
@@ -127,6 +137,13 @@ private:
     ColumnPtr evaluateFallback(const String & column_name, const Block & physical_block) const;
 
     PostingListCursorPtr makeLazyCursor(std::string_view token, const TokenPostingsInfo & token_info);
+
+    /// Whether the column is a score column or the match column of one, so the posting-list paths skip it.
+    [[nodiscard]] bool isFilledByScoringCursors(size_t column_idx) const;
+    /// Fills the score column `column_idx` and the match column of the same predicate for rows [row_offset, row_offset + num_rows)
+    /// of `from_mark` in one pass over the scoring cursors.
+    void fillColumnScores(MutableColumns & res_columns, size_t column_idx, size_t from_mark, size_t row_offset, size_t num_rows);
+    std::shared_ptr<PostingListBM25ScoringCursor> makeScoringCursor(const String & token, const TokenPostingsInfo & token_info);
 
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
     void applyPostingsPhrase(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows);
@@ -159,6 +176,8 @@ private:
     AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
+    /// Streams of the scoring tokens. Separate from `postings_streams` to avoid sharing and extra seeks.
+    AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> scoring_postings_streams;
 
     /// The position data (.pos file), of which a stream is opened for each token of a phrase query. Empty if the part has no positions.
     std::optional<TextIndexPositionsFile> positions_file;
@@ -201,6 +220,11 @@ private:
 
     /// Counters of the lazy intersections, added to the profile events when the reader is destroyed.
     LazyPostingsStats lazy_postings_stats;
+
+    /// Per column: for a score column, the position of the match column of the same predicate, which is filled along with it.
+    VectorWithMemoryTracking<std::optional<size_t>> scoring_filter_columns;
+    /// Reads the part's `.dl` document lengths for the rows of the current read step.
+    std::unique_ptr<TextIndexDocLengthsReader> score_doc_lengths;
 };
 
 MergeTreeReaderPtr createMergeTreeReaderTextIndex(

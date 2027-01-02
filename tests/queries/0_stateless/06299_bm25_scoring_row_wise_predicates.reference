@@ -1,0 +1,14 @@
+-- both predicates in WHERE
+1	1
+-- a predicate in PREWHERE scores as in WHERE
+1	OK
+2	OK
+-- a non-text WHERE beside a scoring PREWHERE
+2	1
+-- predicates in both PREWHERE and WHERE: the WHERE is evaluated row-wise
+-- a predicate under NOT in WHERE adds nothing to the score, so it may be evaluated row-wise
+2	1
+-- FINAL with the PREWHERE applied before the merge
+1	1
+2	1
+-- FINAL with the PREWHERE applied after the merge: the PREWHERE is evaluated row-wise

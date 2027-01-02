@@ -1,0 +1,8 @@
+-- PREWHERE computes the score
+1	42	142	1
+2	43	143	1
+-- WHERE computes the score
+1	42	142	1
+2	43	143	1
+-- top-K filter computes the score
+2	43	143

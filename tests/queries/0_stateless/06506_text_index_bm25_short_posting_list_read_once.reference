@@ -1,0 +1,13 @@
+10	1	1
+10	1	1
+1
+10
+10
+10	1	1
+10	1	1
+10	1	1
+{"q":"once"}	1
+{"q":"once, cached row ids"}	0
+{"q":"twice"}	1
+{"q":"twice, cached row ids and weights"}	0
+{"q":"twice, cached row ids"}	1

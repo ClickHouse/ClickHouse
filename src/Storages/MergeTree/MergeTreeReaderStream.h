@@ -162,6 +162,9 @@ public:
     void adjustRightMark(size_t right_mark);
     ReadBuffer * getDataBuffer();
 
+    /// Offset in the file of the next byte to read. Only for an initialized stream of uncompressed data.
+    UInt64 getPositionInFile() const;
+
     /// Where granule `row_index` of column `column_position` starts: in the file, the compressed block it starts in, and
     /// in that block, its first row.
     MarkInCompressedFile getMark(size_t row_index, size_t column_position = 0);

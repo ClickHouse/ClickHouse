@@ -1,0 +1,10 @@
+-- lightweight DELETE written as a patch: scoring is rejected
+-- after APPLY PATCHES the part has a deleted-rows mask: scoring is still rejected
+-- after OPTIMIZE TABLE ... FINAL, scoring matches the fresh statistics
+1	OK
+5	OK
+-- lightweight UPDATE of another column: scoring is rejected
+-- after APPLY PATCHES, scoring matches the fresh statistics
+1	OK
+5	OK
+-- lightweight UPDATE of the indexed column: scoring is rejected

@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -544,12 +545,22 @@ public:
     [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
     [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
     [[nodiscard]] TextIndexScoringKind getScoringKind() const { return scoring; }
+    [[nodiscard]] const TextIndexScoringStats & getTextIndexScoringStats() const { return scoring_stats; }
 
     static PostingListPtr readPostingsBlock(
         MergeTreeIndexReaderStream & stream,
         MergeTreeIndexDeserializationState & state,
         const TokenPostingsInfo & token_info,
         size_t block_idx,
+        PostingsSerialization & postings_serialization,
+        const String & index_id_for_caches);
+
+    /// Reads an uncompressed posting list with its weights through the postings cache, where they are separate entries.
+    /// The weights are null if the posting list stores none, which means that all of them are 1.
+    static std::pair<PostingListPtr, PODArrayPtr> readPostingsWithWeights(
+        MergeTreeIndexReaderStream & stream,
+        MergeTreeIndexDeserializationState & state,
+        const TokenPostingsInfo & token_info,
         PostingsSerialization & postings_serialization,
         const String & index_id_for_caches);
 
@@ -592,7 +603,25 @@ private:
     UInt8 positions_codec = 0;
     /// Scoring kind persisted in the header.
     TextIndexScoringKind scoring = TextIndexScoringKind::None;
+    /// Per-part statistics for BM25 scoring, read from the text index header.
+    TextIndexScoringStats scoring_stats;
 };
+
+/// The header of the text index of a data part and the infos of the looked up tokens present in its dictionary.
+struct TextIndexTokensLookup
+{
+    std::shared_ptr<TextIndexHeader> header;
+    TokenToPostingsInfosMap token_infos;
+};
+
+/// Reads the header of the text index of a data part and looks up `tokens` in its dictionary, through the caches of `condition_text`.
+/// Unlike the analysis of a granule, which stops looking up the tokens of the search queries that cannot match, it looks up every token.
+TextIndexTokensLookup lookupTextIndexTokens(
+    const IMergeTreeDataPartInfoForReader & part_info,
+    const IMergeTreeIndex & index,
+    const MergeTreeIndexConditionText & condition_text,
+    const std::vector<String> & tokens,
+    const MergeTreeReaderSettings & reader_settings);
 
 /// Text index granule created on writing of the index.
 /// It differs from MergeTreeIndexGranuleText because it

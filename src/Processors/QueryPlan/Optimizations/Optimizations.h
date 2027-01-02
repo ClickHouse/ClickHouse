@@ -413,6 +413,8 @@ void processAndOptimizeTextIndexFunctions(
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings,
     bool stream_reads);
+/// Whether `dag` calls the function `bm25`, which `processAndOptimizeTextIndexFunctions` has to rewrite.
+bool dagCallsBM25(const ActionsDAG & dag);
 /// Applies the text index tokenizers, preprocessors and postprocessors to the text-search functions of `dag`. Outputs keep their names.
 void applyTextIndexTransforms(
     ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context);

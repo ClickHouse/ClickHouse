@@ -1,8 +1,11 @@
 #include <Storages/MergeTree/PostingListSegment.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
+#include <Storages/MergeTree/PostingListWeightsCodec.h>
 #include <Common/Exception.h>
 #include <IO/ReadHelpers.h>
+#include <IO/VarInt.h>
 #include <limits>
 #include <string_view>
 
@@ -111,10 +114,13 @@ void skipPostingsBlockIndex(ReadBuffer & in, UInt64 cardinality)
         ignoreVarUInt(in);
 }
 
-PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx, TextIndexScoringKind scoring)
+PostingListSegment readPostingListSegment(MergeTreeReaderStream & stream, const TokenPostingsInfo & info, size_t segment_idx, TextIndexScoringKind scoring)
 {
     chassert(segment_idx < info.offsets.size());
     PostingListSegment segment;
+
+    stream.seekToMark({info.offsets[segment_idx], 0});
+    ReadBuffer & in = *stream.getDataBuffer();
 
     /// Read the segment header.
     UInt64 codec_type = 0;
@@ -191,7 +197,48 @@ PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsIn
     /// block boundary inside the segment range.
     readPostingsBlockIndex(in, segment);
     segment.tail_size = segment.doc_count % IPostingListBlockCodec::BLOCK_SIZE;
+
+    /// The weights start right after the Index Section.
+    if (has_weights)
+        segment.weights_offset_in_file = stream.getPositionInFile();
+
     return segment;
+}
+
+PostingListSegmentWeights readPostingListSegmentWeights(MergeTreeReaderStream & stream, const PostingListSegment & segment)
+{
+    const auto weights_codec = createPostingListWeightsCodec(segment.codec_type);
+
+    /// The weights end with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
+    const UInt64 arrays_bytes = 2 * segment.block_count;
+    const UInt64 max_weights_bytes = arrays_bytes + segment.block_count * weights_codec->maxBlockBytes();
+
+    if (segment.weights_bytes < arrays_bytes || segment.weights_bytes > max_weights_bytes)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: weights of {} bytes are not in the range [{}, {}] for {} row ids",
+            segment.weights_bytes, arrays_bytes, max_weights_bytes, segment.doc_count);
+    }
+
+    PostingListSegmentWeights weights;
+    weights.buffer.resize(segment.weights_bytes);
+    weights.block_offsets.resize(segment.block_count);
+
+    stream.seekToMark({segment.weights_offset_in_file, 0});
+    stream.getDataBuffer()->readStrict(reinterpret_cast<char *>(weights.buffer.data()), segment.weights_bytes);
+
+    /// The weights blocks have no index: their offsets follow from the sizes of the blocks.
+    const std::span<const std::byte> blocks(reinterpret_cast<const std::byte *>(weights.buffer.data()), segment.weights_bytes - arrays_bytes);
+    const size_t blocks_bytes = weights_codec->calculateBlockOffsets(blocks, segment.doc_count, weights.block_offsets);
+
+    if (blocks_bytes != blocks.size())
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: {} bytes are left after the weights blocks of {} row ids",
+            blocks.size() - blocks_bytes, segment.doc_count);
+    }
+
+    return weights;
 }
 
 }
