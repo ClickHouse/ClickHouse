@@ -1,0 +1,11 @@
+explicit uuid: 6
+explicit uuid with digits: 6
+explicit compressed uuid: 6
+explicit name without a dot: 6
+version hint with the uuid file name: 6
+version hint with the bare uuid: 6
+listing by version: 0
+listing by last-updated-ms: 0
+explicit missing file: (FILE_DOESNT_EXIST)
+only uuid names, listing: (FILE_DOESNT_EXIST)
+only uuid names, listing: all 3 reported as temporary

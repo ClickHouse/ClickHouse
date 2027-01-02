@@ -273,16 +273,13 @@ std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path)
 {
     String file_name = pathToGenericString(std::filesystem::path(path).filename());
-    if (isTemporaryMetadataFile(file_name))
-    {
-        throw Exception(
-            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Temporary metadata file '{}' should not be used for reading. It is created during commit operation and should be ignored",
-            path);
-    }
-
+    /// No `isTemporaryMetadataFile` check here. Only the directory listing has to guess which files a commit
+    /// in progress left behind, and it skips them before calling this. Every other caller follows a pointer
+    /// (`iceberg_metadata_file_path`, a catalog's metadata location, the version hint), which names a
+    /// committed file whatever its name, such as `<uuid>.metadata.json`.
+    /// Such a name carries no version, even when the first group of the UUID is all digits.
     return MetadataFileWithInfo{
-        .version = tryGetMetadataFileVersion(file_name).value_or(-1),
+        .version = isTemporaryMetadataFile(file_name) ? -1 : tryGetMetadataFileVersion(file_name).value_or(-1),
         .path = path,
         .compression_method = getCompressionMethodFromMetadataFile(path)};
 }
