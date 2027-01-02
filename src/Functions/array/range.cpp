@@ -75,7 +75,7 @@ private:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// Authoritative: accepts 1..3 integer (or `IPv4`, in the first two positions) arguments and
+    /// Authoritative: accepts 1..3 integer arguments (`start` and `end` can also be `IPv4`, `size` cannot) and
     /// returns an array whose element type is their least common supertype. The result-type
     /// computation lives in the `rangeResult` type function, which mirrors the historical
     /// `getReturnTypeImpl`: a `Nullable` argument is stripped (not propagated) around the array,
@@ -86,7 +86,7 @@ private:
     {
         /// One arm per arity: the `rangeResult` type function cannot reference an absent optional
         /// capture, so the three lengths are spelled out explicitly instead of using `[optional]`.
-        return "(A1 : MaybeNullable(Integer | IPv4) | Nothing) -> rangeResult(A1) "
+        return "(A1 : MaybeNullable(Integer) | Nothing) -> rangeResult(A1) "
                "OR (A1 : MaybeNullable(Integer | IPv4) | Nothing, A2 : MaybeNullable(Integer | IPv4) | Nothing) -> rangeResult(A1, A2) "
                "OR (A1 : MaybeNullable(Integer | IPv4) | Nothing, A2 : MaybeNullable(Integer | IPv4) | Nothing, A3 : MaybeNullable(Integer) | Nothing) -> rangeResult(A1, A2, A3) "
                /// A single `NULL` argument makes the result `NULL` whatever the other arguments

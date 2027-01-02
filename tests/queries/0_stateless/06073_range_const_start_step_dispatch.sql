@@ -8,9 +8,12 @@
 -- A NULL held by a *constant* Nullable argument is rejected like a NULL in a full column.
 SELECT range(CAST(NULL, 'Nullable(UInt32)'), materialize(4::UInt32)); -- { serverError BAD_ARGUMENTS }
 
--- `IPv4` is not one of the supported types listed above, so the one-argument form rejects the
--- column (with two arguments the cast to the common `UInt32` type comes first, 02584_range_ipv4).
-SELECT range(materialize(toIPv4('0.0.0.3'))); -- { serverError ILLEGAL_COLUMN }
+-- With one argument an IP address is rejected by the type check. `start` and `end` of the other forms can be `IPv4` (02584_range_ipv4).
+SELECT range(toIPv4('0.0.0.3')); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT range(materialize(toIPv4('0.0.0.3'))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT range(toNullable(toIPv4('0.0.0.3'))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT range(toIPv6('::3')); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT range(toIPv4('0.0.0.0'), toIPv4('0.0.0.4'), 2);
 
 -- Constant start with the implicit constant step 1; the common type of Int8 and Int32 is signed.
 SELECT range(-2, materialize(2::Int32));
