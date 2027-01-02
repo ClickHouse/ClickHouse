@@ -8,9 +8,6 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/Serializations/ISerialization.h>
-#include <Formats/FormatSettings.h>
-#include <IO/WriteBufferFromString.h>
 
 
 namespace DB
@@ -31,9 +28,9 @@ namespace DB
 /// anything that folds to a constant (e.g. a `WITH` alias). That difference is pre-existing
 /// and out of scope; both of its current verdicts are pinned in
 /// `04648_parameterized_view_non_equals_argument.sql`.
-NameToNameMap analyzeFunctionParamValues(const ASTPtr & ast, ContextPtr context)
+Block analyzeFunctionParamValues(const ASTPtr & ast, ContextPtr context)
 {
-    NameToNameMap parameter_values;
+    Block parameter_values;
 
     const auto * view_call = ast->as<ASTFunction>();
     if (!view_call || !view_call->arguments)
@@ -64,14 +61,11 @@ NameToNameMap analyzeFunctionParamValues(const ASTPtr & ast, ContextPtr context)
         if (!value->as<ASTLiteral>() && !value->as<ASTFunction>() && !value->as<ASTSubquery>())
             continue;
 
-        /// Evaluate the value to a constant and serialize it with its own data type so the result
-        /// is text-escaped the way `ReplaceQueryParameterVisitor` expects (it reads the value back
-        /// with `deserializeTextEscaped`). This mirrors the analyzer counterpart in `QueryAnalyzer`,
-        /// which likewise has no separate literal path.
         const auto constant = evaluateConstantExpressionAsColumn(value, context);
-        WriteBufferFromOwnString buffer;
-        constant.getType()->getDefaultSerialization()->serializeTextEscaped(constant.getColumn()->getDataColumn(), 0, buffer, getDefaultFormatSettings());
-        parameter_values[identifier->name()] = buffer.str();
+        const auto name = identifier->name();
+        if (parameter_values.has(name))
+            parameter_values.erase(name);
+        parameter_values.insert({constant.getColumn()->getDataColumnPtr(), constant.getType(), name});
     }
 
     return parameter_values;

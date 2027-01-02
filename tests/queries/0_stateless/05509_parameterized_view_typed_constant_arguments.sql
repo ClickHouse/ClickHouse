@@ -50,3 +50,66 @@ DESCRIBE TABLE v_uint_parameter(x = CAST(toDateTime('2024-01-01 00:00:00', 'UTC'
 
 DROP VIEW v_string_parameter;
 DROP VIEW v_uint_parameter;
+
+-- A `DateTime` / `DateTime64` argument of the parameter's type keeps its instant, in another time zone and in the hour
+-- repeated when daylight saving time ends (1730611800 and 1730615400 are both 2024-11-03 01:30:00 in New York).
+-- A `String` argument is read as a local time of the parameter's time zone.
+DROP VIEW IF EXISTS v_date_time_parameters;
+CREATE VIEW v_date_time_parameters SQL SECURITY INVOKER AS
+    SELECT
+        toUnixTimestamp({t:DateTime('America/New_York')}) AS t,
+        toUnixTimestamp64Milli({t64:DateTime64(3, 'America/New_York')}) AS t64,
+        arrayMap(x -> toUnixTimestamp(x), {a:Array(DateTime('America/New_York'))}) AS a,
+        toUnixTimestamp(assumeNotNull({n:Nullable(DateTime('America/New_York'))})) AS n;
+
+SELECT * FROM v_date_time_parameters(
+    t = toDateTime(1730615400, 'America/New_York'),
+    t64 = toDateTime64(1730615400.123, 3, 'America/New_York'),
+    a = [toDateTime(1730611800, 'America/New_York'), toDateTime(1730615400, 'America/New_York')],
+    n = toDateTime(1730615400, 'America/New_York'));
+SELECT * FROM v_date_time_parameters(
+    t = toDateTime(1730700000, 'UTC'),
+    t64 = toDateTime64(1730700000.5, 3, 'UTC'),
+    a = [toDateTime(1730700000, 'UTC')],
+    n = toDateTime(1730700000, 'UTC'));
+SELECT t, t64 FROM v_date_time_parameters(t = '2024-11-04 01:00:00', t64 = '2024-11-04 01:00:00.5', a = [], n = NULL);
+EXPLAIN SYNTAX SELECT t FROM v_date_time_parameters(
+    t = toDateTime(1730615400, 'America/New_York'),
+    t64 = toDateTime64(1730615400.123, 3, 'America/New_York'),
+    a = [],
+    n = NULL);
+
+DROP VIEW v_date_time_parameters;
+
+-- A `param_` setting in the view body still takes precedence over the argument.
+DROP VIEW IF EXISTS v_date_time_parameter_setting;
+CREATE VIEW v_date_time_parameter_setting AS
+    SELECT toUnixTimestamp({t:DateTime('America/New_York')}) AS t SETTINGS param_t = '2024-11-04 01:00:00';
+SELECT t FROM v_date_time_parameter_setting(t = toDateTime(1730615400, 'America/New_York'));
+DROP VIEW v_date_time_parameter_setting;
+
+-- A `Bool` is not a value of `UInt8`: it is still converted through its text, which `UInt8` does not read.
+DROP VIEW IF EXISTS v_uint8_parameter;
+CREATE VIEW v_uint8_parameter AS SELECT {x:UInt8} AS x;
+SELECT * FROM v_uint8_parameter(x = true); -- { serverError BAD_QUERY_PARAMETER }
+DROP VIEW v_uint8_parameter;
+
+-- Inside a `Map` and a named `Tuple` too.
+DROP VIEW IF EXISTS v_date_time_containers;
+CREATE VIEW v_date_time_containers AS
+    SELECT
+        toUnixTimestamp(arrayElement({m:Map(String, DateTime('America/New_York'))}, 'k')) AS m,
+        toUnixTimestamp(tupleElement({tp:Tuple(a UInt8, b DateTime('America/New_York'))}, 'b')) AS tp;
+SELECT * FROM v_date_time_containers(
+    m = map('k', toDateTime(1730615400, 'America/New_York')),
+    tp = CAST((1, toDateTime(1730700000, 'UTC')), 'Tuple(a UInt8, b DateTime(\'UTC\'))'));
+DROP VIEW v_date_time_containers;
+
+-- A `Variant` whose members differ only in their time zones is still accepted.
+SET allow_suspicious_variant_types = 1;
+DROP VIEW IF EXISTS v_variant_date_time_parameter;
+CREATE VIEW v_variant_date_time_parameter AS
+    SELECT toUnixTimestamp(assumeNotNull(variantElement({v:Variant(DateTime('UTC'), DateTime('America/New_York'))}, 'DateTime(\'America/New_York\')'))) AS u;
+SELECT * FROM v_variant_date_time_parameter(
+    v = CAST(toDateTime(1730700000, 'America/New_York'), 'Variant(DateTime(\'UTC\'), DateTime(\'America/New_York\'))'));
+DROP VIEW v_variant_date_time_parameter;

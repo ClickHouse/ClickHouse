@@ -1,6 +1,10 @@
 #include <Columns/IColumn.h>
+#include <Core/Block.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/IDataType.h>
@@ -10,6 +14,7 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Interpreters/castColumn.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTDictionaryAttributeDeclaration.h>
@@ -102,11 +107,18 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
              !settings_clauses.empty())
     {
         NameToNameMap scoped_parameters = query_parameters;
+        Block scoped_arguments;
+        if (arguments)
+            scoped_arguments = *arguments;
         for (const auto * settings : settings_clauses)
             for (const auto & [name, value] : settings->query_parameters)
+            {
                 scoped_parameters.insert_or_assign(name, value);
+                if (scoped_arguments.has(name))
+                    scoped_arguments.erase(name);
+            }
 
-        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters);
+        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters, arguments ? &scoped_arguments : nullptr);
         scoped_visitor.visitChildren(ast);
         num_replaced_parameters += scoped_visitor.getNumberOfReplacedParameters();
     }
@@ -241,6 +253,39 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
     return addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), type_name);
 }
 
+/// The name of `type` with every `DateTime` and `DateTime64` in it written without its time zone.
+String nameWithoutTimeZones(const DataTypePtr & type)
+{
+    return rewriteTypeTree(
+               type,
+               [](const DataTypePtr & t) -> DataTypePtr
+               {
+                   if (isDateTime(t))
+                       return make_intrusive<DataTypeDateTime>();
+                   if (isDateTime64(t))
+                       return make_intrusive<DataTypeDateTime64>(getDecimalScale(*t));
+                   return t;
+               },
+               CustomizationPolicy::Keep)
+        ->getName();
+}
+
+/// True when each value of `argument_type` is a value of `parameter_type`: the same type up to the time zones,
+/// or that type made `Nullable`. A `Variant` tells its members apart by their names, time zones included.
+bool isValueOfParameterType(const DataTypePtr & argument_type, const DataTypePtr & parameter_type)
+{
+    const auto has_variant = [](const DataTypePtr & type)
+    {
+        return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t); });
+    };
+    if (has_variant(argument_type) || has_variant(parameter_type))
+        return argument_type->getName() == parameter_type->getName();
+
+    const String argument_name = nameWithoutTimeZones(argument_type);
+    return argument_name == nameWithoutTimeZones(parameter_type)
+        || (parameter_type->isNullable() && argument_name == nameWithoutTimeZones(removeNullable(parameter_type)));
+}
+
 }
 
 Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name)
@@ -262,29 +307,38 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
 
     auto temp_column_ptr = data_type->createColumn();
     IColumn & temp_column = *temp_column_ptr;
-    ReadBufferFromString read_buffer{value};
     FormatSettings format_settings;
 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
-    try
+    const ColumnWithTypeAndName * argument = arguments ? arguments->findByName(name) : nullptr;
+    /// Date-time text is local time: another time zone reads it as another instant, and a repeated DST hour is ambiguous.
+    if (argument && isValueOfParameterType(argument->type, data_type))
     {
-        /// The messages of the parser, recorded in `system.errors`, may contain the value.
-        Exception::SuppressErrorCodesScope suppress_error_codes;
-        if (name == "_request_body")
-            serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
-        else
-            serialization->deserializeTextEscaped(temp_column, read_buffer, format_settings);
+        temp_column.insertFrom(*castColumn(*argument, data_type), 0);
     }
-    catch (const Exception & e)
+    else
     {
-        /// The parser's message may contain the value, which may be secret (e.g. a key of `encrypt`).
-        throw Exception(e.code(), "Cannot parse query parameter {{{}:{}}}", name, type_name);
-    }
+        ReadBufferFromString read_buffer{value};
+        try
+        {
+            /// The messages of the parser, recorded in `system.errors`, may contain the value.
+            Exception::SuppressErrorCodesScope suppress_error_codes;
+            if (name == "_request_body")
+                serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
+            else
+                serialization->deserializeTextEscaped(temp_column, read_buffer, format_settings);
+        }
+        catch (const Exception & e)
+        {
+            /// The parser's message may contain the value, which may be secret (e.g. a key of `encrypt`).
+            throw Exception(e.code(), "Cannot parse query parameter {{{}:{}}}", name, type_name);
+        }
 
-    if (!read_buffer.eof())
-        throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
-            "Cannot parse query parameter {{{}:{}}} completely: only {} of {} bytes were parsed",
-            name, type_name, read_buffer.count(), value.size());
+        if (!read_buffer.eof())
+            throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
+                "Cannot parse query parameter {{{}:{}}} completely: only {} of {} bytes were parsed",
+                name, type_name, read_buffer.count(), value.size());
+    }
 
     Field literal;
 
