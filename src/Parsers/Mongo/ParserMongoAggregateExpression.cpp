@@ -119,7 +119,6 @@ const UnorderedMapWithMemoryTracking<std::string_view, std::string> direct_funct
     {"$trunc", "trunc"},
     {"$exp", "exp"},
     {"$reverseArray", "reverse"},
-    {"$concatArrays", "arrayConcat"},
     {"$range", "range"},
     {"$concat", "concat"},
     {"$mod", "modulo"},
@@ -702,22 +701,24 @@ ASTPtr makeIsRuntimeDate(const ASTPtr & value)
         "match", makeRuntimeTypeName(value), makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*(Date|DateTime))"))));
 }
 
-/** Whether `value` is a `Dynamic` that holds a date in the row. `false` for any other type, whose
-  * dates are told by `makeIsDate` when the query is analyzed.
+/** Whether `value` is a `Dynamic` or a `Variant` that holds a date in the row, see
+  * `makeHasRuntimeType`. `false` for any other type, whose dates are told by `makeIsDate` when the
+  * query is analyzed.
   */
 ASTPtr makeIsDynamicHoldingDate(const ASTPtr & value)
 {
-    return makeASTFunction("and", makeIsDynamic(value), makeIsRuntimeDate(value));
+    return makeASTFunction("and", makeHasRuntimeType(value), makeIsRuntimeDate(value));
 }
 
-/** Whether `value` is a `Dynamic` that holds a decimal in the row. `false` for any other type, whose
-  * decimals are told by the constant `toTypeName`.
+/** Whether `value` is a `Dynamic` or a `Variant` that holds a decimal in the row, see
+  * `makeHasRuntimeType`. `false` for any other type, whose decimals are told by the constant
+  * `toTypeName`.
   */
 ASTPtr makeIsDynamicHoldingDecimal(const ASTPtr & value)
 {
     return makeASTFunction(
         "and",
-        makeIsDynamic(value),
+        makeHasRuntimeType(value),
         makeASTFunction("match", makeRuntimeTypeName(value), makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*Decimal)")))));
 }
 
@@ -755,8 +756,11 @@ ASTPtr withGuard(ASTPtr value, ASTPtr condition, const std::string & message)
   * the absolute values of the operands - a result of such a type is checked as well. Its scale is
   * the one of its type, so the margin is relative to `magnitude` instead: at most `1000` operands
   * (`max_folded_operands`) round a result by less than `2^-42` of it, while a result that wrapped
-  * around differs by at least `2 / 1000` of it, as each operand fits the type. A result of any
-  * other type - a float, a smaller integer - is not checked, the condition folds away.
+  * around differs by at least `2 / 1000` of it, as each operand fits the type. The same holds for
+  * `$sum` over the rows of a group, with `magnitude` the sum of their absolute values: it is rounded
+  * by less than `2^-30` of it for millions of rows even in the worst case, and a sum that wrapped
+  * around differs by more than that for fewer than `2^30` rows. A result of any other type - a
+  * float, a smaller integer - is not checked, the condition folds away.
   */
 ASTPtr withIntegerOverflowCheck(const ASTPtr & exact, ASTPtr approximate, ASTPtr magnitude = nullptr)
 {
@@ -815,6 +819,58 @@ ASTPtr withValues(
         auto next = bound;
         next.push_back(value);
         return withValues(values, body, std::move(next));
+    });
+}
+
+/** The concatenation of `arrays`, which keeps their booleans next to numbers. `arrayConcat` converts
+  * the elements of its arguments to their common type, so `[true]` and `[2]` become `[true, true]`,
+  * while Mongo keeps the elements as they are. So when the arrays differ in the categories of their
+  * elements (see `makeMongoTypeCategory`), and one of them holds a boolean, each element is converted
+  * to `Dynamic` before the concatenation, by a choice that the query folds when it is analyzed. The
+  * category of an array of strings, of the empty array or of a `NULL` is empty, and an array with a
+  * `Dynamic` keeps the booleans anyway. An argument that is not an array - a `NULL`, a `Dynamic` - is
+  * replaced by the empty array in the converted form, which is not chosen for it.
+  */
+ASTPtr makeMongoArrayConcat(ASTs arrays)
+{
+    if (arrays.size() < 2)
+        return makeFunction("arrayConcat", std::move(arrays));
+    return withValues(arrays, [](const ASTs & values)
+    {
+        auto categories = makeASTFunction("array");
+        auto converted = makeASTFunction("arrayConcat");
+        for (const auto & value : values)
+        {
+            categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", value->clone())));
+            auto is_array
+                = makeASTFunction("startsWith", makeASTFunction("toTypeName", value->clone()), makeLiteral(Field(String("Array("))));
+            auto array = makeASTFunction(
+                "tupleElement",
+                makeASTFunction("tuple", value->clone(), makeASTFunction("array")),
+                makeASTFunction("if", std::move(is_array), makeLiteral(Field(UInt64(1))), makeLiteral(Field(UInt64(2)))));
+            const std::string parameter = "__mongo_concatenated_element";
+            converted->arguments->children.push_back(makeASTFunction(
+                "arrayMap",
+                makeLambda(
+                    parameter,
+                    makeASTFunction("CAST", make_intrusive<ASTIdentifier>(parameter), makeLiteral(Field(String("Dynamic"))))),
+                std::move(array)));
+        }
+        /// The distinct categories joined by `|`: at most one of them is empty, so two of them are
+        /// not empty when a `|` has something on both sides.
+        auto joined = makeASTFunction(
+            "arrayStringConcat", makeASTFunction("arrayDistinct", std::move(categories)), makeLiteral(Field(String("|"))));
+        auto converts_boolean = makeASTFunction(
+            "and",
+            makeASTFunction("match", joined->clone(), makeLiteral(Field(String("^[^D]*Bool[^D]*$")))),
+            makeASTFunction("match", joined->clone(), makeLiteral(Field(String("[^|][|]+[^|]")))));
+        ASTs plain(values.begin(), values.end());
+        for (auto & value : plain)
+            value = value->clone();
+        return makeASTFunction(
+            "tupleElement",
+            makeASTFunction("tuple", std::move(converted), makeFunction("arrayConcat", std::move(plain))),
+            makeASTFunction("if", std::move(converts_boolean), makeLiteral(Field(UInt64(1))), makeLiteral(Field(UInt64(2)))));
     });
 }
 
@@ -1576,22 +1632,23 @@ ASTPtr withRowGuard(ASTPtr value, ASTPtr condition, const std::string & message)
 /** `operand` of the arithmetic operator `name`, which throws when it is a boolean. Mongo accepts only
   * numbers - and dates for `$add` and `$subtract` - in arithmetic, while ClickHouse takes a `Bool`
   * for the `UInt8` `0` or `1`. A boolean literal is rejected right away. A field is rejected when
-  * the query is analyzed when its type is `Bool`, and in each row where it is a `Dynamic` holding
-  * a `Bool`, see `withNumericCheck`. A field is cheap to refer to several times; any other operand is
+  * the query is analyzed when its type is `Bool`, and in each row where it is a `Dynamic` or a
+  * `Variant` holding a `Bool`, see `withNumericCheck`. A field is cheap to refer to several times; any other operand is
   * kept as it is, so as not to copy it.
   */
 ASTPtr withNumericOperand(ASTPtr operand, std::string_view name);
 
 /** `operand`, which throws when it is a boolean: when the query is analyzed when its type is `Bool`,
-  * and in each row where it is a `Dynamic` holding a `Bool`. `operand` is referred to several times,
-  * so it must be cheap to copy: a literal, a field, or the parameter of `withValue`.
+  * and in each row where it is a `Dynamic` or a `Variant` holding a `Bool`, see `makeHasRuntimeType`.
+  * `operand` is referred to several times, so it must be cheap to copy: a literal, a field, or the
+  * parameter of `withValue`.
   */
 ASTPtr withNumericCheck(const ASTPtr & operand, const String & message)
 {
     auto is_boolean = makeASTFunction(
         "match", makeASTFunction("toTypeName", operand->clone()), makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*Bool\)*$)"))));
     auto holds_boolean = makeASTFunction(
-        "and", makeIsDynamic(operand), makeASTFunction("equals", makeRuntimeTypeName(operand), makeLiteral(Field(String("Bool")))));
+        "and", makeHasRuntimeType(operand), makeASTFunction("equals", makeRuntimeTypeName(operand), makeLiteral(Field(String("Bool")))));
     return withRowGuard(withFoldedCheck(operand, std::move(is_boolean), message), std::move(holds_boolean), message);
 }
 
@@ -2087,7 +2144,7 @@ ASTPtr makePower(const ASTPtr & base_argument, const ASTPtr & exponent_argument)
               * is a power of integers held by it that a `Float64` may not hold exactly.
               */
             constexpr auto runtime_integer_pattern = R"(^(Nullable\(|LowCardinality\()*U?Int\d+\)*$)";
-            auto has_dynamic = makeASTFunction("or", makeIsDynamic(base), makeIsDynamic(exponent));
+            auto has_dynamic = makeASTFunction("or", makeHasRuntimeType(base), makeHasRuntimeType(exponent));
             auto runtime_integers = makeASTFunction(
                 "and",
                 std::move(has_dynamic),
@@ -2369,7 +2426,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
             if (name != "$add")
                 return checked;
             /// The sum is a date exactly when one of the operands is, see `date_arithmetic_message`.
-            /// A date held by a `Dynamic` operand makes a `Dynamic` sum, so it is checked in each row.
+            /// A date held by a `Dynamic` or a `Variant` operand is only known in each row.
             ASTs runtime_dates;
             runtime_dates.reserve(operands.size());
             for (const auto & operand : operands)
@@ -2400,7 +2457,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
                             makeASTFunction("abs", makeASTFunction("toFloat64", subtrahend->clone())))),
                     makeASTFunction("or", makeIsDate(minuend), makeIsDate(subtrahend)),
                     date_arithmetic_message);
-                /// A date held by a `Dynamic` operand is only known in each row.
+                /// A date held by a `Dynamic` or a `Variant` operand is only known in each row.
                 return withRowGuard(
                     std::move(checked),
                     makeASTFunction("or", makeIsDynamicHoldingDate(minuend), makeIsDynamicHoldingDate(subtrahend)),
@@ -2836,7 +2893,10 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     /// The set operators compare numbers by value, also in an array of `Dynamic` elements, see
     /// `makeCanonicalDynamicNumber`.
     if (name == "$setUnion")
-        return makeASTFunction("arrayDistinct", makeArrayWithCanonicalNumbers(makeFunction("arrayConcat", parseArguments(argument))));
+        return makeASTFunction("arrayDistinct", makeArrayWithCanonicalNumbers(makeMongoArrayConcat(parseArguments(argument))));
+
+    if (name == "$concatArrays")
+        return makeMongoArrayConcat(parseArguments(argument));
 
     if (name == "$setIntersection")
     {
@@ -3549,12 +3609,19 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
             return makeASTFunction("count");
         argument = makeAccumulatorArgument(std::move(argument), /* zero_for_others= */ true);
         /// A sum of integers that wraps around is an error, see `withIntegerOverflowCheck`, and a sum
-        /// of decimals is accumulated wide enough not to, see `makeWidenedNumber`.
+        /// of decimals is accumulated wide enough not to, see `makeWidenedNumber`. `sum` accumulates
+        /// a 128 or 256-bit integer - and a `Decimal256` - in its own type, which wraps around
+        /// without an error, so the sum of the absolute values is given for them to be checked too.
         auto is_number = makeIsAccumulatedNumber(argument);
         auto number = makeAccumulatedNumber(argument);
         auto approximate = makeASTFunction("sumIf", makeASTFunction("toFloat64", number->clone()), is_number->clone());
+        auto magnitude
+            = makeASTFunction("sumIf", makeASTFunction("abs", makeASTFunction("toFloat64", number->clone())), is_number->clone());
         auto widened = makeWidenedNumber(argument, number, 0, makeLiteral(Field(UInt64(0))));
-        return withIntegerOverflowCheck(makeASTFunction("sumIf", std::move(widened), std::move(is_number)), std::move(approximate));
+        /// The check refers to the sums several times, so each of them is computed once.
+        return withValues(
+            {makeASTFunction("sumIf", std::move(widened), std::move(is_number)), std::move(approximate), std::move(magnitude)},
+            [](const ASTs & sums) { return withIntegerOverflowCheck(sums[0], sums[1], sums[2]); });
     }
 
     /** `$first`, `$last` and `$push` read the documents of the group in the order of the stream,
