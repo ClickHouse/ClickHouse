@@ -860,7 +860,10 @@ void DiskObjectStorage::prepareRead(
         }
     }
 
-    const StoredObjects storage_objects = metadata_storage->getStorageObjects(path);
+    StoredObjects storage_objects = metadata_storage->getStorageObjects(path);
+
+    if (settings.remote_fs_settings.ignore_object_size && !metadata_storage->mayCacheByObjectPath() && storage_objects.size() == 1)
+        storage_objects.front().bytes_size = StoredObject::UnknownSize;
 
     auto read_settings = settings;
     auto global_context = Context::getGlobalContextInstance();

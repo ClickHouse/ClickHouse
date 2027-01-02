@@ -885,7 +885,8 @@ are turned on for the query.
 
 The privilege is checked only if the
 [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
-server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+server setting is turned on, which is the default since version 27.1.
+Otherwise such a query requires `SELECT` on the source table and no row policies on it.
 
 - `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 

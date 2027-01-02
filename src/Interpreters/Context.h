@@ -664,6 +664,8 @@ protected:
 
     /// TODO: maybe replace with temporary tables?
     StoragePtr view_source;                 /// Temporary StorageValues used to generate alias columns for materialized views
+    /// The `additional_table_filters` in the settings are the caller's, not the view's own, so they do not apply to `view_source`.
+    bool view_source_ignores_additional_table_filters = false;
     /// Temporary tables obtained by execution of table functions. Keyed by AST tree id.
     struct TableFunctionResults
     {
@@ -1435,6 +1437,8 @@ public:
     void addViewSource(const StoragePtr & storage);
     StoragePtr getViewSource() const;
     void clearViewSource();
+    void ignoreCallerFiltersForViewSource() { view_source_ignores_additional_table_filters = true; }
+    bool ignoresAdditionalTableFilters(const IStorage & storage) const;
 
     String getCurrentDatabase() const;
     String getCurrentQueryId() const { return client_info.current_query_id; }
