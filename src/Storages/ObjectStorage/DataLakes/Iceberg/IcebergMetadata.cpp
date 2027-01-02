@@ -1805,8 +1805,8 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     if (!storage_metadata_snapshot->hasSortingKey())
         return false;
 
-    auto sorting_key = storage_metadata_snapshot->getSortingKey();
-    if (!sorting_key.sort_order_id.has_value())
+    const auto sort_order_id = storage_metadata_snapshot->getSortingKey().getSortOrderID();
+    if (!sort_order_id)
         return false;
 
     auto table_state_snapshot = extractIcebergSnapshotIdFromMetadataObject(storage_metadata_snapshot);
@@ -1827,7 +1827,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
         table_state_snapshot->metadata_file_path, object_storage, persistent_components.metadata_cache, context, log, persistent_components.table_uuid);
     /// Reading in order merges files with NULLs placed the ClickHouse way; files sorted with the other null order
     /// are only in that order if they have no NULLs.
-    const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
+    const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sort_order_id);
     const auto & schema_processor = *persistent_components.schema_processor;
     UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids;
     /// Iceberg truncates an `int` in 32 bits, so a file written before its column was promoted to `long` is in another order.
@@ -1841,7 +1841,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
             data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
-        if (!files_handle.areAllDataFilesSortedBySortOrderID(sorting_key.sort_order_id.value()))
+        if (!files_handle.areAllDataFilesSortedBySortOrderID(*sort_order_id))
             return false;
 
         for (const auto & file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
@@ -2925,8 +2925,7 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, const Ta
 
     auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
     auto result = getSortingKeyDescriptionFromMetadata(metadata_object, *persistent_components.schema_processor->getClickHouseTableSchemaById(current_schema_id), local_context);
-    auto sort_order_id = metadata_object->getValue<Int64>(f_default_sort_order_id);
-    result.sort_order_id = sort_order_id;
+    result.setSortOrderID(static_cast<Int32>(metadata_object->getValue<Int64>(f_default_sort_order_id)));
     return result;
 }
 

@@ -37,6 +37,7 @@ KeyDescription::KeyDescription(const KeyDescription & other)
     , data_types(other.data_types)
     , additional_columns(other.additional_columns)
     , sort_order_id(other.sort_order_id)
+    , has_sort_order_id(other.has_sort_order_id)
     , use_pre_26_9_modulo(other.use_pre_26_9_modulo)
 {
     if (other.expression)
@@ -73,6 +74,7 @@ KeyDescription & KeyDescription::operator=(const KeyDescription & other)
 
     additional_columns = other.additional_columns;
     sort_order_id = other.sort_order_id;
+    has_sort_order_id = other.has_sort_order_id;
     use_pre_26_9_modulo = other.use_pre_26_9_modulo;
     return *this;
 }
