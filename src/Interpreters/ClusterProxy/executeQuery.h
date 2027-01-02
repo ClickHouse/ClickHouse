@@ -8,6 +8,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <QueryPipeline/QueryPipeline.h>
+#include <Storages/IStorage_fwd.h>
 #include <Common/Logger_fwd.h>
 
 #include <functional>
@@ -98,6 +99,11 @@ bool isInitiatorOnlySettingName(std::string_view name);
 /// in the forwarded query *text*. Used by `IStorageCluster::read`, whose `ReadFromCluster` sends the query
 /// via `formatWithSecretsOneLine()` in addition to the (already stripped) inter-server settings packet.
 void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query);
+
+/// The temporary tables of `context` whose names occur as identifiers in `query`, in an `additional_table_filters` value,
+/// or in the body of a SQL UDF or the stored query of a view that those read. All of them when a source can read tables that
+/// these texts do not name (e.g. `merge`, `remote`, a parameterized view), or when a filter does not parse here.
+Tables getExternalTablesUsedInQuery(const ASTPtr & query, const ContextPtr & context);
 
 /// Like `stripInitiatorOnlySettingsFromQuery`, for the text of a distributed DDL query.
 void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query);
