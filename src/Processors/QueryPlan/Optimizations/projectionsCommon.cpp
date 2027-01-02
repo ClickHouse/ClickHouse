@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
@@ -580,7 +581,10 @@ bool QueryDAG::build(QueryPlan::Node & node)
     /// 2. removeTrivialWrappers calls removeUnusedActions, which can invalidate raw
     ///    pointers (like filter_nodes) to nodes that are no longer reachable from outputs.
     if (dag)
-        dag->removeTrivialWrappers();
+    {
+        /// `materialize` of a constant NULL is not transparent for `assumeNotNull`: the two can store different values under the NULL.
+        dag->removeTrivialWrappers(/*keep_materialized_constants=*/ dagReadsUnspecifiedValueUnderNull(*dag));
+    }
 
     return true;
 }

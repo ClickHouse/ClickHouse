@@ -63,6 +63,8 @@ public:
     /// Get column name. A `Nullable` constant that is not NULL, and a `LowCardinality` constant, are named like the plain constant
     /// if all functions between it and this node are transparent for them (`IExecutableFunction::isResultIndependentOfNullability`),
     /// e.g. `t % toNullable(19)` is named `modulo(t, 19)`.
+    /// The name is empty for an expression that must not be matched by name: with an unknown value, or with a function that
+    /// depends on the names of its arguments. Check it before adding to the name: `mapKeys()` can be the name of a column.
     [[nodiscard]] std::string getColumnName() const;
 
     /** Get column name.

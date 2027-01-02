@@ -1710,6 +1710,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
 
     auto index_column_name = index_column_node.getColumnName();
+    if (index_column_name.empty())
+        return false;
+
     bool has_index_column = hasIndexForColumn(index_column_name);
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
@@ -2502,6 +2505,8 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
         return false;
 
     auto required_column = required_columns.front();
+    if (required_column.name.empty())
+        return false;
 
     std::optional<String> key_const_value;
 
@@ -2796,7 +2801,7 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementValue(const RPNBuilderTre
         if (function.getArgumentsSize() == 2 && function.getFunctionName() == "arrayElement")
         {
             const auto column_name = function.getArgumentAt(0).getColumnName();
-            return hasIndexForColumn(fmt::format("mapValues({})", column_name));
+            return !column_name.empty() && hasIndexForColumn(fmt::format("mapValues({})", column_name));
         }
         return false;
     }

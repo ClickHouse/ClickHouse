@@ -21,6 +21,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/hasNullable.h>
 #include <DataTypes/Utils.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -1681,6 +1682,38 @@ static const ActionsDAG::Node * tryRemoveRepeatedConjunct(const ActionsDAG::Node
     return &nested;
 }
 
+/// `assumeNotNull` returns the value stored under a NULL. A constant NULL stores the type default, the rows can store another value.
+static bool readsValueUnderConstantNull(const ActionsDAG::Node & node)
+{
+    auto is_lambda = [](const ActionsDAG::Node * arg) { return WhichDataType(arg->result_type).isFunction(); };
+    auto is_constant = [](const ActionsDAG::Node * arg) { return arg->column != nullptr; };
+
+    if (is_lambda(&node))
+        return false;
+
+    auto is_reading_lambda = [&](const ActionsDAG::Node * arg)
+    {
+        return is_lambda(arg) && QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(*arg);
+    };
+
+    const bool reads_value_under_null = QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(node)
+        || std::ranges::any_of(node.children, [&](const auto * arg)
+           { return is_lambda(arg) && anyReachableNode({arg}, is_reading_lambda); });
+
+    auto can_give_constant_null = [&](const ActionsDAG::Node * arg)
+    {
+        if (is_lambda(arg))
+            return std::ranges::any_of(arg->children, [&](const auto * captured) { return is_constant(captured) && !is_lambda(captured); });
+        /// A NULL can be inside an array. A set has no `Field`, it reads as NULL.
+        if (is_constant(arg))
+            return arg->column->getDataType() != TypeIndex::Set && KeyCondition::fieldHasNullInside((*arg->column)[0]);
+        /// A function of constants is not always folded, e.g. `identity(0)` has no `column`.
+        return arg->type == ActionsDAG::ActionType::FUNCTION && std::ranges::all_of(arg->children, is_constant);
+    };
+
+    return reads_value_under_null && anyReachableNode(node.children, can_give_constant_null);
+}
+
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
@@ -1917,7 +1950,10 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                         res = &inverted_dag.addFunction(node.function_base, children, "");
                     }
 
-                    if (!need_inversion && boolean_context)
+                    /// Index analysis binds an input by its name. No column has an empty name, so this value stays unknown.
+                    if (readsValueUnderConstantNull(*res))
+                        res = &inverted_dag.addInput("", res->result_type);
+                    else if (!need_inversion && boolean_context)
                         res = rewriteClonedCondition(res, name, inverted_dag, inputs_mapping, context);
                 }
             }

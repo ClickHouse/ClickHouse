@@ -453,6 +453,10 @@ void appendColumnNameWithoutAlias(
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT:
+            /// An unnamed input is an unknown value, see `cloneDAGWithInversionPushDown`.
+            if (node.result_name.empty() && !constants_by_value)
+                writeString(depends_on_argument_names_prefix, out);
+
             writeString(node.result_name, out);
             break;
         case ActionsDAG::ActionType::COLUMN:
@@ -548,8 +552,15 @@ void appendColumnNameWithoutAlias(
 
 String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr & context, bool legacy = false)
 {
+    if (const auto * column = node.getWithoutAlias(); column->type == ActionsDAG::ActionType::INPUT)
+        return column->result_name;
+
     WriteBufferFromOwnString out;
     appendColumnNameWithoutAlias(node, out, context, legacy);
+
+    /// Any other name could be the name of a column.
+    if (out.str().contains(depends_on_argument_names_prefix))
+        return {};
 
     return std::move(out.str());
 }

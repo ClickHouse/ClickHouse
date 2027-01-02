@@ -19,6 +19,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 #include <base/defines.h>
@@ -103,7 +104,8 @@ ActionsDAG substituteConstantInputs(
     fillVirtualConstantsSubstitution(substitutions, dag, metadata_snapshot, partition_id, partition);
 
     dag.substitute(substitutions);
-    dag.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/true, /*evaluate_constants=*/true);
+    const bool fold = !QueryPlanOptimizations::nodeReadsUnspecifiedValueUnderNull(predicate_node);
+    dag.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/fold, /*evaluate_constants=*/fold);
 
     return dag;
 }
@@ -221,6 +223,8 @@ const Cond & ConditionTemplate<Cond>::generateForPartition(
 
         /// Folding can turn an operand into a constant, so redo the first pass: every condition must see one canonical DAG.
         ActionsDAGWithInversionPushDown canonical(specialized.getOutputs().front(), context, /* boolean_context */ true);
+        /// The clone leaves a folded condition a FUNCTION node, and `KeyCondition` reads a constant condition only from a COLUMN node.
+        canonical.dag->removeUnusedActions(/*allow_remove_inputs=*/false);
         Cond produced = generate(&*canonical.dag, canonical.predicate);
         return setSubstituted(partition_id, std::move(produced));
     }
