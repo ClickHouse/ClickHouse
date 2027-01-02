@@ -6,6 +6,9 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
 
+#include <optional>
+#include <string_view>
+
 namespace DB
 {
 
@@ -76,6 +79,9 @@ private:
     void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) override;
 
     void tryDetectHeader(VectorWithMemoryTracking<String> & column_names, VectorWithMemoryTracking<String> & type_names);
+
+    /// Returns a common delimiter that splits `name` into parts one of which is a column of the header, if any.
+    std::optional<char> findDelimiterSplittingIntoKnownColumns(std::string_view name) const;
 
 protected:
     void setReadBufferWithoutBOMWrapping(ReadBuffer & in_);

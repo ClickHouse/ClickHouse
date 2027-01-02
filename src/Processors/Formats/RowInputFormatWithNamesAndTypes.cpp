@@ -22,6 +22,7 @@
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 
 #include <algorithm>
+#include <type_traits>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -102,6 +103,62 @@ template <typename FormatReaderImpl>
 RowInputFormatWithNamesAndTypes<FormatReaderImpl>::~RowInputFormatWithNamesAndTypes() = default;
 
 template <typename FormatReaderImpl>
+std::optional<char> RowInputFormatWithNamesAndTypes<FormatReaderImpl>::findDelimiterSplittingIntoKnownColumns(std::string_view name) const
+{
+    /// A name which contains the delimiter of fields of the format itself was quoted or escaped in the data,
+    /// so it is a legitimate name, not a symptom of a wrong delimiter.
+    std::string_view own_delimiter;
+    if constexpr (std::is_same_v<FormatReaderImpl, CSVFormatReader>)
+    {
+        own_delimiter = std::string_view(&format_settings.csv.delimiter, 1);
+    }
+    else if constexpr (std::is_same_v<FormatReaderImpl, TabSeparatedFormatReader>)
+    {
+        own_delimiter = "\t";
+    }
+    else if constexpr (std::is_same_v<FormatReaderImpl, CustomSeparatedFormatReader>)
+    {
+        /// With the `JSON` and `Quoted` escaping rules, the names are self-delimited string literals,
+        /// so a wrong delimiter cannot merge them into one name.
+        if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::JSON
+            || format_settings.custom.escaping_rule == FormatSettings::EscapingRule::Quoted)
+            return std::nullopt;
+        /// Every character of a multi-character delimiter may appear in a legitimate quoted name.
+        own_delimiter = format_settings.custom.field_delimiter;
+    }
+    else
+    {
+        /// The names of JSON and binary formats are self-delimited, so a wrong delimiter cannot merge them into one name.
+        return std::nullopt;
+    }
+
+    for (const char delimiter : {',', ';', '\t', '|'})
+    {
+        if (own_delimiter.contains(delimiter) || !name.contains(delimiter))
+            continue;
+
+        std::string_view rest = name;
+        while (true)
+        {
+            const size_t pos = rest.find(delimiter);
+            std::string_view part = rest.substr(0, pos);
+            while (!part.empty() && part.front() == ' ')
+                part.remove_prefix(1);
+            while (!part.empty() && part.back() == ' ')
+                part.remove_suffix(1);
+
+            if (!part.empty() && column_indexes_by_names.get(part) != CaseAwareBlockNameMap::NOT_FOUND)
+                return delimiter;
+
+            if (pos == std::string_view::npos)
+                break;
+            rest.remove_prefix(pos + 1);
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
 {
     /// Search and remove BOM only in textual formats (CSV, TSV etc), not in binary ones (RowBinary*).
@@ -115,6 +172,9 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
 
     /// Skip prefix before names and types.
     format_reader->skipPrefixBeforeHeader();
+
+    /// Empty input is read as a header with a single empty name.
+    const bool is_empty_input = in->eof();
 
     VectorWithMemoryTracking<String> column_names;
     VectorWithMemoryTracking<String> type_names;
@@ -134,7 +194,35 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
     if (!column_names.empty())
     {
         if (format_settings.with_names_use_header)
+        {
             column_mapping->addColumns(column_names, column_indexes_by_names, format_settings);
+
+            /// If no name from the header is a column of the table, every row would be inserted as defaults.
+            /// Most likely, the data is not what we think: for example, CSV with a different delimiter
+            /// looks like a single unknown column `name;city`.
+            /// The header of the port contains only the columns requested from the file, not the whole table:
+            /// a file written before a column was added does not have any of the requested columns if only
+            /// the new column is requested, and it must be read with defaults. So, we throw only if a name from
+            /// the header, split by a common delimiter, contains a requested column. A wrong delimiter makes
+            /// the whole header a single name, so a header with several names is not checked.
+            if (format_settings.with_names_throw_if_no_column_matches && !is_empty_input && column_names.size() == 1
+                && std::ranges::none_of(column_mapping->column_indexes_for_input_fields, [](const auto & index) { return index.has_value(); }))
+            {
+                for (const auto & name : column_names)
+                {
+                    if (auto delimiter = findDelimiterSplittingIntoKnownColumns(name))
+                        throw Exception(
+                            ErrorCodes::INCORRECT_DATA,
+                            "None of the column names in the header of the input data ({}) matches a column of the table ({}), "
+                            "but the name '{}' split by '{}' contains a column name of the table. "
+                            "Most likely, the format settings (for example, the delimiter) do not match the data. "
+                            "To read the columns by their positions, set `input_format_with_names_use_header = 0`, "
+                            "to read rows with default values, set `input_format_with_names_throw_if_no_column_matches = 0`",
+                            fmt::join(column_names, ", "), fmt::join(getPort().getHeader().getNames(), ", "), name,
+                            *delimiter == '\t' ? String("\\t") : String(1, *delimiter));
+                }
+            }
+        }
         else
             column_mapping->setupByHeader(getPort().getHeader());
     }
