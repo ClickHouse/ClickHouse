@@ -48,6 +48,20 @@ SELECT * FROM (SELECT number AS k, concat('find_me_TOPSECRET', '=TOPSECRET') FRO
 INNER JOIN (SELECT number AS k FROM numbers(3)) AS r USING (k)
 SETTINGS log_comment = 'mask_masked_join' FORMAT Null;
 
+-- No plan: `SET` stores this value with `\t` escaped, so the rule matches only its decoded form. It is reset
+-- after the query, so that the parameter below is checked alone.
+SET param_e = 'find_me_TOPSECRET\tTOPSECRET';
+SELECT count() FROM numbers(10) WHERE toString(number) != {e:String}
+SETTINGS log_comment = 'mask_declined_parameter_escaped' FORMAT Null;
+SET param_e = '';
+
+-- No plan: a string of a collection is stored quoted, here with `\'`, which hides it from the rule as it is. It is
+-- reset after the query too.
+SET param_c = ['find_me_TOPSECRET''TOPSECRET'];
+SELECT count() FROM numbers(10) WHERE has({c:Array(String)}, toString(number))
+SETTINGS log_comment = 'mask_declined_parameter_collection' FORMAT Null;
+SET param_c = '';
+
 -- No plan: a rule matches a query parameter. Every parameter of the session is checked, so this
 -- comes last: the parameter stays set, and would decline the queries after it too.
 SET param_p = 'find_me_TOPSECRET=TOPSECRET';

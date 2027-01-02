@@ -9,6 +9,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/GetAggregatesVisitor.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTExpressionList.h>
@@ -390,7 +391,7 @@ void forEachChild(const ASTPtr & ast, F && f)
 }
 
 /// A `{name:Identifier}` placeholder is an empty name part with an `ASTQueryParameter` child, substituted only
-/// when the query text is executed. Returns the name parts after substitution, or nothing if a value is missing.
+/// when the query text is executed. Returns the name parts after substitution, or nothing if a value is missing or cannot be read.
 std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToNameMap & query_parameters)
 {
     Strings parts = ast->as<ASTIdentifier &>().name_parts;
@@ -401,11 +402,20 @@ std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToName
             continue;
         if (param == ast->children.end())
             return std::nullopt;
-        const auto it = query_parameters.find((*param)->as<ASTQueryParameter &>().name);
+        const auto & param_name = (*param)->as<ASTQueryParameter &>().name;
         ++param;
-        if (it == query_parameters.end() || it->second.empty())
+        std::optional<String> value;
+        try
+        {
+            value = ReplaceQueryParameterVisitor::tryGetStringParameter(query_parameters, param_name);
+        }
+        catch (const Exception &)
+        {
             return std::nullopt;
-        part = it->second;
+        }
+        if (!value || value->empty())
+            return std::nullopt;
+        part = std::move(*value);
     }
     return parts;
 }
