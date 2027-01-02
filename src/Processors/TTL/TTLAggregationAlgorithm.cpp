@@ -1,3 +1,4 @@
+#include <Common/Arena.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
@@ -19,6 +20,8 @@
 
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+
+#include <base/unit.h>
 
 #include <ranges>
 
@@ -529,6 +532,17 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
     }
 
     aggregation_result->invalidate();
+
+    /// `invalidate` keeps the arena, which would otherwise collect the keys and the states of all groups until the end of the merge.
+    /// The columns with aggregate function states share the ownership of the arena, so it is safe to replace it here.
+    /// A small arena is reused, to not allocate a new one for every group.
+    static constexpr size_t max_arena_bytes_to_reuse = 1_MiB;
+    if (aggregation_result->aggregates_pool->allocatedBytes() > max_arena_bytes_to_reuse)
+    {
+        aggregation_result->aggregates_pools = Arenas(1, std::make_shared<Arena>());
+        aggregation_result->aggregates_pool = aggregation_result->aggregates_pools.back().get();
+    }
+
     return has_rows;
 }
 
