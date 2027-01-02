@@ -6,6 +6,7 @@
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Common/checkStackSize.h>
 
 #include <string_view>
 
@@ -24,6 +25,8 @@ public:
 
     void visit(const ASTPtr & ast)
     {
+        checkStackSize();
+
         if (const auto & query_parameter = ast->as<ASTQueryParameter>())
             visitQueryParameter(*query_parameter);
         else if (const auto * set_query = ast->as<ASTSetQuery>())

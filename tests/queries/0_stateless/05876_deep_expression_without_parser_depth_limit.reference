@@ -1,6 +1,7 @@
 direct 15000 OK
 direct 16000 OK
 filter OK
+view OK
 eval 20000 OK
 eval 200000 OK
 values OK

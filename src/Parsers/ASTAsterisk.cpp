@@ -6,6 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -63,6 +64,8 @@ void ASTAsterisk::readJSON(const Poco::JSON::Object & json)
 
 ASTPtr ASTAsterisk::clone() const
 {
+    checkStackSize();
+
     auto clone = make_intrusive<ASTAsterisk>(*this);
     clone->children.clear();
 
@@ -74,6 +77,8 @@ ASTPtr ASTAsterisk::clone() const
 
 void ASTAsterisk::appendColumnName(WriteBuffer & ostr) const
 {
+    checkStackSize();
+
     if (expression)
     {
         expression->appendColumnName(ostr);

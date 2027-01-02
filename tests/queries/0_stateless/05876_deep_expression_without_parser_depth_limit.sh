@@ -18,6 +18,7 @@ for n in 15000 16000; do
     python3 -c "print('SELECT ' + '1+' * $n + '1')" | check "direct $n" "$UNLIMITED"
 done
 python3 -c "print(\"SELECT 1 SETTINGS filter = '\" + '1+' * 100000 + \"1'\")" | check "filter" "$UNLIMITED"
+python3 -c "print('CREATE VIEW v AS SELECT ' + '1+' * 100000 + '{p:UInt8}')" | check "view" "$UNLIMITED"
 for n in 20000 200000; do
     echo "SELECT * FROM eval(concat('SELECT ', repeat('1+', $n), '1'))" \
         | check "eval $n" "$UNLIMITED&enable_eval_table_function=1&max_query_size=1000000"

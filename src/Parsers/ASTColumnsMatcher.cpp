@@ -9,6 +9,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 
@@ -22,6 +23,8 @@ namespace ErrorCodes
 
 ASTPtr ASTColumnsRegexpMatcher::clone() const
 {
+    checkStackSize();
+
     auto clone = make_intrusive<ASTColumnsRegexpMatcher>(*this);
     clone->children.clear();
 
@@ -33,6 +36,8 @@ ASTPtr ASTColumnsRegexpMatcher::clone() const
 
 void ASTColumnsRegexpMatcher::appendColumnName(WriteBuffer & ostr) const
 {
+    checkStackSize();
+
     if (expression)
     {
         expression->appendColumnName(ostr);
@@ -84,20 +89,25 @@ const String & ASTColumnsRegexpMatcher::getPattern() const
 
 ASTPtr ASTColumnsListMatcher::clone() const
 {
+    checkStackSize();
+
     auto clone = make_intrusive<ASTColumnsListMatcher>(*this);
     clone->children.clear();
 
     if (expression) { clone->expression = expression->clone(); clone->children.push_back(clone->expression); }
-    if (transformers) { clone->transformers = transformers->clone(); clone->children.push_back(clone->transformers); }
 
     clone->column_list = column_list->clone();
     clone->children.push_back(clone->column_list);
+
+    if (transformers) { clone->transformers = transformers->clone(); clone->children.push_back(clone->transformers); }
 
     return clone;
 }
 
 void ASTColumnsListMatcher::appendColumnName(WriteBuffer & ostr) const
 {
+    checkStackSize();
+
     if (expression)
     {
         expression->appendColumnName(ostr);

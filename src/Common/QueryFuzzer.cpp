@@ -25,6 +25,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/checkStackSize.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/re2.h>
 
@@ -8324,6 +8325,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         return;
 
     checkIterationLimit();
+    checkStackSize();
 
     // Check for exceeding max depth.
     ScopedIncrement depth_increment(current_ast_depth);
@@ -10881,7 +10883,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             setAsteriskLikeMatcher(*regexp_matcher, fuzz_rand);
         else if (regexp_matcher->format_as_asterisk_like && fuzz_rand() % 3 == 0)
             regexp_matcher->format_as_asterisk_like = false;
-        fuzz(regexp_matcher->children);
+        fuzzChildrenAndUpdatePointers(*regexp_matcher);
     }
     else if (auto * qualified_regexp_matcher = typeid_cast<ASTQualifiedColumnsRegexpMatcher *>(ast.get()))
     {
@@ -10910,7 +10912,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             asterisk->transformers = makeFuzzedColumnTransformers();
             asterisk->children.push_back(asterisk->transformers);
         }
-        fuzz(asterisk->children);
+        fuzzChildrenAndUpdatePointers(*asterisk);
     }
     else if (auto * qualified_asterisk = typeid_cast<ASTQualifiedAsterisk *>(ast.get()))
     {
@@ -10930,7 +10932,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             columns_list_matcher->transformers = makeFuzzedColumnTransformers();
             columns_list_matcher->children.push_back(columns_list_matcher->transformers);
         }
-        fuzz(columns_list_matcher->children);
+        fuzzChildrenAndUpdatePointers(*columns_list_matcher);
     }
     else if (auto * qualified_columns_list_matcher = typeid_cast<ASTQualifiedColumnsListMatcher *>(ast.get()))
     {
@@ -12199,6 +12201,8 @@ void QueryFuzzer::addColumnLike(ASTPtr ast)
 
 void QueryFuzzer::collectFuzzInfoRecurse(ASTPtr ast)
 {
+    checkStackSize();
+
     if (typeid_cast<ASTLiteral *>(ast.get()))
     {
         addColumnLike(ast);
