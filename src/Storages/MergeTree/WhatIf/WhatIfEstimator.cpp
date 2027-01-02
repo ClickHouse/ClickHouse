@@ -292,13 +292,14 @@ HypotheticalObjects validateHypotheticalObjects(
         validate(false, entry.name(), [&] { entry.index = describeHypotheticalIndex(declaration, metadata, context); });
         /// a missing grant does not make the definition wrong
         checkHypotheticalIndexColumnsAccess(entry.index, declaration, table_id, metadata, context);
-        validate(false, entry.name(), [&] { validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
+        validate(false, entry.name(), [&] { entry.index = validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
     }
     for (auto & entry : objects.projections)
     {
         validate(true, entry.name(), [&]
         {
-            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, context);
+            entry.projection = applyHypotheticalObject(data, metadata, entry.projection.definition_ast, /* if_not_exists = */ false, context)
+                                   ->projections.get(entry.name()).clone();
         });
         /// the estimate reads the projection's columns
         if (!entry.projection.required_columns.empty())
@@ -497,10 +498,8 @@ WhatIfCandidateResult evaluateIndex(
 
 
 WhatIfResult estimateHypotheticalObjects(
-    const ASTPtr & select_query, ContextPtr context, const ASTPtr & explain_settings)
+    const ASTPtr & select_query, ContextPtr context, const WhatIfSettings & settings)
 {
-    auto settings = WhatIfSettings::fromAST(explain_settings);
-
     /// a statement in a subquery shares the progress of the outer query
     const auto process_list_elem = context->getProcessListElement();
     const ProgressValues read_at_start = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};

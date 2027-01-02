@@ -82,6 +82,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Storages/MergeTree/WhatIf/WhatIfEstimator.h>
+#include <Storages/MergeTree/WhatIf/WhatIfSettings.h>
 
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
@@ -1488,7 +1489,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             if (!dynamic_cast<const ASTSelectWithUnionQuery *>(query_ast.get()))
                 throw Exception(ErrorCodes::INCORRECT_QUERY, "Only SELECT is supported for EXPLAIN WHATIF query");
 
-            auto whatif_result = estimateHypotheticalObjects(query_ast, query_context, ast.getSettings());
+            auto settings = checkAndGetSettings<WhatIfSettings>(ast.getSettings());
+            auto whatif_result = estimateHypotheticalObjects(query_ast, query_context, settings);
             whatif_result.format(buf);
             break;
         }

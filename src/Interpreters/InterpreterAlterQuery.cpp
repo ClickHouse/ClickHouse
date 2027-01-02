@@ -887,6 +887,20 @@ BlockIO InterpreterAlterQuery::execute()
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown alter object type");
 }
 
+void InterpreterAlterQuery::prepareDefinitions(ASTPtr & ast, const ContextPtr & context_)
+{
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(ast, context_);
+
+    if (!context_->getSettingsRef()[Setting::use_legacy_to_time])
+        return;
+
+    if (auto * alter = ast->as<ASTAlterQuery>())
+        normalizeLegacyToTimeInAlterMetadataDefinitions(*alter);
+    else
+        replaceLegacyToTime(*ast);
+}
+
 BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 {
     ASTSelectWithUnionQuery * modify_query = nullptr;
@@ -901,11 +915,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     BlockIO res;
     const auto & settings = getContext()->getSettingsRef();
 
-    if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
-
-    if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
-        normalizeLegacyToTimeInAlterMetadataDefinitions(query_ptr->as<ASTAlterQuery &>());
+    prepareDefinitions(query_ptr, getContext());
 
     if (settings[Setting::data_type_default_nullable] && !getContext()->isDDLOrOnClusterInternal()
         && !getContext()->getClientInfo().is_shared_catalog_internal)

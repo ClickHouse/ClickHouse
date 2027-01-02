@@ -1,0 +1,6 @@
+-- the index does not serve a CAST that keeps Nullable
+status:       not_applicable
+the real index is used:	0
+-- it serves a CAST that does not
+status:       applicable
+the real index is used:	1

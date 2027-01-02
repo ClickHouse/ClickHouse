@@ -1,12 +1,12 @@
 #include <Interpreters/WhatIf/InterpreterHypotheticalObjectQuery.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/FunctionNameNormalizer.h>
+#include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
@@ -45,44 +45,6 @@ namespace MergeTreeSetting
 namespace
 {
 
-ASTPtr expandUserDefinedSQLFunctions(const ASTPtr & declaration, const ContextPtr & context)
-{
-    ASTPtr expanded = declaration->clone();
-    if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(expanded, context);
-    return expanded;
-}
-
-/// the real `ALTER TABLE ... ADD INDEX` or `ADD PROJECTION` validation, so `CREATE` cannot accept what `ALTER` rejects
-void checkHypotheticalObjectIsAddable(
-    const MergeTreeData & merge_tree,
-    const StorageMetadataPtr & metadata,
-    const ASTPtr & declaration,
-    const ContextPtr & context)
-{
-    auto command_ast = make_intrusive<ASTAlterCommand>();
-    if (declaration->as<ASTIndexDeclaration>())
-    {
-        command_ast->type = ASTAlterCommand::ADD_INDEX;
-        command_ast->set(command_ast->index_decl, declaration->clone());
-    }
-    else
-    {
-        command_ast->type = ASTAlterCommand::ADD_PROJECTION;
-        command_ast->set(command_ast->projection_decl, declaration->clone());
-    }
-
-    auto command = AlterCommand::parse(command_ast.get());
-    if (!command)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ADD command was not parsed back into an alter command");
-
-    AlterCommands commands;
-    commands.push_back(std::move(*command));
-    /// the eligibility check applies the commands, which requires prepare first
-    commands.prepare(*metadata, (*merge_tree.getSettings())[MergeTreeSetting::share_nested_offsets]);
-    merge_tree.checkAlterEligibility(commands, context);
-}
-
 BlockIO createHypotheticalProjection(
     const ASTHypotheticalObjectQuery & query,
     const MergeTreeData & merge_tree,
@@ -91,26 +53,19 @@ BlockIO createHypotheticalProjection(
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
-    const auto & projection_ast = query.projection_decl->as<ASTProjectionDeclaration &>();
+    /// prepared and qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`, so the stored
+    /// declaration does not depend on the session of the `EXPLAIN WHATIF` that validates it again
+    ASTPtr declaration = query.declaration->clone();
+    InterpreterAlterQuery::prepareDefinitions(declaration, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);
 
-    /// `IF NOT EXISTS` must short-circuit before building the descriptor, matching
-    /// `ALTER TABLE ... ADD PROJECTION IF NOT EXISTS`
-    if (query.if_not_exists)
-    {
-        for (const auto & existing : store.getProjectionsForTable(table_id))
-            if (existing.name() == projection_ast.name)
-                return {};
-        if (metadata->projections.has(projection_ast.name))
-            return {};
-    }
+    auto new_metadata = applyHypotheticalObject(merge_tree, metadata, declaration, query.if_not_exists, context);
+    /// the table has a projection with this name, so the `ALTER` added nothing
+    if (new_metadata->projections.size() == metadata->projections.size())
+        return {};
 
-    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`,
-    /// so the stored declaration does not depend on the current database of the `EXPLAIN WHATIF` that validates it again
-    ASTPtr expanded_projection_decl = expandUserDefinedSQLFunctions(query.projection_decl, context);
-    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_projection_decl);
-
-    store.addProjection(
-        table_id, buildHypotheticalProjection(expanded_projection_decl, merge_tree, metadata, context), query.if_not_exists);
+    const auto & name = declaration->as<ASTProjectionDeclaration &>().name;
+    store.addProjection(table_id, new_metadata->projections.get(name), query.if_not_exists);
     return {};
 }
 
@@ -123,7 +78,7 @@ BlockIO createHypotheticalIndex(
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
-    const auto & index_ast = query.index_decl->as<ASTIndexDeclaration &>();
+    const auto & index_ast = query.declaration->as<ASTIndexDeclaration &>();
 
     /// `IF NOT EXISTS` must short-circuit before building/validating the descriptor,
     /// matching `ALTER TABLE ... ADD INDEX IF NOT EXISTS`. The name is taken if a
@@ -137,14 +92,13 @@ BlockIO createHypotheticalIndex(
             return {};
     }
 
-    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
-    ASTPtr expanded_index_decl = expandUserDefinedSQLFunctions(query.index_decl, context);
-    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_index_decl);
+    ASTPtr declaration = query.declaration->clone();
+    InterpreterAlterQuery::prepareDefinitions(declaration, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);
 
-    auto index_desc = describeHypotheticalIndex(expanded_index_decl, metadata, context);
-    checkHypotheticalIndexColumnsAccess(index_desc, expanded_index_decl, table_id, metadata, context);
-    validateHypotheticalIndex(index_desc, expanded_index_decl, merge_tree, metadata, context);
-    store.add(table_id, index_desc, query.if_not_exists);
+    auto index_desc = describeHypotheticalIndex(declaration, metadata, context);
+    checkHypotheticalIndexColumnsAccess(index_desc, declaration, table_id, metadata, context);
+    store.add(table_id, validateHypotheticalIndex(index_desc, declaration, merge_tree, metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -166,18 +120,41 @@ void checkHypotheticalObjectTableAccess(bool is_projection, const String & datab
     context->checkAccess(AccessType::SHOW_COLUMNS, database, table);
 }
 
-/// Mirrors `ALTER TABLE ... ADD PROJECTION`: the descriptor is built and validated the same way,
-/// so EXPLAIN WHATIF can never report a benefit for a projection the user could not materialize
-ProjectionDescription buildHypotheticalProjection(
-    const ASTPtr & declaration, const MergeTreeData & merge_tree, const StorageMetadataPtr & metadata, const ContextPtr & context)
+StorageMetadataPtr applyHypotheticalObject(
+    const MergeTreeData & merge_tree,
+    const StorageMetadataPtr & metadata,
+    const ASTPtr & declaration,
+    bool if_not_exists,
+    const ContextPtr & context)
 {
-    /// `LoadingStrictnessLevel::CREATE` is what a real `ADD PROJECTION` passes, so an invalid
-    /// definition is rejected here rather than silently accepted and skipped later
-    auto projection_desc = ProjectionDescription::getProjectionFromAST(
-        declaration, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE);
+    auto command_ast = make_intrusive<ASTAlterCommand>();
+    command_ast->if_not_exists = if_not_exists;
+    if (declaration->as<ASTIndexDeclaration>())
+    {
+        command_ast->type = ASTAlterCommand::ADD_INDEX;
+        command_ast->set(command_ast->index_decl, declaration->clone());
+    }
+    else
+    {
+        command_ast->type = ASTAlterCommand::ADD_PROJECTION;
+        command_ast->set(command_ast->projection_decl, declaration->clone());
+    }
 
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
-    return projection_desc;
+    auto command = AlterCommand::parse(command_ast.get());
+    if (!command)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ADD command was not parsed back into an alter command");
+
+    const bool share_nested_offsets = (*merge_tree.getSettings())[MergeTreeSetting::share_nested_offsets];
+
+    AlterCommands commands;
+    commands.push_back(std::move(*command));
+    /// the eligibility check applies the commands, which requires prepare first
+    commands.prepare(*metadata, share_nested_offsets);
+    merge_tree.checkAlterEligibility(commands, context);
+
+    auto new_metadata = std::make_shared<StorageInMemoryMetadata>(*metadata);
+    commands.apply(*new_metadata, context, share_nested_offsets);
+    return new_metadata;
 }
 
 IndexDescription describeHypotheticalIndex(const ASTPtr & declaration, const StorageMetadataPtr & metadata, const ContextPtr & context)
@@ -235,7 +212,7 @@ void checkHypotheticalIndexColumnsAccess(
         AccessType::SELECT, table_id, columns.getColumnNamesForSelectAccessCheck(referenced_columns, context, table_id));
 }
 
-void validateHypotheticalIndex(
+IndexDescription validateHypotheticalIndex(
     const IndexDescription & index_desc,
     const ASTPtr & declaration,
     const MergeTreeData & merge_tree,
@@ -253,15 +230,18 @@ void validateHypotheticalIndex(
             fmt::join(supported_types, ", "));
 
     /// validates the arguments, which get() below reads unguarded
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
+    auto new_metadata = applyHypotheticalObject(merge_tree, metadata, declaration, /* if_not_exists = */ false, context);
+    const auto & index = new_metadata->secondary_indices.getByName(index_desc.name);
 
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
-    (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
+    (void)MergeTreeIndexFactory::instance().get(metadata, index, *merge_tree.getSettings());
+    return index;
 }
 
 BlockIO InterpreterHypotheticalObjectQuery::execute()
 {
+    FunctionNameNormalizer::visit(query_ptr.get());
     const auto & query = query_ptr->as<ASTHypotheticalObjectQuery &>();
     auto context = getContext();
 
