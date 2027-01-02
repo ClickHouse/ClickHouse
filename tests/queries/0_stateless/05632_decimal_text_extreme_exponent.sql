@@ -15,3 +15,13 @@ SELECT toDecimal64OrNull('1e-2147483648', 2), toDecimal64OrNull('1e-2147483647',
 
 SELECT '-- ordinary exponents';
 SELECT toDecimal64('1.5e3', 2), toDecimal64('15e-1', 2), toDecimal64('1e15', 2), toDecimal64OrNull('1e16', 2);
+
+-- Apply the exponent before checking precision. Discard excess fractional digits towards zero.
+SELECT toDecimal32('1234567890e-3', 2), toDecimal32('-123456789999E-5', 2), toDecimal32('9999999999e-1', 0);
+SELECT toDecimal32OrNull('0.00000000123456789e9', 2), toDecimal32('-.000000000009876e+10', 4);
+SELECT toDecimal64('123456789012345678912345e-10', 4);
+SELECT * FROM format(CSV, 'd Decimal(5, 2)', '1234567e-4\n0.000012345e5\n');
+
+-- The adjusted value must still fit.
+SELECT toDecimal32OrNull('1234567890e-2', 2), toDecimal32OrNull('0.00000000123456789e16', 2);
+SELECT toDecimal32('1234567890', 2); -- { serverError ARGUMENT_OUT_OF_BOUND }
