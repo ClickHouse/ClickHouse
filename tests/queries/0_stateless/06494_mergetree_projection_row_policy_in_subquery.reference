@@ -1,0 +1,33 @@
+direct_in
+1	one
+2	two
+3	three
+proj_in
+1	one
+2	two
+3	three
+proj_non_policy_col
+one
+three
+two
+proj_count
+3
+proj_limit
+1
+2
+proj_prewhere
+1
+2
+proj_subquery
+3
+proj_join
+1	1
+2	2
+3	3
+proj_permissive_and_restrictive
+1	one
+3	three
+proj_empty_set
+0
+proj_empty_table
+0
