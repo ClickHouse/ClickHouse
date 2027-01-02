@@ -1,0 +1,22 @@
+-- MsgPack: the names a, b, then a again
+a
+b
+a
+entries 2
+-- MsgPack: the same names twice hit the cache
+a
+hits 0
+a
+hits 1
+-- MsgPack: SELECT of the new name after another query filled the cache
+1
+1
+-- Values: the names a, then b
+a
+b
+-- Regexp: the names a, then b
+a
+b
+-- MySQLDump: the names a, then b
+a
+b
