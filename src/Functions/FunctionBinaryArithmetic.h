@@ -88,7 +88,6 @@ namespace ErrorCodes
 
 FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(ContextPtr context);
 
-/// Whether the division of these constants throws, as `intDiv(1, 0)` does.
 bool divisionOfConstantsThrows(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments);
 
 namespace traits_
@@ -5431,7 +5430,6 @@ private:
     ColumnWithTypeAndName left;
     ColumnWithTypeAndName right;
     DataTypePtr return_type;
-    /// Both arguments are constants, and the function throws for them.
     bool throws_for_constants;
 };
 
