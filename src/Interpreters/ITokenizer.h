@@ -136,6 +136,10 @@ private:
 
 using TokenizerPtr = const ITokenizer *;
 
+/// Whether every token of `value` is also a token of `value` followed by NUL bytes. The n-gram tokenizers clamp their
+/// last token to the buffer end, so for them it needs every UTF-8 sequence started in `value` to end within it.
+bool tokensSurviveTrailingNuls(const ITokenizer & tokenizer, std::string_view value);
+
 template <typename Derived>
 class ITokenizerHelper : public ITokenizer
 {
@@ -364,6 +368,9 @@ struct SplitByStringTokenizer final : public ITokenizerHelper<SplitByStringToken
         else
             forEachTokenMultiByte(data, length, callback);
     }
+
+    /// False if any separator is longer than a byte: trailing zero bytes could complete it and cut the last token.
+    [[nodiscard]] bool splitsAtZeroByte() const { return all_separators_single_byte && separator_first_bytes.contains('\0'); }
 
 private:
     /// Returns the length of the separator that starts at `pos`, or 0 if there is none.

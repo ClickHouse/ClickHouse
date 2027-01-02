@@ -36,8 +36,10 @@ SELECT '---- a padded needle declines the index';
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s IN (SELECT fs FROM t_text_padded_needles) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 
-SELECT '---- a needle that carries no padding still prunes';
-SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix';
+SELECT '---- a needle that carries no padding declines the index too';
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
+
+SELECT '---- a String needle still prunes';
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = 'hello' ORDER BY id) SETTINGS force_data_skipping_indices = 'tix';
 
 DROP TABLE t_text_padded_needle;
@@ -82,14 +84,14 @@ SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixe
 SELECT '---- a padded needle declines the index';
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 
-SELECT '---- a needle that carries no padding still prunes';
-SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix';
+SELECT '---- a needle that carries no padding declines the index too';
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_text_padded_needle;
 
 SELECT '-- splitByString tokenizer with the zero byte as a separator on a String column';
 
--- The separators are not inspected, so every `splitByString` index declines a padded needle.
+-- The padding only adds separators, so both padding forms have the needle's terms.
 CREATE TABLE t_text_padded_needle (id UInt32, s String, INDEX tix s TYPE text(tokenizer = splitByString(['\0'])))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 
@@ -101,11 +103,28 @@ SELECT '---- the same rows with and without the index';
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id) SETTINGS use_skip_indexes = 0;
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id);
 
-SELECT '---- a padded needle declines the index';
-SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
-
-SELECT '---- a needle that carries no padding still prunes';
+SELECT '---- a padded needle and a needle that carries no padding both prune';
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix';
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix';
+
+DROP TABLE t_text_padded_needle;
+
+SELECT '-- splitByString tokenizer with a separator that the padding completes on a String column';
+
+-- The stored row 1 is cut before `o`, so the terms of the padding forms differ and the index declines.
+CREATE TABLE t_text_padded_needle (id UInt32, s String, INDEX tix s TYPE text(tokenizer = splitByString(['\0', 'o\0'])))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_text_padded_needle SELECT 1, concat('hello', unhex('0000000000'));
+INSERT INTO t_text_padded_needle SELECT 2, 'world';
+INSERT INTO t_text_padded_needle SELECT 3, 'hello';
+
+SELECT '---- the same rows with and without the index';
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 5) ORDER BY id) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 5) ORDER BY id);
+
+SELECT '---- a needle declines the index';
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_text_padded_needle;
 
@@ -126,8 +145,8 @@ SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixe
 SELECT '---- a padded needle declines the index';
 SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('hello', 10) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 
-SELECT '---- a needle that carries no padding still prunes';
-SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix';
+SELECT '---- a needle that carries no padding declines the index too';
+SELECT groupArray(id) FROM (SELECT id FROM t_text_padded_needle WHERE s = toFixedString('world', 5) ORDER BY id) SETTINGS force_data_skipping_indices = 'tix'; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_text_padded_needle;
 
