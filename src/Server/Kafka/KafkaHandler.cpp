@@ -34,6 +34,8 @@
 #endif
 
 #include <chrono>
+#include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 
@@ -1407,13 +1409,25 @@ void KafkaHandler::offsetFetch(const RequestHeader & header, Reader & request, W
     Int32 num_topics = request.arrayLength();
     if (num_topics >= 0)
     {
+        /// A repeated topic or partition is in the response once: otherwise a small request that repeats a partition
+        /// would make the response contain its committed metadata many times.
         requested.emplace();
+        std::unordered_map<String, size_t> topic_indices;
+        std::set<std::pair<size_t, Int32>> seen_partitions;
         for (Int32 i = 0; i < num_topics; ++i)
         {
-            auto & [name, partitions] = requested->emplace_back(request.string(), std::vector<Int32>{});
+            String name = request.string();
+            auto [topic_it, inserted] = topic_indices.emplace(name, requested->size());
+            if (inserted)
+                requested->emplace_back(std::move(name), std::vector<Int32>{});
+            const size_t topic_index = topic_it->second;
             Int32 num_partitions = request.arrayLength();
             for (Int32 j = 0; j < num_partitions; ++j)
-                partitions.push_back(request.int32());
+            {
+                Int32 partition = request.int32();
+                if (seen_partitions.emplace(topic_index, partition).second)
+                    (*requested)[topic_index].second.push_back(partition);
+            }
             request.taggedFields();
         }
     }
@@ -1527,10 +1541,18 @@ void KafkaHandler::describeGroups(const RequestHeader & header, Reader & request
 {
     const Int16 version = header.api_version;
 
+    /// A repeated group is in the response once: otherwise a small request that repeats a group would make the response
+    /// contain the metadata and assignments of its members many times. So the response is bounded by the retained data
+    /// of the groups, see `GroupCoordinator::max_retained_bytes`.
     std::vector<String> group_ids;
+    std::unordered_set<String> seen_group_ids;
     Int32 num_groups = request.arrayLength();
     for (Int32 i = 0; i < num_groups; ++i)
-        group_ids.push_back(request.string());
+    {
+        String group_id = request.string();
+        if (seen_group_ids.insert(group_id).second)
+            group_ids.push_back(std::move(group_id));
+    }
     if (version >= 3)
         request.boolean(); /// include authorized operations
     request.taggedFields();

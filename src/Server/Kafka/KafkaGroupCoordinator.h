@@ -149,7 +149,7 @@ private:
         RetainedBytesCharge & operator=(const RetainedBytesCharge &) = delete;
         ~RetainedBytesCharge();
 
-        size_t bytes() const { return charged; }
+        [[nodiscard]] size_t bytes() const { return charged; }
         void set(size_t & total_, size_t bytes_);
 
     private:
@@ -181,6 +181,8 @@ private:
         Awaiting awaiting = Awaiting::None;
         /// The size of the id of the group, which is a part of `charge`: a group exists while it has members.
         size_t group_id_size = 0;
+        /// The size of the protocol type of the group, which is charged to every member, as the id of the group.
+        size_t protocol_type_size = 0;
         RetainedBytesCharge charge;
     };
 
@@ -220,7 +222,7 @@ private:
     /// The size of the data from the requests that a member keeps, including its share of the group.
     static size_t retainedBytes(const Member & member);
     /// Whether the members may keep `new_bytes` instead of `old_bytes`.
-    bool canRetain(size_t old_bytes, size_t new_bytes) const;
+    [[nodiscard]] bool canRetain(size_t old_bytes, size_t new_bytes) const;
 
     /// The member with the group instance id, if any.
     static Members::iterator findStaticMember(Group & group, const std::optional<String> & group_instance_id);

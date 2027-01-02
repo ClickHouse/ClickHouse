@@ -57,6 +57,7 @@ constexpr size_t max_generated_member_id_size = max_member_id_prefix_size + 1 + 
 
 size_t retainedBytesOf(
     size_t group_id_size,
+    size_t protocol_type_size,
     size_t member_id_size,
     const std::optional<String> & group_instance_id,
     const String & client_id,
@@ -65,7 +66,7 @@ size_t retainedBytesOf(
     size_t assignment_size)
 {
     /// The fixed part is an estimate of the overhead of the structures of a member and of its group.
-    size_t res = 1024 + group_id_size + member_id_size + (group_instance_id ? group_instance_id->size() : 0)
+    size_t res = 1024 + group_id_size + protocol_type_size + member_id_size + (group_instance_id ? group_instance_id->size() : 0)
         + client_id.size() + client_host.size() + assignment_size;
     for (const auto & [name, metadata] : protocols)
         res += 64 + name.size() + metadata.size();
@@ -197,7 +198,7 @@ void GroupCoordinator::RetainedBytesCharge::set(size_t & total_, size_t bytes_)
 
 size_t GroupCoordinator::retainedBytes(const Member & member)
 {
-    return retainedBytesOf(member.group_id_size, member.member_id.size(), member.group_instance_id, member.client_id,
+    return retainedBytesOf(member.group_id_size, member.protocol_type_size, member.member_id.size(), member.group_instance_id, member.client_id,
         member.client_host, member.protocols, member.assignment.size());
 }
 
@@ -302,7 +303,8 @@ void GroupCoordinator::tryCompleteJoin(Group & group, Clock::time_point now)
 
     for (auto & [_, member] : group.members)
     {
-        member.assignment.clear();
+        /// Free the memory of the assignment, not only its size, because the charge is released.
+        String().swap(member.assignment);
         member.charge.set(retained_bytes, retainedBytes(member));
     }
 
@@ -425,6 +427,7 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
         const size_t old_bytes = existing ? existing->charge.bytes() : 0;
         const size_t new_bytes = retainedBytesOf(
             request.group_id.size(),
+            request.protocol_type.size(),
             request.member_id.empty() ? max_generated_member_id_size : request.member_id.size(),
             request.group_instance_id, request.client_id, request.client_host, request.protocols,
             existing ? existing->assignment.size() : 0);
@@ -459,19 +462,22 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
         group.members[member_id].member_id = member_id;
     }
 
-    group.protocol_type = request.protocol_type;
+    /// The strings are assigned by new copies rather than by copy assignment, which could keep a larger allocation
+    /// of the previous value, while only the new sizes are charged.
+    group.protocol_type = String(request.protocol_type);
 
     {
         Member & member = group.members.at(member_id);
-        member.group_instance_id = request.group_instance_id;
-        member.client_id = request.client_id;
-        member.client_host = request.client_host;
+        member.group_instance_id = std::optional<String>(request.group_instance_id);
+        member.client_id = String(request.client_id);
+        member.client_host = String(request.client_host);
         member.session_timeout_ms = request.session_timeout_ms;
         member.rebalance_timeout_ms = request.rebalance_timeout_ms > 0 ? request.rebalance_timeout_ms : request.session_timeout_ms;
-        member.protocols = request.protocols;
+        member.protocols = std::vector<std::pair<String, String>>(request.protocols);
         member.last_heartbeat = now;
         member.awaiting = keeps_assignment ? Member::Awaiting::None : Member::Awaiting::Join;
         member.group_id_size = request.group_id.size();
+        member.protocol_type_size = group.protocol_type.size();
         member.charge.set(retained_bytes, retainedBytes(member));
     }
 
@@ -615,7 +621,7 @@ GroupCoordinator::SyncResult GroupCoordinator::syncGroup(
         for (const auto & [assigned_member, assignment] : assignments)
             if (auto assigned_it = group.members.find(assigned_member); assigned_it != group.members.end())
             {
-                assigned_it->second.assignment = assignment;
+                assigned_it->second.assignment = String(assignment);
                 assigned_it->second.charge.set(retained_bytes, retainedBytes(assigned_it->second));
             }
 
