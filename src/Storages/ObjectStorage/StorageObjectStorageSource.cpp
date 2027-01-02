@@ -315,61 +315,6 @@ namespace
             || configuration.partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE;
     }
 
-    String getObjectStorageHash(const IObjectStorage & object_storage)
-    {
-        const String description = object_storage.getDescription();
-        return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
-    }
-
-    /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
-    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
-    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
-    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
-    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
-    {
-        switch (object_storage.getType())
-        {
-            case ObjectStorageType::Local:
-                /// Read with the permissions of the server.
-                return String{};
-            case ObjectStorageType::S3:
-            {
-#if USE_AWS_S3
-                auto client = object_storage.tryGetS3StorageClient();
-                if (!client)
-                    return std::nullopt;
-                const auto & client_configuration = client->getClientConfiguration();
-                /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
-                /// (with a bearer token), so the identity is not known.
-                if (!client_configuration.http_client.empty())
-                    return std::nullopt;
-                /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
-                /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
-                const auto credentials = client->getCredentials();
-                SipHash hash;
-                hash.update(credentials.GetAWSAccessKeyId());
-                hash.update('\0');
-                hash.update(credentials.GetAWSSecretKey());
-                hash.update('\0');
-                hash.update(credentials.GetSessionToken());
-                hash.update('\0');
-                for (const auto & header : client_configuration.extra_headers)
-                {
-                    hash.update(header.name);
-                    hash.update('\0');
-                    hash.update(header.value);
-                    hash.update('\0');
-                }
-                return toString(hash.get128());
-#else
-                return std::nullopt;
-#endif
-            }
-            default:
-                return std::nullopt;
-        }
-    }
-
     /// Whether `object_storage` reads a version of an object other than the current one (`?versionId=` of `S3`,
     /// the `version_id` argument of `azureBlobStorage`). The caches are keyed on the path and the ETag, and the
     /// metadata from a listing is of the current version, so such a read must not use them.
@@ -497,7 +442,7 @@ namespace
         const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
     {
         if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+            return fmt::format("s3:{}:{}:{}", object_storage->getStorageInfoHash(), credentials_identity, object_info.getPath());
         return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
     }
 
@@ -519,11 +464,7 @@ namespace
 
 FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token)
 {
-    SipHash hash;
-    hash.update(getObjectStorageHash(object_storage));
-    hash.update(path);
-    hash.update(content_token);
-    return FileCacheKey::fromKey(hash.get128());
+    return FileCacheKey::fromObject(object_storage.getStorageInfoHash(), path, content_token);
 }
 
 namespace Setting
@@ -2786,7 +2727,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                  && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
                      || format_filter_info->need_row_numbers))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
-            && getCredentialsIdentity(*object_storage).has_value();
+            && object_storage->getCredentialsIdentityForCacheKey().has_value();
         if (!may_read_from_caches_only)
             open_object();
 
@@ -3260,12 +3201,12 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
             if (object_storage->getType() != ObjectStorageType::Web)
                 object_with_metadata->path_for_content_cache
-                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
+                    = object_storage->getStorageInfoHash() + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
             else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
                      !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
                 object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
             /// The metadata from a listing proves only the permission to list the objects, not to read them.
-            auto credentials_identity = getCredentialsIdentity(*object_storage);
+            auto credentials_identity = object_storage->getCredentialsIdentityForCacheKey();
             if (!credentials_identity && object_read_authorized)
                 credentials_identity = String{};
             object_with_metadata->credentials_identity_for_content_cache = std::move(credentials_identity);
@@ -3772,7 +3713,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = getCredentialsIdentity(*object_storage))
+        if (auto credentials_identity = object_storage->getCredentialsIdentityForCacheKey())
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }
