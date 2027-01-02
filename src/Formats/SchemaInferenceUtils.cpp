@@ -84,14 +84,13 @@ namespace
 
         using Paths = UnorderedMapWithMemoryTracking<VectorWithMemoryTracking<String>, DataTypePtr, PathHash>;
 
-        explicit DataTypeJSONPaths(Paths paths_) : paths(std::move(paths_))
+        DataTypeJSONPaths(Paths paths_, bool use_string_for_ambiguous_paths_)
+            : paths(std::move(paths_)), use_string_for_ambiguous_paths(use_string_for_ambiguous_paths_)
         {
         }
 
-        DataTypeJSONPaths() = default;
-
         const char * getFamilyName() const override { return "JSONPaths"; }
-        String doGetName() const override { return finalize()->getName(); }
+        String doGetName() const override { return finalize(use_string_for_ambiguous_paths)->getName(); }
         TypeIndex getTypeId() const override { return TypeIndex::JSONPaths; }
 
         bool isParametric() const override
@@ -233,6 +232,7 @@ namespace
         };
 
         Paths paths;
+        bool use_string_for_ambiguous_paths;
     };
 
     void updateTypeIndexes(DataTypes & data_types, TypeIndexesSet & type_indexes)
@@ -321,33 +321,6 @@ namespace
 
         type_indexes.erase(TypeIndex::Int64);
         type_indexes.erase(TypeIndex::UInt64);
-    }
-
-    /// if setting 'try_infer_variant' is true then we convert to type variant.
-    void transformVariant(DataTypes & data_types, TypeIndexesSet & type_indexes)
-    {
-        if (checkIfTypesAreEqual(data_types))
-            return;
-
-        DataTypes variant_types;
-        for (const auto & type : data_types)
-        {
-            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
-            {
-                const auto & current_variants = variant_type->getVariants();
-                variant_types.insert(variant_types.end(), current_variants.begin(), current_variants.end());
-            }
-            else
-            {
-                variant_types.push_back(type);
-            }
-        }
-
-        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
-
-        for (auto & type : data_types)
-            type = variant_type;
-        type_indexes = {TypeIndex::Variant};
     }
 
     /// If we have only date/datetimes types (Date/DateTime/DateTime64), convert all of them to the common type,
@@ -638,7 +611,8 @@ namespace
         if (!type_indexes.contains(TypeIndex::JSONPaths))
             return;
 
-        boost::intrusive_ptr<DataTypeJSONPaths> merged_type = make_intrusive<DataTypeJSONPaths>();
+        boost::intrusive_ptr<DataTypeJSONPaths> merged_type = make_intrusive<DataTypeJSONPaths>(
+            DataTypeJSONPaths::Paths{}, settings.json.use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects);
         auto transform_func = [&](DataTypePtr & type1, DataTypePtr & type2){ transformInferredJSONTypesIfNeeded(type1, type2, settings, json_info); };
         for (auto & type : data_types)
         {
@@ -702,6 +676,119 @@ namespace
         }
     }
 
+    void mergeVariantObjectTypes(DataTypes & types, const FormatSettings & settings, JSONInferenceInfo * json_info)
+    {
+        checkStackSize();
+        TypeIndexesSet indexes;
+        updateTypeIndexes(types, indexes);
+        mergeJSONPaths(types, indexes, settings, json_info);
+        /// During schema union the files have already finalized their object paths as named tuples.
+        if (json_info && json_info->allow_merging_named_tuples)
+            mergeNamedTuples(types, indexes, settings, json_info);
+
+        /// Scalar alternatives prevent the ordinary recursive pass from descending into arrays.
+        /// Merge only object alternatives at corresponding depths, leaving other array types distinct.
+        /// Unfinished JSON arrays (for example, an object and null) are represented
+        /// as unnamed tuples until final inference. Named tuples represent objects.
+        auto is_deferred_array = [](const DataTypePtr & type)
+        {
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
+            return tuple && !tuple->hasExplicitNames();
+        };
+        if (std::ranges::count_if(types, [&](const auto & type) { return isArray(type) || is_deferred_array(type); }) < 2)
+            return;
+
+        /// Expose all alternatives at this depth, then restore the sampled array
+        /// boundaries, tuple positions and element nullability.
+        DataTypes elements;
+        auto collect = [&](const DataTypePtr & nested)
+        {
+            if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
+            {
+                const auto & alternatives = variant->getVariants();
+                elements.insert(elements.end(), alternatives.begin(), alternatives.end());
+            }
+            else
+                elements.push_back(removeNullable(nested));
+        };
+        for (const auto & type : types)
+        {
+            if (isArray(type))
+                collect(assert_cast<const DataTypeArray &>(*type).getNestedType());
+            else if (is_deferred_array(type))
+                for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
+                    collect(element);
+        }
+
+        mergeVariantObjectTypes(elements, settings, json_info);
+        auto it = elements.begin();
+        auto restore = [&](const DataTypePtr & nested) -> DataTypePtr
+        {
+            if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
+            {
+                auto end = it + variant->getVariants().size();
+                auto merged = make_intrusive<DataTypeVariant>(DataTypes(it, end));
+                it = end;
+                return merged;
+            }
+
+            auto merged = *it;
+            ++it;
+            return nested->isNullable() ? makeNullable(merged) : merged;
+        };
+        for (auto & type : types)
+        {
+            if (isArray(type))
+            {
+                const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
+                auto merged = restore(nested);
+                if (merged != nested)
+                    type = make_intrusive<DataTypeArray>(merged);
+            }
+            else if (is_deferred_array(type))
+            {
+                auto fields = assert_cast<const DataTypeTuple &>(*type).getElements();
+                for (auto & field : fields)
+                    field = restore(field);
+                type = make_intrusive<DataTypeTuple>(fields);
+            }
+        }
+    }
+
+    /// if setting 'try_infer_variant' is true then we convert to type variant.
+    void transformVariant(
+        DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings * json_settings = nullptr, JSONInferenceInfo * json_info = nullptr)
+    {
+        if (checkIfTypesAreEqual(data_types))
+            return;
+
+        DataTypes variant_types;
+        for (const auto & type : data_types)
+        {
+            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
+            {
+                const auto & current_variants = variant_type->getVariants();
+                variant_types.insert(variant_types.end(), current_variants.begin(), current_variants.end());
+            }
+            else
+            {
+                variant_types.push_back(type);
+            }
+        }
+
+        /// A previous sample may have put an object inside a Variant. Merge its paths
+        /// with the new objects too, or a permissive named tuple parser can accept a
+        /// different object alternative and silently discard its fields.
+        if (json_settings && json_settings->json.try_infer_objects_as_tuples)
+            mergeVariantObjectTypes(variant_types, *json_settings, json_info);
+
+        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
+
+        for (auto & type : data_types)
+            type = variant_type;
+        type_indexes = {TypeIndex::Variant};
+    }
+
     template <bool is_json>
     void transformInferredTypesIfNeededImpl(DataTypes & types, const FormatSettings & settings, JSONInferenceInfo * json_info)
     {
@@ -747,7 +834,7 @@ namespace
                 mergeJSONPaths(data_types, type_indexes, settings, json_info);
 
             if (settings.try_infer_variant)
-                transformVariant(data_types, type_indexes);
+                transformVariant(data_types, type_indexes, &settings, json_info);
 
         };
 
@@ -784,7 +871,7 @@ namespace
                 mergeNamedTuples(data_types, type_indexes, settings, json_info);
 
             if (settings.try_infer_variant)
-                transformVariant(data_types, type_indexes);
+                transformVariant(data_types, type_indexes, &settings, json_info);
         };
 
         transformTypesRecursively(types, transform_simple_types, transform_complex_types, &settings);
@@ -1328,7 +1415,8 @@ namespace
         DataTypeJSONPaths::Paths paths;
         if (!tryReadJSONObject(buf, settings, paths, {}, json_info, depth))
             return nullptr;
-        return make_intrusive<DataTypeJSONPaths>(std::move(paths));
+        return make_intrusive<DataTypeJSONPaths>(
+            std::move(paths), settings.json.use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects);
     }
 
     template <bool is_json>
