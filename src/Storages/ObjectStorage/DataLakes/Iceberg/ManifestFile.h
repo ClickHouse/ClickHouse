@@ -5,6 +5,7 @@
 #if USE_AVRO
 
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <Core/Range.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
@@ -227,6 +228,11 @@ struct PositionDeletesByDataFile
 {
     std::unordered_map<String, std::vector<ProcessedManifestFileEntryPtr>> single_data_file;
     std::vector<ProcessedManifestFileEntryPtr> other;
+
+    /// Returns the entries of `single_data_file` that apply to the data file. The partition is not compared: Iceberg Java
+    /// writes NULL for a partition value whose source column was dropped.
+    [[nodiscard]] DB::VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>
+    findForDataFile(const std::optional<String> & data_file_identity, Int64 sequence_number) const;
 };
 
 PositionDeletesByDataFile groupPositionDeletesByDataFile(

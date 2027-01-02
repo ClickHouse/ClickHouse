@@ -865,18 +865,16 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 object_info->addPositionDeleteFile(position_delete, resolved_delete_path, scope == Iceberg::PositionDeleteScope::ThisFile);
             ++applied_position_deletes;
         };
+        const auto & path_resolver = persistent_components.path_resolver;
+        Iceberg::PositionDeleteMatchKey data_file_key;
+        if (suitable_position_deletes != 0 || !position_deletes_by_data_file.single_data_file.empty())
+            data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
+        /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
+        for (const auto & position_delete :
+             position_deletes_by_data_file.findForDataFile(data_file_key.identity, manifest_file_entry->sequence_number))
+            apply_position_delete(position_delete, Iceberg::PositionDeleteScope::ThisFile);
         if (suitable_position_deletes != 0)
         {
-            const auto & path_resolver = persistent_components.path_resolver;
-            const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
-            /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
-            const auto & single_data_file = position_deletes_by_data_file.single_data_file;
-            if (auto it = data_file_key.identity ? single_data_file.find(*data_file_key.identity) : single_data_file.end();
-                it != single_data_file.end())
-            {
-                for (const auto & position_delete : defineDeletesSpan(manifest_file_entry, it->second, /* is_equality_delete */ false, logger))
-                    apply_position_delete(position_delete, Iceberg::PositionDeleteScope::ThisFile);
-            }
             const auto & other = position_deletes_by_data_file.other;
             for (const auto & position_delete : defineDeletesSpan(manifest_file_entry, other, /* is_equality_delete */ false, logger))
             {
@@ -900,10 +898,12 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 }
                 apply_position_delete(position_delete, scope);
             }
-            /// Includes the delete files of other data files, which the lookup never visits.
-            ProfileEvents::increment(ProfileEvents::IcebergMinMaxPrunedDeleteFiles, suitable_position_deletes - applied_position_deletes);
-            ProfileEvents::increment(ProfileEvents::IcebergMinMaxNonPrunedDeleteFiles, applied_position_deletes);
+            /// Includes the delete files of other data files, which the lookup never visits. Applied ones can be outside of the partition.
+            ProfileEvents::increment(
+                ProfileEvents::IcebergMinMaxPrunedDeleteFiles,
+                suitable_position_deletes - std::min(suitable_position_deletes, applied_position_deletes));
         }
+        ProfileEvents::increment(ProfileEvents::IcebergMinMaxNonPrunedDeleteFiles, applied_position_deletes);
 
         if (object_info->info.hasPositionDeletes())
         {

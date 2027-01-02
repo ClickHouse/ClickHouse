@@ -861,13 +861,9 @@ static DeletionVectorPlan planDeletionVectors(
         };
 
         /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
-        const auto & single_data_file = position_deletes_by_data_file.single_data_file;
-        if (auto it = data_file_key.identity ? single_data_file.find(*data_file_key.identity) : single_data_file.end();
-            it != single_data_file.end())
-        {
-            for (const auto & position_delete : defineDeletesSpan(matched_file.entry, it->second, /* is_equality_delete */ false, log))
-                add_position_delete(position_delete, PositionDeleteScope::ThisFile);
-        }
+        for (const auto & position_delete :
+             position_deletes_by_data_file.findForDataFile(data_file_key.identity, matched_file.entry->sequence_number))
+            add_position_delete(position_delete, PositionDeleteScope::ThisFile);
         const auto & other = position_deletes_by_data_file.other;
         for (const auto & position_delete : defineDeletesSpan(matched_file.entry, other, /* is_equality_delete */ false, log))
         {
@@ -1365,9 +1361,9 @@ void validateSnapshotForMutation(
             tryGetPartitionSpecs(metadata));
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
-        /// Position deletes carry the default spec id, and readers apply them only to data files of the
-        /// same spec id, even when another spec id has an identical layout. Deletion vectors are written
-        /// under the spec id of their data file, so they are not affected.
+        /// Position deletes carry the default spec id, and readers apply the ones for several data files only to
+        /// data files of the same spec id, even when another spec id has an identical layout. Deletion vectors are
+        /// written under the spec id of their data file, so they are not affected.
         if (!allow_deletion_vectors && manifest_list_entry.partition_spec_id != default_spec_id && !data_files.empty())
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,

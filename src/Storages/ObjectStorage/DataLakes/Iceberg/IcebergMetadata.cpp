@@ -1923,7 +1923,7 @@ std::optional<UInt64> countDeletedRows(
     const IcebergPathResolver & path_resolver,
     LoggerPtr log)
 {
-    auto grouped = groupPositionDeletesByDataFile(position_deletes, path_resolver);
+    const auto grouped = groupPositionDeletesByDataFile(position_deletes, path_resolver);
     if (!grouped.other.empty())
         LOG_DEBUG(
             log, "The row estimate does not subtract {} position delete files not scoped to one resolvable data file", grouped.other.size());
@@ -1932,22 +1932,13 @@ std::optional<UInt64> countDeletedRows(
     if (grouped.single_data_file.empty())
         return deleted_rows;
 
-    /// `defineDeletesSpan` needs them in the order of `operator<=>`.
-    for (auto & [_, deletes] : grouped.single_data_file)
-        std::sort(deletes.begin(), deletes.end());
-
     for (const auto & data_file : data_files)
     {
         const auto data_file_identity = path_resolver.tryStorageIdentity(data_file->parsed_entry->file_path_key);
-        if (!data_file_identity)
-            continue;
-        const auto it = grouped.single_data_file.find(*data_file_identity);
-        if (it == grouped.single_data_file.end())
-            continue;
 
         UInt64 file_scoped_rows = 0;
         std::optional<UInt64> deletion_vector_rows;
-        for (const auto & position_delete : defineDeletesSpan(data_file, it->second, /* is_equality_delete */ false, log))
+        for (const auto & position_delete : grouped.findForDataFile(data_file_identity, data_file->sequence_number))
         {
             const auto & entry = *position_delete->parsed_entry;
             if (entry.record_count < 0)

@@ -456,13 +456,41 @@ static Plan getPlan(
     }
 
     for (const auto & delete_file : all_positional_delete_files)
+        if (delete_file->parsed_entry->isDeletionVector())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Compaction of Iceberg tables with deletion vectors is not supported");
+
+    const auto attach_position_delete = [&](const std::shared_ptr<DataFilePlan> & data_file,
+                                            const ProcessedManifestFileEntryPtr & delete_file,
+                                            Iceberg::PositionDeleteScope scope)
+    {
+        /// Compaction reads the data files under the current schema, which the ORC and Avro readers resolve by name, not by field id.
+        const auto & data_file_format = data_file->data_object_info->info.file_format;
+        const auto & delete_file_format = delete_file->parsed_entry->file_format;
+        if (Poco::toUpper(data_file_format) != "PARQUET" || Poco::toUpper(delete_file_format) != "PARQUET")
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Compaction of Iceberg tables with position deletes is supported only for data and delete files of Parquet format, "
+                "but got a data file of format {} with a delete file of format {}",
+                data_file_format,
+                delete_file_format);
+
+        data_file->data_object_info->addPositionDeleteFile(
+            delete_file,
+            persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key),
+            scope == Iceberg::PositionDeleteScope::ThisFile);
+    };
+
+    const auto grouped = Iceberg::groupPositionDeletesByDataFile(all_positional_delete_files, persistent_table_components.path_resolver);
+    for (const auto & [_, data_file] : plan.path_to_data_file)
+        for (const auto & delete_file :
+             grouped.findForDataFile(data_file->match_key.identity, data_file->data_object_info->info.sequence_number))
+            attach_position_delete(data_file, delete_file, Iceberg::PositionDeleteScope::ThisFile);
+
+    for (const auto & delete_file : grouped.other)
     {
         auto partition_index = plan.partition_encoder.encodePartition(delete_file->normalized_partition_key_value);
         if (partition_index >= plan.partitions.size())
             continue;
-
-        if (delete_file->parsed_entry->isDeletionVector())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Compaction of Iceberg tables with deletion vectors is not supported");
 
         /// `lower/upper_reference_data_file_path` bound the delete file's own `file_path` column,
         /// so a data file outside them has no deleted rows recorded in this delete file.
@@ -485,24 +513,8 @@ static Plan getPlan(
             const auto & data_file_path = data_file->data_object_info->info.data_object_file_path_key;
             const auto scope = persistent_table_components.path_resolver.matchPositionDeleteBounds(
                 lower, lower_key, upper, upper_key, data_file_path, data_file->match_key);
-            if (scope == Iceberg::PositionDeleteScope::None)
-                continue;
-
-            /// Compaction reads the data files under the current schema, which the ORC and Avro readers resolve by name, not by field id.
-            const auto & data_file_format = data_file->data_object_info->info.file_format;
-            const auto & delete_file_format = delete_file->parsed_entry->file_format;
-            if (Poco::toUpper(data_file_format) != "PARQUET" || Poco::toUpper(delete_file_format) != "PARQUET")
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "Compaction of Iceberg tables with position deletes is supported only for data and delete files of Parquet format, "
-                    "but got a data file of format {} with a delete file of format {}",
-                    data_file_format,
-                    delete_file_format);
-
-            data_file->data_object_info->addPositionDeleteFile(
-                delete_file,
-                persistent_table_components.path_resolver.resolve(delete_file->parsed_entry->file_path_key),
-                scope == Iceberg::PositionDeleteScope::ThisFile);
+            if (scope != Iceberg::PositionDeleteScope::None)
+                attach_position_delete(data_file, delete_file, scope);
         }
     }
     plan.history = std::move(snapshots_info);
