@@ -720,6 +720,7 @@ static void runExternalCommand(
 static const String & restart_cmd = "--Reconnecting client";
 static const String & external_cmd = "--External command ";
 static const String & health_check_cmd = "--Health check";
+static const String & unique_key_check_cmd = "--Unique key check";
 
 /// Encode a string as uppercase hex so it contains no whitespace or dots,
 /// making it safe to embed in the one-line external-command replay marker.
@@ -834,6 +835,10 @@ bool Client::buzzHouse()
             else if (startsWith(full_query, health_check_cmd))
             {
                 fuzz_config->validateClickHouseHealth();
+            }
+            else if (startsWith(full_query, unique_key_check_cmd))
+            {
+                fuzz_config->checkUniqueKeys();
             }
             else
             {
@@ -1372,6 +1377,14 @@ bool Client::buzzHouse()
                      {
                          fuzz_config->outf << health_check_cmd << std::endl;
                          fuzz_config->validateClickHouseHealth();
+                     }},
+                    {6
+                         * static_cast<uint32_t>(gen.collectionHas<BuzzHouse::SQLTable>(
+                             [](const BuzzHouse::SQLTable & t) { return t.isAttached() && t.engine.has_unique_key; })),
+                     [&]()
+                     {
+                         fuzz_config->outf << unique_key_check_cmd << std::endl;
+                         fuzz_config->checkUniqueKeys();
                      }},
                     {910,
                      [&]()

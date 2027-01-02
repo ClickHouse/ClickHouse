@@ -312,6 +312,7 @@ def generate_buzz_config(
             "serialization_info_version",
             "skip_empty_columns_on_insert",
             "string_serialization_version",
+            "unique_key_conflict_action",
             "use_const_adaptive_granularity",
             "vertical_merge_algorithm_min_bytes_to_activate",
         ],

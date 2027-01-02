@@ -687,7 +687,9 @@ const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
        {"limit", "0"},
        {"make_distributed_plan", "0"},
        {"enable_parallel_replicas", "0"},
+       {"rewrite_in_to_join", "0"},
        {"use_query_cache", "0"},
+       {"discard_query_data", "0"},
        {"empty_result_for_aggregation_by_empty_set", "0"},
        {"timeout_overflow_mode", "'throw'"},
        {"timeout_overflow_mode_leaf", "'throw'"},
@@ -1817,6 +1819,40 @@ void FuzzConfig::checkTablesIntegrity(const String & target)
                     target,
                     buf);
             }
+        }
+    }
+}
+
+void FuzzConfig::checkUniqueKeys()
+{
+    /// base64, because names with special characters are escaped in TabSeparated.
+    /// Without the external databases, because one that is unreachable fails the query
+    const std::optional<DB::Strings> tables = queryLines(
+        R"(SELECT base64Encode("database"), base64Encode("name"), base64Encode("unique_key") FROM "system"."tables" )"
+        R"(WHERE "unique_key" != '' AND NOT "is_temporary" )"
+        R"(AND "database" IN (SELECT "name" FROM "system"."databases" WHERE NOT "is_external"))",
+        false);
+
+    for (const auto & row : tables.value_or(DB::Strings{}))
+    {
+        const DB::Strings f = splitTabs(row, 3);
+        const String table = DB::backQuote(DB::base64Decode(f[0])) + "." + DB::backQuote(DB::base64Decode(f[1]));
+        const String duplicate = queryFirstLine(
+            fmt::format(
+                "SELECT _partition_id, {0}, count() FROM {1} GROUP BY _partition_id, {0} HAVING count() > 1 LIMIT 1",
+                DB::base64Decode(f[2]),
+                table),
+            false);
+
+        if (!duplicate.empty())
+        {
+            throw DB::Exception(
+                DB::ErrorCodes::BUZZHOUSE_ORACLE,
+                "ClickHouse unique key check on {}:{}: table {} has a key more than once in a partition (partition, key, rows): {}",
+                host,
+                port,
+                table,
+                duplicate);
         }
     }
 }

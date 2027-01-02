@@ -532,6 +532,9 @@ public:
 
     /// Run `CHECK <target>`, e.g. `ALL TABLES` or `TABLE d.t`, and throw on a corrupted part
     void checkTablesIntegrity(const String & target);
+
+    /// Throw when a table with a `UNIQUE KEY` has a key twice in one partition
+    void checkUniqueKeys();
 };
 
 }
