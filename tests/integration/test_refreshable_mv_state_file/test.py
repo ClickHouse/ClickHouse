@@ -281,6 +281,45 @@ def test_a_persisted_running_refresh_is_cleared_on_restart():
         node.query(f"DROP TABLE IF EXISTS {name} SYNC")
 
 
+def test_a_zero_timeslot_after_a_success_keeps_the_schedule():
+    """Older versions stored timeslot 0 after a manual refresh of a view with a very long REFRESH EVERY period.
+
+    0 also means that no refresh has completed yet, which makes a refresh due right away.
+    """
+    name = "rmv_zero_timeslot"
+    node.query(f"DROP TABLE IF EXISTS {name} SYNC")
+    # APPEND, so an extra refresh also shows up as an extra row.
+    node.query(
+        f"CREATE MATERIALIZED VIEW {name} REFRESH EVERY 100 YEAR APPEND (a UInt8) "
+        f"ENGINE = MergeTree ORDER BY tuple() AS SELECT 1 a"
+    )
+    try:
+        before = wait_for_refresh_info(
+            name, "last_success_time", lambda x: x not in ("", "\\N")
+        )
+        state_files = find_refresh_state_files(DB_DISK_PATH)
+        assert len(state_files) == 1
+
+        node.stop_clickhouse()
+        payload, replaced = re.subn(
+            r"^last_completed_timeslot: .*$",
+            "last_completed_timeslot: 0",
+            read_state_file(state_files[0]),
+            flags=re.M,
+        )
+        assert replaced == 1, payload
+        node.exec_in_container(
+            ["bash", "-c", f"printf '%s' {shlex.quote(payload)} > {state_files[0]}"]
+        )
+        node.start_clickhouse()
+
+        wait_for_refresh_info(name, "status", lambda x: x == "Scheduled")
+        assert refresh_info(name, "last_success_time") == before
+        assert node.query(f"SELECT count() FROM {name}").strip() == "1"
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {name} SYNC")
+
+
 def test_finished_refresh_is_not_published_when_the_state_cannot_be_persisted():
     """Blocking the write while a refresh is in flight covers the transition that publishes it.
 

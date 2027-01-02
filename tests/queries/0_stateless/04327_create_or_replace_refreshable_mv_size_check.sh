@@ -22,12 +22,13 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t04327_src (id UInt64) ENGINE = MergeTree 
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO t04327_src SELECT number FROM numbers(1000)"
 
 # `REFRESH EVERY 100 YEAR` keeps `fixed_uuid = false` and pushes the next
-# refresh out far enough that it cannot race with this test.
+# refresh out far enough that it cannot race with this test. `EMPTY` skips the
+# refresh at creation.
 ${CLICKHOUSE_CLIENT} -q "
     CREATE OR REPLACE MATERIALIZED VIEW t04327_mv
         REFRESH EVERY 100 YEAR
         ENGINE = MergeTree ORDER BY id
-        AS SELECT id FROM t04327_src
+        EMPTY AS SELECT id FROM t04327_src
 "
 
 # Force the initial refresh synchronously so the live inner has data.
@@ -43,7 +44,7 @@ ${CLICKHOUSE_CLIENT} --max_table_size_to_drop 1 -q "
     CREATE OR REPLACE MATERIALIZED VIEW t04327_mv
         REFRESH EVERY 200 YEAR
         ENGINE = MergeTree ORDER BY id
-        AS SELECT id FROM t04327_src
+        EMPTY AS SELECT id FROM t04327_src
 " 2>&1 | grep -F "TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT" >/dev/null && echo "rejected" || echo "passed unexpectedly"
 
 # The original view and its inner must still be there.

@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # signs of the offset stay in the future (until 2174) and the view is scheduled without refreshing.
 $CLICKHOUSE_CLIENT -q "
     create materialized view rmv refresh every 300 year randomize for 10000000000000000000 second
-        (x Int64) engine Memory as select 1 as x;"
+        (x Int64) engine Memory empty as select 1 as x;"
 
 # next_refresh_time is a UInt32 DateTime, so the expected instants are compared modulo 2^32.
 query="
