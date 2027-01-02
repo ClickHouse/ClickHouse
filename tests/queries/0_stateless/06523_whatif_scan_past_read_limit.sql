@@ -60,4 +60,10 @@ FROM (EXPLAIN WHATIF SELECT a FROM
       SETTINGS use_index_for_in_with_subqueries = 0, max_bytes_to_read = 160200, optimize_move_to_prewhere = 0, rewrite_in_to_join = 0)
 WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
 
+SELECT '-- the IN subquery that holds the read to estimate does not run before the estimates';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT 1 WHERE 42 IN (SELECT a FROM t_past_limit WHERE b = 42)
+      SETTINGS max_bytes_to_read = 1000000, rewrite_in_to_join = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
+
 DROP TABLE t_past_limit;

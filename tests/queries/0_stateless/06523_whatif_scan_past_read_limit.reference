@@ -42,3 +42,7 @@ With p_b (normal projection, hypothetical):
 status: applicable
 empirical_status: unsupported
 empirical_reason: The scan read more than max_bytes_to_read = 160200, so its partial result is discarded
+-- the IN subquery that holds the read to estimate does not run before the estimates
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: ok

@@ -127,12 +127,20 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
             built_sets->sets.emplace(hash, set_and_key);
 }
 
-/// runs the IN subqueries of the plan that no earlier plan of the statement ran
-void buildSubquerySets(QueryPlan & plan, const ContextPtr & context, const BuiltSetsByHashPtr & built_sets)
+/// runs the IN subqueries of the plan that no earlier plan of the statement ran, except one that holds the read to estimate
+void buildSubquerySets(
+    QueryPlan & plan, const ContextPtr & context, const BuiltSetsByHashPtr & built_sets, const MergeTreeData * estimated_in_set)
 {
     reuseBuiltSets(plan, built_sets);
     forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
     {
+        std::vector<ReadFromMergeTree *> reads;
+        if (estimated_in_set && set.getQueryPlan())
+            collectReadSteps(set.getQueryPlan()->getRootNode(), reads, /* skip_sets */ false);
+        /// only the sets inside it come before the estimates
+        const auto reads_estimated = [&](const auto * read) { return read->getMergeTreeData().getStorageID() == estimated_in_set->getStorageID(); };
+        if (std::ranges::any_of(reads, reads_estimated))
+            return true;
         /// the scope of each read decides later if its index analysis uses the set
         set.buildSetInplace(context, SizeLimits{});
         if (const auto set_and_key = set.getSetAndKey(); set_and_key && set_and_key->set && set_and_key->set->isCreated())
@@ -735,7 +743,9 @@ WhatIfResult estimateHypotheticalObjects(
         interpreter.applyDistributedPlanFallbackIfNeeded();
         const auto sets_context = interpreter.getContext();
         auto sets_plan = std::move(interpreter).extractQueryPlan();
-        buildSubquerySets(sets_plan, sets_context, built_sets);
+        std::vector<ReadFromMergeTree *> reads_out_of_sets;
+        collectReadSteps(plan.getRootNode(), reads_out_of_sets, /* skip_sets */ true);
+        buildSubquerySets(sets_plan, sets_context, built_sets, reads_out_of_sets.empty() ? &data : nullptr);
     }
     count_reads_since(read_at_start);
     scan_budget.rows_before = scan_budget.rows_read;
