@@ -1,0 +1,10 @@
+all deletes succeed
+failed_deletions_count	0
+inner_cache	7
+outer_cache	7
+files in the storage: 7
+the storage removes the first file and throws
+failed_deletions_count	1
+inner_cache	7
+outer_cache	7
+files in the storage: 7

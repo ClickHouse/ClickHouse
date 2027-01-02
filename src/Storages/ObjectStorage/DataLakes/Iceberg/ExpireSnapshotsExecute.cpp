@@ -693,7 +693,7 @@ ExpireSnapshotsResult deleteExpiredFiles(
         throwIfQueryCancelled(context, "expire_snapshots");
         try
         {
-            object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(path)));
+            removeObjectThroughCacheLayers(object_storage, StoredObject(path_resolver.resolve(path)));
             ++deleted_files;
             LOG_DEBUG(log, "Deleted expired file {}", path);
         }
