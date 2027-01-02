@@ -1,0 +1,16 @@
+--- two data files of more than twenty row groups
+1	1
+--- byte ranges, all row groups of a file in one task
+5999
+--- byte ranges, one row group per task
+5999
+--- row group ids, all row groups of a file in one task
+5999
+--- byte ranges, footer read again for every task
+5999
+--- byte ranges, one row group per task, footer read again for every task
+5999
+--- row group ids, one row group per task, footer read again for every task
+5999
+--- the same count over whole files
+5999

@@ -1,0 +1,14 @@
+-- rand() in the join expression: rows
+1	10	100
+2	20	200
+-- rand() in the join expression: filter step kept (1) and join (semi)
+1	1
+-- control, now() instead of rand(): filter step dropped (0) and join (semi)
+0	1
+1	10	100
+2	20	200
+-- assumeNotNull over a pre-join constant: rows
+0
+2
+-- assumeNotNull over a pre-join constant: join stays any (1) and not anti (0)
+1	0
