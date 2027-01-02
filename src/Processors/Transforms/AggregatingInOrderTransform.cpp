@@ -59,7 +59,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     , max_block_size(max_block_size_)
     , max_block_bytes(max_block_bytes_)
     , params(std::move(params_))
-    , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
+    , aggregates_mask(getAggregatesMask(params->params.keys_size, params->params.aggregates_size))
     , sort_description(group_by_description_)
     , aggregate_columns(params->params.aggregates_size)
     , many_data(std::move(many_data_))
@@ -135,7 +135,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     Columns key_columns(params->params.keys_size);
     for (size_t i = 0; i < params->params.keys_size; ++i)
     {
-        const auto pos = inputs.front().getHeader().getPositionByName(params->params.keys[i]);
+        const auto pos = params->aggregator.getKeysPositions()[i];
         materialized_columns.push_back(chunk.getColumns().at(pos)->convertToFullColumnIfConst());
         key_columns[i] = materialized_columns.back();
         if (group_by_key)
@@ -498,7 +498,7 @@ void AggregatingInOrderTransform::generate()
 FinalizeAggregatedTransform::FinalizeAggregatedTransform(SharedHeader header, const AggregatingTransformParamsPtr & params_)
     : ISimpleTransform({std::move(header)}, {std::make_shared<const Block>(params_->getHeader())}, true)
     , params(params_)
-    , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
+    , aggregates_mask(getAggregatesMask(params->params.keys_size, params->params.aggregates_size))
 {
 }
 

@@ -53,22 +53,18 @@ SELECT '-- wrong arguments';
 -- A wrong value of `return_columns` or `store_tags_in_context`.
 SELECT * FROM timeSeriesSelector(ts_hist, 'up', return_columns = 'series'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM timeSeriesSelector(ts_hist, 'up', return_columns = 'id_samples', store_tags_in_context = 'false'); -- { serverError BAD_ARGUMENTS }
--- An argument given both positionally and by name, an unknown argument, an argument given twice.
-SELECT * FROM timeSeriesSelector(ts_hist, 'up', selector = 'down'); -- { serverError BAD_ARGUMENTS }
+-- An unknown argument, an argument given twice.
 SELECT * FROM timeSeriesSelector(ts_hist, 'up', foo = 1); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM timeSeriesSelector(ts_hist, 'up', min_time = 0, min_time = 1); -- { serverError BAD_ARGUMENTS }
 -- `min_time` greater than `max_time`.
 SELECT * FROM timeSeriesSelector(ts_hist, 'up', min_time = 10, max_time = 5); -- { serverError BAD_ARGUMENTS }
 -- A positional argument after a named one.
 SELECT * FROM timeSeriesSelector(ts_hist, min_time = 0, 'up'); -- { serverError BAD_ARGUMENTS }
--- The database given both by name and in the table.
-SELECT * FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_hist, 'up', database = currentDatabase()); -- { serverError BAD_ARGUMENTS }
--- Too few or too many positional arguments, no table, no selector.
+-- The database given both separately and in the table.
+SELECT * FROM timeSeriesSelector(currentDatabase(), {CLICKHOUSE_DATABASE:Identifier}.ts_hist, 'up'); -- { serverError BAD_ARGUMENTS }
+-- Too few or too many positional arguments.
 SELECT * FROM timeSeriesSelector(ts_hist); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT * FROM timeSeriesSelector(ts_hist, selector = 'up'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT * FROM timeSeriesSelector(ts_hist, 'up', 0, 5000); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT * FROM timeSeriesSelector(selector = 'up'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT * FROM timeSeriesSelector(table = 'ts_hist'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 
 -- A table of version 14: its tags table stores a row of a time series per time bucket with samples of it,
 -- but 'id_tags' still returns one row per time series.
