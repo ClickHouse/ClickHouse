@@ -3215,6 +3215,14 @@ Number of granules fully rejected by PREWHERE: every row of the granule was filt
 
 The number of hard page faults in query execution threads. High values indicate either that you forgot to turn off swap on your server, or eviction of memory pages of the ClickHouse binary during very high memory pressure, or successful usage of the 'mmap' read method for the tables data.
 
+### HashJoinBuildRoundMicroseconds {#hashjoinbuildroundmicroseconds}
+
+Elapsed time of the rounds of hash joins (see `HashJoinBuildRounds`).
+
+### HashJoinBuildRounds {#hashjoinbuildrounds}
+
+Number of rounds of hash joins. A round inserts the waiting right blocks into the hash tables, and sizes the tables for the number of keys it estimates. It does not size a fixed-size table, such as the one for a key of one or two bytes. Nor does it size the tables of a join with `OR` in its `ON` clause, or of a round that could take the join to `max_bytes_in_join`: these grow as the keys come. A round that has no room under the spill threshold or the memory limits counts too.
+
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
 Number of hash tables built for hash joins as several parts. Up to `max_threads` threads fill the parts at the same time, and with `max_threads = 1` one thread fills them all. The `parallel_hash_join_threshold` setting decides which hash joins are built this way. A grace hash join adds one for every bucket that it builds with this layout.
@@ -3223,9 +3231,9 @@ Number of hash tables built for hash joins as several parts. Up to `max_threads`
 
 Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.
 
-### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
+### HashJoinSketchKeysMicroseconds {#hashjoinsketchkeysmicroseconds}
 
-How many elements were preallocated in hash tables for hash join.
+Time hash joins spent on the pass over the keys of each right block when it was added, summed over the build streams. The pass adds the keys to the estimate of the number of distinct keys.
 
 ### HedgedRequestsChangeReplica {#hedgedrequestschangereplica}
 
@@ -3651,13 +3659,13 @@ Total time spent executing JOIN reordering algorithm.
 
 Total number of rows in the result of a JOIN operation.
 
-### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
-
-Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.
-
 ### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
 
-Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.
+Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit. See `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinSpillingHashJoinBytesAtSwitch {#joinspillinghashjoinbytesatswitch}
+
+Bytes the `HashJoin` of a `SpillingHashJoin` held when it switched to `GraceHashJoin` or `MergeJoin`.
 
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
@@ -3682,6 +3690,14 @@ Number of successful commits of consumed offsets to Kafka (normally should be th
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
 Number of errors reported by the Kafka client during polls
+
+### KafkaConsumerShortStall {#kafkaconsumershortstall}
+
+Number of Kafka consumer cycles that ended with a short stall (the Keeper session has ended or a Keeper operation failed) and were rescheduled after kafka_consumer_reschedule_ms / 10 instead of the full interval, so that the session is restored quickly
+
+### KafkaConsumerShortStallStreakStart {#kafkaconsumershortstallstreakstart}
+
+Number of Kafka consumer cycles that started a streak of consecutive short stalls, i.e. the first short stall after a cycle without one. Compare with KafkaConsumerShortStall: close values mean rare isolated stalls, while a much larger KafkaConsumerShortStall means consumers are stuck in the fast reschedule mode
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -6425,7 +6441,7 @@ Number of granules pruned at read time by JOIN Runtime Filters. For a part whose
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
-Number of reads set up to prune granules with a JOIN runtime filter at read time. Counted when the read reaches its pipeline carrying the descriptors and has a primary key or skip index to prune them with, whether or not a granule is later examined, so it shows that the descriptors survived every rebuild of the read step.
+Number of reads set up to prune granules with a JOIN runtime filter at read time. Counted when the read reaches its pipeline carrying the descriptors and has a primary key, skip index, or column statistics to prune them with, whether or not a granule is later examined, so it shows that the descriptors survived every rebuild of the read step.
 
 ### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
 
@@ -6622,6 +6638,10 @@ Number of redirects in GET and HEAD requests to S3 storage.
 ### S3ReadRequestsThrottling {#s3readrequeststhrottling}
 
 Number of 429 and 503 errors in GET and HEAD requests to S3 storage.
+
+### S3RefreshableCredentialsRefreshes {#s3refreshablecredentialsrefreshes}
+
+Number of times the temporary S3 credentials from a source that can renew them, such as a data lake catalog that vends credentials, were replaced with new ones
 
 ### S3UploadPart {#s3uploadpart}
 
@@ -8101,7 +8121,7 @@ Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so 
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
-Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` + `WriteBuffer` finalize (+ fsync) in `finish` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.
+Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` in `finishAsync` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes the wait for the file in `waitFinished` and work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.
 
 ### USearchAddComputedDistances {#usearchaddcomputeddistances}
 
@@ -8159,6 +8179,10 @@ Total time spent while version collapsing sorted columns
 
 Time spent exporting decoded Vortex splits into ClickHouse chunks
 
+### VortexDecodeMicroseconds {#vortexdecodemicroseconds}
+
+Time spent decoding and filtering the data of Vortex files, including `VortexConvertMicroseconds`
+
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
 Number of top-level WHERE conjuncts that could not be translated for a Vortex scan and are only applied by ClickHouse afterwards
@@ -8166,6 +8190,10 @@ Number of top-level WHERE conjuncts that could not be translated for a Vortex sc
 ### VortexFilterPushdownConjunctsPushed {#vortexfilterpushdownconjunctspushed}
 
 Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
+
+### VortexFooterReadMicroseconds {#vortexfooterreadmicroseconds}
+
+Time spent reading and parsing the footers of Vortex files that were not in the cache
 
 ### VortexMetadataCacheHits {#vortexmetadatacachehits}
 
@@ -8187,6 +8215,14 @@ Number of conjuncts of PREWHERE and row policies that a Vortex scan applies exac
 
 Number of rows on which the Vortex reader evaluated the conditions of PREWHERE and row policies that the scan does not apply
 
+### VortexPrunedFiles {#vortexprunedfiles}
+
+Number of Vortex files that a scan skipped whole, because the statistics of the file show that no row passes the pushed-down filter
+
+### VortexPrunedSplits {#vortexprunedsplits}
+
+Number of splits of Vortex scans that were skipped, because the statistics of their zones show that no row passes the pushed-down filter. These splits are also counted in `VortexScanEmptySplits`
+
 ### VortexReadBytes {#vortexreadbytes}
 
 Number of bytes a Vortex scan read through the ClickHouse read buffer
@@ -8205,7 +8241,7 @@ Time the pipeline spent waiting for a Vortex scan to deliver the next split
 
 ### VortexScanEmptySplits {#vortexscanemptysplits}
 
-Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
+Number of splits of Vortex scans that returned no rows, because the pushed-down filter dropped all of them
 
 ### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
 
@@ -8213,7 +8249,7 @@ Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not
 
 ### VortexScanSplits {#vortexscansplits}
 
-Number of splits delivered by Vortex scans
+Number of splits of Vortex scans that returned rows. A split is a range of rows that a scan reads as one task
 
 ### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
 

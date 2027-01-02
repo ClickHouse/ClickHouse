@@ -21,6 +21,8 @@ These settings are available in [system.settings](/reference/system-tables/setti
 
 Maximum parser backtracking (how many times it tries different alternatives in the recursive descend parsing process).
 
+Since version 27.1, the size of the left operand of each `BETWEEN` counts too: the operand is in the AST twice, so nested `BETWEEN` would make the AST grow exponentially.
+
 ## max_parser_depth {#max_parser_depth}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
