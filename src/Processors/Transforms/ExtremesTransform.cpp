@@ -55,6 +55,46 @@ void ExtremesTransform::work()
         ISimpleTransform::work();
 }
 
+namespace
+{
+
+/// Whether `value` is or contains (in an `Array`, `Tuple`, `Map` or `Object`) an aggregate function state.
+/// Such values cannot be ordered: the comparison operators of `AggregateFunctionStateData` throw.
+/// The check is done on values rather than on types, because a state can be hidden in a `Dynamic` or
+/// `Variant` column, whose types are always comparable.
+bool containsAggregateFunctionState(const Field & value)
+{
+    switch (value.getType())
+    {
+        case Field::Types::AggregateFunctionState:
+            return true;
+        case Field::Types::Array:
+            for (const auto & elem : value.safeGet<Array>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        case Field::Types::Tuple:
+            for (const auto & elem : value.safeGet<Tuple>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        case Field::Types::Map:
+            for (const auto & elem : value.safeGet<Map>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        case Field::Types::Object:
+            for (const auto & [_, elem] : value.safeGet<Object>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        default:
+            return false;
+    }
+}
+
+}
+
 void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
 {
 
@@ -127,6 +167,14 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
             Field cur_max_value;
 
             columns[i]->getExtremes(cur_min_value, cur_max_value, 0, columns[i]->size());
+
+            /// Extremes containing aggregate function states cannot be merged across chunks: comparing
+            /// such values throws. Keep the values obtained from the first chunk; for aggregate function
+            /// states `getExtremes` fills in default states, so the result is consistent with the
+            /// single-chunk case.
+            if (containsAggregateFunctionState(min_value) || containsAggregateFunctionState(max_value)
+                || containsAggregateFunctionState(cur_min_value) || containsAggregateFunctionState(cur_max_value))
+                continue;
 
             // getExtremes implementations for Nullable and floating point are ignoring Nulls, so do the same here
             auto isNullORNaN = [] (const Field & value)
