@@ -1,0 +1,315 @@
+---
+title: 'Building your first custom observability app'
+sidebarTitle: 'Build your first app'
+description: 'Turn on Generative AI, let Apps guide & ideas study your telemetry and suggest apps for your team, then build one, refine it, and share it. Covers plan mode, the beta limits, and building larger apps through MCP.'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'Observability Apps', 'Apps', 'AI builder', 'Apps guide & ideas', 'plan mode', 'MCP', 'Generative AI', 'interactive apps']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+import { Video } from "/snippets/components/Video/Video.jsx";
+import { Carousel } from "/snippets/components/Carousel/Carousel.jsx";
+
+<BetaBadge/>
+
+<Info>
+**TL;DR**
+
+Your telemetry is arriving, so you can build an app on it. Turn on Generative AI, open **Apps**, and select **Apps guide & ideas**. ClickHouse Observability Apps studies your data and builds a guide with app ideas for your services, written as prompts you can reuse. Pick one, build it, refine it, and share it with your team.
+
+Time required: about 20 minutes
+</Info>
+
+## Why build an app {#why-build-an-app}
+
+Dashboards are good at showing established measures in a grid of charts. Many questions need more than that. Following a feature flag from its rollout to the services and errors it affected, or a failed checkout to the customer and the trace behind it, means moving between views while keeping the same context.
+
+ClickHouse Observability Apps builds that experience for you. You describe the workflow you need, and an AI builder writes an interactive app over your live data, with its own screens, controls, and drill-downs into logs and traces. Apps are built on SQL, so an app can also join your telemetry with other tables in your ClickHouse service, such as customers or orders, to show what a failure means for the business.
+
+As a rule of thumb, use a [dashboard](/clickstack/observability/features/dashboards/overview) to monitor established measures, an [AI notebook](/clickstack/observability/notebooks) to work through an investigation, and an app for a tailored, interactive workflow that others on your team will use.
+
+If you are not sure what to build first, you do not have to decide. **Apps guide & ideas** looks at the data you are sending and suggests apps for it. This guide starts there.
+
+## Prerequisites {#prerequisites}
+
+- A ClickHouse Observability service that is receiving telemetry.
+- Generative AI turned on for your team. The first step below shows how.
+- A role with **Manage** access to Apps. The built-in **Admin** and **Member** roles have it. **ReadOnly** can open apps but not build them. See [Access control](/clickstack/observability/features/apps/overview#access-control).
+
+## Build your first app {#build-your-first-app}
+
+<Steps>
+<Step title="Turn on Generative AI" id="turn-on-generative-ai">
+The app builder is an AI agent, so a team admin must turn on Generative AI before anyone can build an app. Viewing an app does not use AI.
+
+1. Open **Team Settings** and find **Configure Generative AI**.
+2. Turn on the Generative AI toggle.
+3. Review and accept the consent dialog.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![Configure Generative AI settings in Team Settings, with the Generative AI toggle turned on](/images/clickstack/observability-notebook-ai-consent.png)
+
+</Frame>
+
+</div>
+
+If you are not an admin, ask one to do this. It only has to be done once for the team.
+</Step>
+
+<Step title="Open Apps" id="open-apps">
+Select **Apps** in the left navigation. The page opens with a prompt box asking **What should we build?**, and three starter prompts below it: **Apps guide & ideas**, **System overview**, and **Service and infrastructure map**.
+
+If **Apps** is missing from the navigation, your role may have no access to Apps. Ask a team admin to check your role under **Team Settings → Members & Roles**.
+</Step>
+
+<Step title="Start with Apps guide & ideas" id="start-with-apps-guide-and-ideas">
+Select **Apps guide & ideas**. It fills the prompt box with a prompt for a guide app based on your data. Select **Build app**, or press Enter.
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/observability_apps_guide_and_ideas_prompt_8c30077429.mp4" />
+</Frame>
+
+<Warning>
+Never ask the builder to put personally identifiable information (PII) or other sensitive data into an app. The app's code and chat are stored with it and are visible to everyone it is shared with.
+</Warning>
+</Step>
+
+<Step title="Build and explore the guide" id="build-and-explore-the-guide">
+ClickHouse Observability builds the app. This can take a few minutes.
+
+Each panel in the finished app suggests another app you could build from your own data: your services, logs, traces, and metrics. Each suggestion is a prompt that you can reuse as it is or adapt.
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/observability_apps_guide_and_ideas_2d1d2ff789.mp4" />
+</Frame>
+
+Your suggestions depend on the data you are sending, so they will differ from the ones in the video.
+</Step>
+
+<Step title="Build one of the ideas" id="build-one-of-the-ideas">
+Copy a suggested prompt. Go back to **Apps**, paste it into the prompt box, and select **Build app**. You can change the prompt first, for example to name the team that will use the app or the services it should focus on.
+
+When the build finishes, try the app the way your team would: select a service, change the time range, and follow a drill-down into the logs or traces behind a chart. Drill-downs open in the search and trace views of ClickHouse Observability.
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/observability_apps_idea_built_f7db428c53.mp4" />
+</Frame>
+
+The toolbar in the top right has the controls every app shares, including the time picker, **About this app**, **Versions**, **View code**, sharing, and **Edit with AI**. See [Use an app](/clickstack/observability/features/apps/overview#use-an-app).
+</Step>
+
+<Step title="Refine the app" id="refine-the-app">
+Make a small change to see how editing works. Select **Edit with AI**, describe the change in the builder panel, and select **Update app**. Some ideas to try:
+
+- Add a control: `Add a dropdown to choose a service, and filter every chart by it.`
+- Add a visualization: `Add a heatmap of request latency over time below the error chart.`
+- Change the look: `Switch the charts to a colorblind-friendly color palette.`
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/observability_apps_refine_4928f2ff77.mp4" />
+</Frame>
+
+The app updates when the build finishes. Each change is saved as a new version once it is built, and the new version is live for everyone who can see the app. To switch back, open **Versions** in the toolbar and select an earlier version to restore it. Each entry shows what changed, when, and who made the change.
+</Step>
+</Steps>
+
+## Have your own idea? Use plan mode {#have-your-own-idea-use-plan-mode}
+
+When you already know what you want, describe it instead of starting from a suggestion. A more detailed prompt gets a better first build. Say who will use the app, the questions they need to answer, and what they should be able to explore: the comparisons, the filters, and what happens when someone selects a service or an error.
+
+You do not have to write all of that yourself. Type a short description, then select the magic wand button in the prompt box. Plan mode hands your idea to the builder, which knows what an app can do, and returns a more detailed prompt. Edit it, keep the parts you want, and select **Build app**. With an empty prompt box, the magic wand writes a prompt for you from a set of ideas and themes.
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/Lightweight_plan_mode_hd_6c4397098f.mp4" />
+</Frame>
+
+For example, start from a prompt like this one and let plan mode fill in the rest:
+
+```text wrap
+Show our feature flags and when they changed. Compare request rates, errors, and latency between enabled and disabled traffic, then let me explore the services and traces behind any regression.
+```
+
+## Check the result {#check-the-result}
+
+Treat the first build as a starting point, and review it before you rely on it or share it:
+
+- **Test it yourself.** The builder tests its SQL against your data while it works, but it cannot run the app or see its UI. Click through each view and change the time range to check that everything responds.
+- **Check the queries.** **About this app** lists every query the app runs. A query that runs can still answer the wrong question: counting spans with an error is not the same as counting failed requests, because one failed request can produce several error spans.
+- **Explain your own fields.** The builder knows the OpenTelemetry conventions, but it cannot reliably work out what a custom attribute such as a tenant ID or a review stage means. Say so in your prompt.
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/observability_apps_about_this_app_025c3eddda.mp4" />
+</Frame>
+
+If the app shows an error, the builder panel lists it under **The app reported errors**. Select **Ask the builder to fix it**. If a change makes things worse, restore an earlier version, or ask the builder to undo it.
+
+## Share the app with your team {#share-the-app-with-your-team}
+
+A new app is private. To share it, select the sharing button (lock icon) and confirm with **Share**. Only the person who created the app can share it or make it private again.
+
+<Frame>
+  <Video src="https://clickhouse.com/uploads/observability_apps_share_acbbac008b.mp4" />
+</Frame>
+
+Before you share, keep in mind:
+
+- Queries in a shared app run with each viewer's own data access. Sharing does not give anyone your access, so two people can see different results in the same app.
+- The app's code and chat can include data the builder saw with your access, which some teammates cannot otherwise see. Review the app before you share it.
+- Access cannot yet be limited to individual apps. Once an app is shared, everyone on the team whose role can read apps can open it.
+
+## Limits to know about {#limits-to-know-about}
+
+Apps is in beta. These limits apply today:
+
+| What | Limit |
+|---|---|
+| A build in the built-in builder | 15 minutes, 40 steps, and 60 tool calls |
+| App source code | 500,000 characters |
+| A query | Read-only, 60 seconds, and 5,000 rows by default, at most 10,000 |
+
+An app runs in a sandbox in your browser, so it:
+
+- Cannot call external services. All of its data comes from your ClickHouse service, through ClickHouse Observability.
+- Keeps state only in the URL, such as its filters and time range. **Copy link** shares that state.
+- Can write to the clipboard, but cannot read the clipboard or any other browser storage.
+- Cannot show session replays.
+- Does not support alerts. To alert on a measure, use a [dashboard alert](/clickstack/observability/features/alerts#dashboard-alerts).
+
+If a build reaches the 15-minute limit before the app is finished, build the app in stages: ask for its core first, then add features with **Edit with AI**, one prompt at a time. For a larger app, build it through MCP instead, as described below.
+
+### Build larger apps through MCP {#build-larger-apps-through-mcp}
+
+The build limits apply to the builder inside ClickHouse Observability. For a larger app, build it from your own agent instead. Connect the agent to the ClickStack MCP server as described in [Connecting an AI agent with the MCP server](/clickstack/managed-onboarding/using-the-mcp-server-serverless), then ask it to build the app. The agent reads the app authoring guide from the server before it starts, and it can use any model you choose. The app appears under **Apps**, with its versions, like any other. The limit on source code size still applies.
+
+This also works at the end of an investigation. Once your agent has found the problem, ask it to turn its findings into an app your team can check:
+
+```text wrap
+Turn this investigation into an app. Show the affected services, compare their behavior before and after the rollout, and let my team explore the requests supporting your findings.
+```
+
+## Prompts to try next {#prompts-to-try-next}
+
+These work on standard OpenTelemetry logs, traces, and metrics, so they suit most services. Adapt them to yours.
+
+**An SLO tracker**
+
+```text wrap
+Build an SLO app for my services. For each service, let me set targets for the share of requests that succeed and for p95 latency, then show whether it meets them over the selected time range, how much error budget is left, and how fast it is burning. Let me select a service to see the requests that used up its budget.
+```
+
+**Error triage**
+
+```text wrap
+Build an error triage app. Group the errors in my logs and traces by service and message, show which ones are new or growing compared with the previous period, and let me open the logs and traces behind any error.
+```
+
+**A metrics explorer**
+
+```text wrap
+Build me a metrics explorer so I can understand all the metrics, their properties, their cardinality, and their distributions.
+```
+
+An app can also query other tables in your ClickHouse service that you can read, not only the sources set up in ClickHouse Observability. To bring business context into an app, such as customer or order data, name those tables in your prompt and explain how they relate to your telemetry.
+
+### Gallery of ideas {#gallery-of-ideas}
+
+Each of these apps was built from a prompt on OpenTelemetry demo data, and most of them work on any services that send standard logs, traces, or metrics. To build one like it, describe it in your own words in the prompt box, or select **Apps guide & ideas** for suggestions based on your own data. Use the arrows or the dots to flip through them.
+
+<Carousel
+  label="Gallery of app ideas"
+  slides={[
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-red-signals.webp",
+      alt: "An app showing request rate, error rate, and p95 duration, with each service as a hexagon colored by its error rate",
+      title: "RED signal monitor",
+      description: "Rate, errors, and duration for every service, as a honeycomb colored by error rate.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-kubernetes.webp",
+      alt: "A Kubernetes overview with container and pod counts, node health, events, and CPU and memory charts per node and pod",
+      title: "Kubernetes infrastructure",
+      description: "Containers, pods, nodes, and events, with CPU and memory use per node and pod.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-ingest-flow.webp",
+      alt: "A pipeline diagram showing node agents, the OpenTelemetry gateway collector, ClickHouse tables, and the UI, with throughput on each link",
+      title: "Telemetry ingest flow",
+      description: "The whole pipeline on one screen, from agents through the gateway into ClickHouse.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-slo.webp",
+      alt: "A table of services with availability, latency percentiles, and remaining availability and latency budgets",
+      title: "SLOs and error budgets",
+      description: "Availability and latency targets for each service, and how much budget is left.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-metrics-explorer.webp",
+      alt: "A metrics explorer with a metric catalog, a rate chart for the selected metric, and a table of its attributes and cardinality",
+      title: "Metrics explorer",
+      description: "Browse and chart every metric, and inspect its attributes and cardinality.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-what-changed.webp",
+      alt: "An app ranking the biggest changes in log errors, span latency, and metrics against the previous window, with a per-service overview",
+      title: "What changed",
+      description: "The biggest shifts in logs, traces, and metrics compared with a baseline window.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-data-catalog.webp",
+      alt: "A data catalog with database and table counts, a storage treemap, findings about unread and duplicated tables, and a table list",
+      title: "Data catalog",
+      description: "Every database and table, with storage, compression, and unused or duplicated tables.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-journey-map.webp",
+      alt: "User journey cards with request and error sparklines above a dependency map of the services a checkout journey calls",
+      title: "Critical journey map",
+      description: "User journeys such as checkout, and the services and queues each one depends on.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-observatory.webp",
+      alt: "An animated galaxy of services connected by orbits, above a 3D view of users, services, pods, and hosts",
+      title: "Observatory",
+      description: "An animated galaxy of services, with orbits for call depth and particles for live calls.",
+    },
+  ]}
+/>
+
+### And one just for fun {#and-one-just-for-fun}
+
+Apps are not limited to charts and tables. Once your first app works, try this:
+
+```text wrap
+Build a tiny pixel-art town where each of my services is a building. Lights are on when a service is healthy, smoke rises from the roof as its error rate climbs, and a fire engine races to whichever building is having the worst hour. Let me click a building to see its latest errors.
+```
+
+Here is the town that this prompt built on demo data:
+
+<Frame>
+
+![A pixel-art town where each service is a building, with smoke over the buildings that have errors and a fire engine at the busiest one](/images/clickstack/getting-started/observability-apps-service-town.webp)
+
+</Frame>
+
+## If it does not work {#if-it-does-not-work}
+
+- If **Apps** is not in the navigation, or you cannot build an app, ask a team admin to check that Generative AI is turned on and that your role has **Manage** access to Apps.
+- If a build stops at the 15-minute limit, build the app in stages: ask for its core first, then add the rest one follow-up prompt at a time. For a larger app, [build it through MCP](#build-larger-apps-through-mcp), where the builder's limits do not apply.
+- If ClickHouse Observability shows **This app failed to load** or **This app crashed while rendering**, select **Ask the builder to fix it** in the builder panel, or restore an earlier version.
+- If a chart is empty, widen the time range, and check in **Search** that the data you expect is arriving.
+- If the app answers a different question from the one you meant, say so with **Edit with AI**. Name the services and fields you care about, and say how you define an error or a failure.
+
+## Next steps {#next-steps}
+
+- [Observability Apps](/clickstack/observability/features/apps/overview): the reference for building, editing, versioning, and sharing apps.
+- [Manage apps with Terraform](/clickstack/observability/features/apps/overview#manage-apps-with-terraform): export an app's code, keep it in Git, review changes through pull requests, and promote it between environments.
+- [App SDK and runtime](/clickstack/observability/features/apps/sdk): the interface app code uses, if you want to read or edit the code yourself.
+- [Announcing Observability Apps in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta): the tips section covers writing more detailed prompts, with worked examples.
+- [Connecting an AI agent with the MCP server](/clickstack/managed-onboarding/using-the-mcp-server-serverless): build larger apps, or turn an investigation into one, from your own agent.
+- [Generating a dashboard with AI](/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless): describe a dashboard and have it built from your telemetry.

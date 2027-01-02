@@ -2450,19 +2450,17 @@ def test_sts_external_id(started_cluster):
 
 def test_sts_credential_refresh_on_expired_token(started_cluster):
     """When an S3 read fails mid-query with an `ExpiredToken`-style error,
-    `GlueCatalog::getCredentialsConfigurationCallback` should fire and the read
-    should recover with freshly-vended STS credentials.
+    the credentials source that `GlueCatalog` puts into `TableMetadata` should give new ones,
+    and the read should recover with freshly-vended STS credentials.
 
-    Without the override (the previous behavior), the catalog inherits the default
-    `std::nullopt` from `ICatalog::getCredentialsConfigurationCallback`,
-    `ReadBufferFromS3::processException` skips the refresh branch, and the read
-    surfaces the `ExpiredToken` to the user.
+    Without the source, the S3 client cannot get new credentials, and the read surfaces
+    the `ExpiredToken` to the user.
 
     The `s3_send_request_throw_expired_token` failpoint fires inside
-    `ReadBufferFromS3::sendRequest`, so it covers both `nextImpl`-driven
+    `S3::Client::GetObject`, so it covers both `nextImpl`-driven
     streaming reads and the `readBigAt` range-read path that Parquet column-chunk
     reads go through. It is `ONCE`, so only the first S3 GET fails — the
-    subsequent retry triggered by the credentials refresh callback succeeds.
+    repeated request with the refreshed credentials succeeds.
     """
     node = started_cluster.instances["node1"]
 
@@ -2509,55 +2507,60 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
         f"Baseline query returned {pre_failpoint}, expected {int(expected_sum)}"
     )
 
-    qid_select = uuid.uuid4().hex
-    node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
-    try:
-        result = node.query(
-            f"SELECT sum(value) FROM {db_name}.`{root_namespace}.{table_name}` "
-            "SETTINGS max_threads = 1",
-            query_id=qid_select,
+    # The failpoint is global to the server and fires once, so a background S3 read (e.g. of a table definition
+    # on the database disk) can take it before the query. Repeat until the query takes it.
+    failpoint_fired = 0
+    for _ in range(10):
+        qid_select = uuid.uuid4().hex
+        node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
+        try:
+            result = node.query(
+                f"SELECT sum(value) FROM {db_name}.`{root_namespace}.{table_name}` "
+                "SETTINGS max_threads = 1",
+                query_id=qid_select,
+            )
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
+
+        assert result.strip() == str(int(expected_sum)), (
+            f"Expected sum {int(expected_sum)} after refresh-driven retry, got: {result}"
         )
-    finally:
-        node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
 
-    assert result.strip() == str(int(expected_sum)), (
-        f"Expected sum {int(expected_sum)} after refresh-driven retry, got: {result}"
-    )
+        node.query("SYSTEM FLUSH LOGS system.text_log")
 
-    node.query("SYSTEM FLUSH LOGS system.text_log")
+        failpoint_fired = int(
+            node.query(
+                "SELECT count() FROM system.text_log "
+                "WHERE message LIKE 'S3 rejected the credentials%' "
+                "AND message LIKE '%ExpiredToken%' "
+                f"AND query_id = '{qid_select}'"
+            ).strip()
+        )
+        if failpoint_fired:
+            break
 
     # Diagnostic: confirm the failpoint actually tripped. If this assertion fails,
     # the test environment did not reach the credential-refresh code path at all
     # (e.g. column chunks completed in a single `nextImpl` call); the refresh-log
     # assertion below would be vacuous.
-    failpoint_fired = int(
-        node.query(
-            "SELECT count() FROM system.text_log "
-            "WHERE message LIKE '%Caught exception while reading S3 object%' "
-            "AND message LIKE '%ExpiredToken%' "
-            "AND event_time >= now() - INTERVAL 5 MINUTE"
-        ).strip()
-    )
     assert failpoint_fired >= 1, (
-        "Failpoint `s3_send_request_throw_expired_token` did not fire — "
-        "`processException` was never invoked, so the credentials-refresh "
+        "Failpoint `s3_send_request_throw_expired_token` did not fire for the tested query in 10 attempts - "
+        "the S3 client never saw `ExpiredToken`, so the credentials-refresh "
         "code path was not exercised."
     )
 
-    # The `LOG_DEBUG` in `GlueCatalog::getCredentialsConfigurationCallback` must
-    # have fired — its absence would mean the override is not in place and the
-    # retry was attributable to some other path.
+    # The `LOG_DEBUG` in `AWSCredentialsSource::fetch` must have fired — its absence would mean
+    # that the source is not in place and the retry was attributable to some other path.
     refresh_log_count = int(
         node.query(
             "SELECT count() FROM system.text_log "
-            "WHERE message LIKE '%Refreshing AWS credentials%after expired token%' "
-            "AND event_time >= now() - INTERVAL 5 MINUTE"
+            "WHERE message LIKE '%Refreshing AWS credentials%' "
+            f"AND query_id = '{qid_select}'"
         ).strip()
     )
     assert refresh_log_count >= 1, (
-        "The failpoint fired but `GlueCatalog::getCredentialsConfigurationCallback` "
-        "was not invoked — the override is missing or not wired into "
-        "`StorageS3Configuration::createObjectStorage`"
+        "The failpoint fired but the credentials source of `GlueCatalog` was not asked — "
+        "it is missing or not wired into `StorageS3Configuration::createObjectStorage`"
     )
 
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")

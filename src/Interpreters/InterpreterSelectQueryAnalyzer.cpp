@@ -25,6 +25,7 @@
 #include <Storages/IStorage.h>
 
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
+#include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
@@ -69,6 +70,7 @@ namespace Setting
 {
 extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
 extern const SettingsUInt64 automatic_parallel_replicas_mode;
+extern const SettingsBool enable_case_insensitive_syntax;
 extern const SettingsBool inject_random_order_for_select_without_order_by;
 extern const SettingsParallelReplicasMode parallel_replicas_mode;
 extern const SettingsBool use_concurrency_control;
@@ -158,7 +160,13 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
 
     if (select_query_options.allow_compound_table_identifier_qualification)
+    {
         result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
+        /// A stored or resolved text (the flag is false) is read as written: switch the setting off for it.
+        if (!*select_query_options.allow_compound_table_identifier_qualification
+            && result_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            result_context->setSetting("enable_case_insensitive_syntax", false);
+    }
 
     const auto & settings = result_context->getSettingsRef();
     // If `automatic_parallel_replicas_mode` is not zero, the heuristic for automatic parallel replicas decides whether
@@ -462,6 +470,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 {
     ProfileEventTimeIncrement<Microseconds> analysis_time_watch(ProfileEvents::QueryAnalysisMicroseconds);
 
+    /// The text of a query; stored SQL that comes here (a view body) is marked in the context.
     auto query_tree = buildQueryTree(query, context);
 
     /// We should not apply any query tree level optimizations on shards
@@ -508,6 +517,9 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 
         /// Not an optimization: a shard plans view bodies the initiator never analyzed, so this pass has not run on them.
         DisableParallelReplicasPass{}.run(query_tree, context);
+        /// Not an optimization either, for the same reason: a view body inlined here (`analyzer_inline_views`) may read `_shard_num`
+        /// of a `Distributed` table, which must become `shardNum` before the query is sent to the shards, whose tables do not have it.
+        ShardNumColumnToFunctionPass{}.run(query_tree, context);
     }
     else
     {
