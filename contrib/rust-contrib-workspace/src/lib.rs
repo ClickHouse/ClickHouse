@@ -4,6 +4,8 @@
 pub use _ch_rust_chdig;
 #[cfg(feature = "delta_kernel")]
 pub use _ch_rust_delta_kernel;
+#[cfg(feature = "drain3")]
+pub use _ch_rust_drain3;
 #[cfg(feature = "dwarf")]
 pub use _ch_rust_dwarf;
 #[cfg(feature = "pco")]

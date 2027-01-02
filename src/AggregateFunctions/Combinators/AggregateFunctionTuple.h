@@ -75,6 +75,12 @@ public:
             nested->checkAllowedBySettings(settings);
     }
 
+    void checkMergeAllowedBySettings(const Settings & settings) const override
+    {
+        for (const auto & nested : nested_functions)
+            nested->checkMergeAllowedBySettings(settings);
+    }
+
     bool isVersioned() const override;
     size_t getDefaultVersion() const override;
     size_t getVersionFromRevision(size_t revision) const override;

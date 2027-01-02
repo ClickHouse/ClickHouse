@@ -17,6 +17,7 @@ wasmtime = ["dep:_ch_rust_wasmtime"]
 delta_kernel = ["dep:_ch_rust_delta_kernel"]
 chdig = ["dep:_ch_rust_chdig"]
 dwarf = ["dep:_ch_rust_dwarf"]
+drain3 = ["dep:_ch_rust_drain3"]
 
 [dependencies]
 _ch_rust_polyglot = { path = "../polyglot-cmake", optional = true }
@@ -26,3 +27,4 @@ _ch_rust_wasmtime = { path = "../wasmtime-cmake", optional = true }
 _ch_rust_delta_kernel = { path = "../delta-kernel-rs-cmake", optional = true }
 _ch_rust_chdig = { path = "../chdig-cmake", optional = true }
 _ch_rust_dwarf = { path = "../dwarf-cmake", optional = true }
+_ch_rust_drain3 = { path = "../drain3-cmake", optional = true }

@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <AggregateFunctions/registerAggregateFunctions.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -14,6 +16,9 @@ void registerAggregateFunctionAvgWeighted(AggregateFunctionFactory &);
 void registerAggregateFunctionCount(AggregateFunctionFactory &);
 void registerAggregateFunctionDeltaSum(AggregateFunctionFactory &);
 void registerAggregateFunctionDeltaSumTimestamp(AggregateFunctionFactory &);
+#if USE_DRAIN3
+void registerAggregateFunctionDrainPatterns(AggregateFunctionFactory &);
+#endif
 void registerAggregateFunctionEstimateCompressionRatio(AggregateFunctionFactory & factory);
 void registerAggregateFunctionHierarchicalKMeans(AggregateFunctionFactory &);
 void registerAggregateFunctionGroupArray(AggregateFunctionFactory &);
@@ -134,6 +139,9 @@ void registerAggregateFunctions()
         registerAggregateFunctionCount(factory);
         registerAggregateFunctionDeltaSum(factory);
         registerAggregateFunctionDeltaSumTimestamp(factory);
+#if USE_DRAIN3
+        registerAggregateFunctionDrainPatterns(factory);
+#endif
         registerAggregateFunctionEstimateCompressionRatio(factory);
         registerAggregateFunctionHierarchicalKMeans(factory);
         registerAggregateFunctionGroupArray(factory);

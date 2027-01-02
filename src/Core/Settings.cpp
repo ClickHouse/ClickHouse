@@ -12467,6 +12467,10 @@ Allows to use the `MaterializedPostgreSQL` table engine.
 Enables the experimental aggregate function `sequenceNextNode`, which is used for funnel analysis. If disabled, using `sequenceNextNode` throws an exception.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_funnel_functions, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_funnel_functions`."}) \
+    DECLARE(Bool, enable_drain_patterns_function, false, R"(
+Enables the experimental aggregate function `drainPatterns`, which finds patterns in log messages. If disabled, using `drainPatterns` throws an exception.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting to enable the experimental aggregate function `drainPatterns`."}) \
     DECLARE_WITH_ALIAS(Bool, allow_nlp_functions, false, R"(
 Enable functions for natural language processing.
 )", BETA | FEATURE_GATE, allow_experimental_nlp_functions, \

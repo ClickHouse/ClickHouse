@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "_ch_rust_drain3"
+version = "0.1.0"
+dependencies = [
+ "drain3",
+]
+
+[[package]]
 name = "_ch_rust_dwarf"
 version = "0.1.0"
 dependencies = [
@@ -70,6 +77,7 @@ version = "0.1.0"
 dependencies = [
  "_ch_rust_chdig",
  "_ch_rust_delta_kernel",
+ "_ch_rust_drain3",
  "_ch_rust_dwarf",
  "_ch_rust_pco",
  "_ch_rust_polyglot",
@@ -1762,6 +1770,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "drain3"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d7698ebe03ed4cb3b41ded354d10f0bf2623c1255b32e51750805603f3e9ead"
+dependencies = [
+ "regex",
+ "rustc-hash",
+ "smallvec",
 ]
 
 [[package]]
