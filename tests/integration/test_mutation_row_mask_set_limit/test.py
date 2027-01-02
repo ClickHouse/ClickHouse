@@ -356,3 +356,41 @@ def test_rollup_subquery_is_not_coalesced():
         )
         assert replicated_node.query(f"SELECT n FROM {table} ORDER BY n") == ""
         assert int(replicated_node.count_in_log("Coalesced row-mask updates for part")) == coalesced_count
+
+
+def test_command_alias_scope_with_row_mask_coalescing():
+    # The alias `p` of the DELETE command is local to it, so `p` in the coalesced commands is the column.
+    for enabled in (1, 0):
+        table = "t_alias_scope_on" if enabled else "t_alias_scope_off"
+        replicated_node.query(
+            f"CREATE TABLE {table} (n UInt64, v UInt64, p UInt32, k String) "
+            "ENGINE = MergeTree ORDER BY n "
+            "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+            "min_bytes_for_full_part_storage = 0, "
+            f"enable_row_mask_update_coalescing = {enabled}"
+        )
+        replicated_node.query(
+            f"INSERT INTO {table} VALUES (0, 0, 1, 'a'), (1, 0, 1, 'b'), (2, 0, 99, 'a'), (3, 0, 7, 'b')"
+        )
+        coalesced_count = int(replicated_node.count_in_log("Coalesced row-mask updates for part"))
+        replicated_node.query(
+            f"ALTER TABLE {table} "
+            "UPDATE v = v WHERE 1, "
+            "DELETE WHERE (toUInt32(_row_exists) AS p) = 99, "
+            "UPDATE _row_exists = 0 WHERE p = 1 AND k IN ('a'), "
+            "UPDATE _row_exists = 0 WHERE p = 1 AND k IN ('b') "
+            "SETTINGS mutations_sync = 2"
+        )
+        new_coalesced_count = int(replicated_node.count_in_log("Coalesced row-mask updates for part"))
+        if enabled:
+            assert new_coalesced_count >= coalesced_count + 1
+        else:
+            assert new_coalesced_count == coalesced_count
+        assert replicated_node.query(f"SELECT n FROM {table} ORDER BY n") == "2\n3\n"
+        assert replicated_node.query(
+            "SELECT count() FROM system.mutations "
+            f"WHERE database = currentDatabase() AND table = '{table}' AND latest_fail_reason != ''"
+        ) == "0\n"
+
+    for table in ("t_alias_scope_on", "t_alias_scope_off"):
+        replicated_node.query(f"DROP TABLE {table} SYNC")
