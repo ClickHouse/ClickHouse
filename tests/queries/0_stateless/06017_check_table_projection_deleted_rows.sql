@@ -176,3 +176,67 @@ WHERE database = currentDatabase() AND table = 't_check_proj_replicated' AND act
 CHECK TABLE t_check_proj_replicated SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 
 DROP TABLE t_check_proj_replicated;
+
+-- The mark of a broken projection part is only in memory. The commands below give the projection parts of all_1_1_0 to a new
+-- part without a change, so the new part has to keep the marks.
+SELECT 'the mark is kept when the part is copied';
+
+DROP TABLE IF EXISTS t_check_proj_copy;
+DROP TABLE IF EXISTS t_check_proj_copy_to;
+
+CREATE TABLE t_check_proj_copy
+(
+    k UInt64,
+    g UInt32,
+    v UInt64,
+    INDEX idx g TYPE minmax,
+    PROJECTION p_where (SELECT k, g, v WHERE g = 2 ORDER BY v),
+    PROJECTION p_count (SELECT g, sum(v), count() GROUP BY g)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, lightweight_mutation_projection_mode = 'rebuild',
+    index_granularity = 128, storage_policy = 'local_remote',
+    min_parts_to_merge_at_once = 1000; -- No background merges, which would rebuild the projections.
+
+CREATE TABLE t_check_proj_copy_to AS t_check_proj_copy;
+
+INSERT INTO t_check_proj_copy SELECT number, number % 4, number FROM numbers(1000);
+SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+DELETE FROM t_check_proj_copy WHERE k % 3 = 0;
+SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+INSERT INTO t_check_proj_copy SELECT number, number % 4, number FROM numbers(1000, 1000);
+
+CHECK TABLE t_check_proj_copy SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+
+SELECT 'a mutation which changes only the other part';
+DELETE FROM t_check_proj_copy WHERE k = 1500;
+SELECT parent_name, name, is_broken, exception_code FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_copy' AND active ORDER BY parent_name, name;
+SELECT g, sum(v), count() FROM t_check_proj_copy GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 0;
+SELECT g, sum(v), count() FROM t_check_proj_copy GROUP BY g ORDER BY g SETTINGS force_optimize_projection_name = 'p_count';
+
+SELECT 'attach from another table';
+ALTER TABLE t_check_proj_copy_to ATTACH PARTITION tuple() FROM t_check_proj_copy;
+SELECT parent_name, name, is_broken, exception_code FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_copy_to' AND active ORDER BY parent_name, name;
+
+SELECT 'move to another volume';
+ALTER TABLE t_check_proj_copy MOVE PARTITION tuple() TO VOLUME 'remote';
+SELECT parent_name, name, is_broken, exception_code FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_copy' AND active ORDER BY parent_name, name;
+
+SELECT 'a mutation which only removes files';
+ALTER TABLE t_check_proj_copy DROP INDEX idx;
+SELECT parent_name, name, is_broken, exception_code FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_copy' AND active ORDER BY parent_name, name;
+SELECT g, sum(v), count() FROM t_check_proj_copy GROUP BY g ORDER BY g SETTINGS force_optimize_projection_name = 'p_count';
+
+SELECT 'a mutation which rebuilds the projections removes the mark';
+ALTER TABLE t_check_proj_copy MATERIALIZE PROJECTION p_count;
+SELECT parent_name, name, is_broken, exception_code FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_check_proj_copy' AND active ORDER BY parent_name, name;
+SELECT g, sum(v), count() FROM t_check_proj_copy GROUP BY g ORDER BY g SETTINGS force_optimize_projection_name = 'p_count';
+CHECK TABLE t_check_proj_copy SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+
+DROP TABLE t_check_proj_copy;
+DROP TABLE t_check_proj_copy_to;

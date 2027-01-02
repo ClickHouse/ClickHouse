@@ -701,6 +701,9 @@ public:
 
     void markProjectionPartAsBroken(const String & projection_name, const String & message, int code) const;
 
+    /// For a part with the projection files of `source`, except `rebuilt_projections`: the broken mark is only in memory.
+    void copyBrokenProjectionMarks(const IMergeTreeDataPart & source, const NameSet & rebuilt_projections = {}) const;
+
     bool hasProjection(const String & projection_name) const { return projection_parts.contains(projection_name); }
 
     bool hasProjection() const { return !projection_parts.empty(); }

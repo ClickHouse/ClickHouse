@@ -80,3 +80,47 @@ p_count	4	0
 p_keyless	1	0
 p_where	167	0
 1
+the mark is kept when the part is copied
+0
+a mutation which changes only the other part
+all_1_1_0_4	p_count	1	713
+all_1_1_0_4	p_where	1	713
+all_3_3_0_4	p_count	0	0
+all_3_3_0_4	p_where	0	0
+0	455668	415
+1	457917	417
+2	458666	417
+3	458416	416
+0	455668	415
+1	457917	417
+2	458666	417
+3	458416	416
+attach from another table
+all_1_1_0	p_count	1	713
+all_1_1_0	p_where	1	713
+all_2_2_0	p_count	0	0
+all_2_2_0	p_where	0	0
+move to another volume
+all_1_1_0_4	p_count	1	713
+all_1_1_0_4	p_where	1	713
+all_3_3_0_4	p_count	0	0
+all_3_3_0_4	p_where	0	0
+a mutation which only removes files
+all_1_1_0_5	p_count	1	713
+all_1_1_0_5	p_where	1	713
+all_3_3_0_5	p_count	0	0
+all_3_3_0_5	p_where	0	0
+0	455668	415
+1	457917	417
+2	458666	417
+3	458416	416
+a mutation which rebuilds the projections removes the mark
+all_1_1_0_6	p_count	0	0
+all_1_1_0_6	p_where	0	0
+all_3_3_0_6	p_count	0	0
+all_3_3_0_6	p_where	0	0
+0	455668	415
+1	457917	417
+2	458666	417
+3	458416	416
+1
