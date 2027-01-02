@@ -39,6 +39,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageFile.h>
 
 #include <algorithm>
 #include <memory>
@@ -50,6 +51,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <base/arithmeticOverflow.h>
 #include <base/types.h>
 #include <Common/StackWithMemoryTracking.h>
 
@@ -1092,6 +1094,40 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Residual filter is not supported in join reorder");
 }
 
+/// Without key statistics, using file row counts in join enumeration can make a many-to-many
+/// join look cheap. Use them only to choose the build side of an already selected hash join.
+struct FileRowBound
+{
+    std::optional<UInt64> upper_bound;
+    bool is_unfiltered_file = false;
+};
+
+static FileRowBound getFileRowBound(const QueryPlan::Node * node)
+{
+    bool filtered = false;
+    while (node->children.size() == 1)
+    {
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+        {
+            if (!expression->getTransformTraits().preserves_number_of_rows)
+                return {};
+        }
+        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+        {
+            if (filter->getExpression().hasArrayJoin())
+                return {};
+            filtered = true;
+        }
+        else
+            return {};
+        node = node->children.front();
+    }
+
+    if (const auto * read = typeid_cast<const ReadFromFile *>(node->step.get()))
+        return {read->getCachedFileRows(), !filtered && !read->getFilterActionsDAG() && !read->getPrewhereInfo() && !read->getRowLevelFilter()};
+    return {};
+}
+
 static VectorWithMemoryTracking<DPJoinEntry *> getJoinTreePostOrderSequence(DPJoinEntryPtr root)
 {
     VectorWithMemoryTracking<DPJoinEntry *> result;
@@ -1464,7 +1500,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         }
     }
 
-    StackWithMemoryTracking<QueryPlan::Node *> node_stack;
+    struct JoinInput
+    {
+        QueryPlan::Node * node;
+        FileRowBound file_bound;
+    };
+    StackWithMemoryTracking<JoinInput> node_stack;
     auto & input_nodes = query_graph_builder.inputs;
 
     /// For each join built here: the position in its header of each node of `current_input_nodes` that it returns.
@@ -1556,14 +1597,15 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             size_t relation_id = safe_cast<size_t>(entry->relation_id);
             if (relation_id >= input_nodes.size())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid relation id: {}, input nodes size: {}", relation_id, input_nodes.size());
-            node_stack.push(input_nodes[relation_id]);
+            auto * input = input_nodes[relation_id];
+            node_stack.push({input, join_swap_table.has_value() ? FileRowBound{} : getFileRowBound(input)});
         }
         else
         {
             /// Combine two nodes from the stack into a single join operation
-            auto * left_child_node = node_stack.top();
+            auto [left_child_node, left_bound] = node_stack.top();
             node_stack.pop();
-            auto * right_child_node = node_stack.top();
+            auto [right_child_node, right_bound] = node_stack.top();
             node_stack.pop();
 
             auto join_operator = std::move(entry->join_operator);
@@ -1591,6 +1633,24 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             auto lhs_estimation = entry->left->estimated_rows;
             auto rhs_estimation = entry->right->estimated_rows;
+
+            FileRowBound joined_bound;
+            if (left_bound.upper_bound && right_bound.upper_bound
+                && join_operator.kind == JoinKind::Inner && join_operator.strictness == JoinStrictness::All)
+            {
+                /// Even if every pair matches, an inner join produces at most the Cartesian product.
+                UInt64 product = 0;
+                if (!common::mulOverflow(*left_bound.upper_bound, *right_bound.upper_bound, product))
+                    joined_bound.upper_bound = product;
+
+                /// A filter can make a large file an excellent build side. Only displace an unfiltered file
+                /// when the other side is smaller even at its upper bound.
+                if (!rhs_estimation && right_bound.is_unfiltered_file)
+                {
+                    lhs_estimation = left_bound.upper_bound;
+                    rhs_estimation = right_bound.upper_bound;
+                }
+            }
 
             bool swap_on_sizes = join_swap_table.has_value()
                 ? join_swap_table.value()
@@ -1867,11 +1927,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             new_node.step = std::move(join_step);
             new_node.children = {left_child_node, right_child_node};
-            node_stack.push(&new_node);
+            node_stack.push({&new_node, joined_bound});
         }
     }
 
-    if (node_stack.size() != 1 || node_stack.top() != &nodes.back())
+    if (node_stack.size() != 1 || node_stack.top().node != &nodes.back())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal join sequence produced: [{}]",
             fmt::join(sequence | std::views::transform([](const auto * e) { return e ? e->dump() : "null"; }), ", "));
 

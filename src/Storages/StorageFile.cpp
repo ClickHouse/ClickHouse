@@ -3508,6 +3508,26 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
     return schema_cache.tryGetNumRows(key, get_last_mod_time, num_rows_cache_header_hash);
 }
 
+std::optional<UInt64> ReadFromFile::getCachedFileRows() const
+{
+    const auto context = getContext();
+    if (paths_snapshot.size() != 1 || storage->use_table_fd || storage->archive_info || storage->distributed_processing
+        || storage->format_name == "Distributed" || !context->getSettingsRef()[Setting::use_cache_for_count_from_files]
+        || !canUseNumRowsFromSchemaCache(storage->format_settings, context))
+        return {};
+
+    const auto & path = paths_snapshot.front();
+    auto key = getKeyForSchemaCache(path, storage->format_name, storage->format_settings, context);
+    /// Only use a count independent of the selected columns.
+    return StorageFile::getSchemaCache(context).tryGetNumRows(key, [&]() -> std::optional<time_t>
+    {
+        struct stat file_stat{};
+        if (0 != platformStat(path, file_stat) || !S_ISREG(file_stat.st_mode))
+            return {};
+        return file_stat.st_mtime;
+    });
+}
+
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
     if (!formatSupportsTopKDynamicFilter(
