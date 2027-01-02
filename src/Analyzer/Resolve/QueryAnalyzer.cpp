@@ -7333,14 +7333,14 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
 
         /// If the identifier resolved to a same-named column of a table that participates
         /// in the ARRAY JOIN's input join tree (e.g. an `ALIAS` column shadowing a Nested
-        /// prefix like `loc` vs `loc.x`/`loc.y`) and the resulting type is not Array/Map,
+        /// prefix like `loc` vs `loc.x`/`loc.y`) and the resulting type is not Array/FixedArray/Map,
         /// retry by expanding the identifier as a Nested prefix over the per-field columns
         /// of that same source table. This restores the legacy analyzer's behavior for
         /// `ARRAY JOIN <nested_prefix>` when an `ALIAS` column occupies the same name.
         if (auto * resolved_column_node = array_join_expression->as<ColumnNode>())
         {
             auto current_result_type = resolved_column_node->getResultType();
-            if (current_result_type && !isArray(current_result_type) && !isMap(current_result_type))
+            if (current_result_type && !getArrayJoinDataType(current_result_type))
             {
                 auto column_source = resolved_column_node->getColumnSourceOrNull();
                 if (column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE)
