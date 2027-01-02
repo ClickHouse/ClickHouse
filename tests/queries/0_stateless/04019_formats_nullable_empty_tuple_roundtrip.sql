@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: Some formats not available in fasttest enviroment
+-- no-fasttest: Some formats not available in fasttest environment
 
 -- { echo }
 
