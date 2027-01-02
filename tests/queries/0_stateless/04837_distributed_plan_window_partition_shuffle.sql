@@ -20,11 +20,13 @@ INSERT INTO t_window_shuffle SELECT number % 10, number + 2000000 FROM numbers(4
 -- optimize_sorting_by_input_stream_properties decides whether the ORDER BY sort above the window
 -- becomes a `FinishSorting`, which the pinned plan shape includes. max_rows_to_group_by must be 0,
 -- otherwise make_distributed_plan declines plans with an aggregation.
+-- The eight bucket tasks share `max_threads`. Keep the thread budget independent of free memory
+-- so each task gets four threads even on a small server.
 SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
     distributed_plan_max_rows_to_broadcast = 0, enable_join_runtime_filters = 0,
     distributed_plan_default_shuffle_join_bucket_count = 8, distributed_plan_default_reader_bucket_count = 8,
     optimize_read_in_order = 0, optimize_sorting_by_input_stream_properties = 1,
-    distributed_plan_optimize_exchanges = 1, max_threads = 8, max_rows_to_group_by = 0;
+    distributed_plan_optimize_exchanges = 1, max_threads = 32, max_threads_min_free_memory_per_thread = 0, max_rows_to_group_by = 0;
 
 -- The window runs per bucket: below the sorted gather, above the exchange keyed by the partition
 -- column ("scatter by (a)", collapsed with the read gather into a shuffle).

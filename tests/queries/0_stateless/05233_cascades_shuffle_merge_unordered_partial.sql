@@ -29,6 +29,8 @@ SET param__internal_join_table_stat_hints = '{"t_shuffle_merge_unordered": {"car
 -- Several read streams in every reading task, so that the number of streams after the partial
 -- aggregation shows whether it sends its result from one stream.
 SET max_threads = 4;
+-- The two reading tasks share `max_threads`; the free-memory limiter could leave each of them one thread.
+SET max_threads_min_free_memory_per_thread = 0;
 SET merge_tree_min_rows_for_concurrent_read = 1000;
 SET merge_tree_min_bytes_for_concurrent_read = 1;
 
