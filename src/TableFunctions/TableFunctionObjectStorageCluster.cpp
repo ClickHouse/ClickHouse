@@ -51,6 +51,10 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
     else if (!cached_columns.empty())
         columns = cached_columns;
 
+    /// See TableFunctionObjectStorage::executeImpl.
+    const bool preserve_structure_for_reads = configuration->structure != "auto" && !is_insert_query
+        && configuration->schemaReloadIgnoresExplicitStructure() && !columns.hasDefaults();
+
     auto object_storage = Base::getObjectStorage(context, !is_insert_query);
     StoragePtr storage;
 
@@ -88,7 +92,8 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
             /* partition_by_ */Base::partition_by,
             /* order_by_ */nullptr,
             /* is_table_function */true,
-            /* lazy_init */ true);
+            /* lazy_init */ true,
+            preserve_structure_for_reads);
     }
     else if (is_delta_lake_change_data_feed && !is_insert_query)
     {
@@ -121,7 +126,10 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
             ConstraintsDescription{},
             Base::partition_by,
             context,
-            /* is_table_function */true);
+            /* is_table_function */true,
+            /* format_settings_ */ std::nullopt,
+            /* catalog_ */ nullptr,
+            preserve_structure_for_reads);
     }
 
     storage->startup();
@@ -434,7 +442,7 @@ void registerTableFunctionIcebergCluster(TableFunctionFactory & factory)
     factory.registerFunction<TableFunctionIcebergLocalCluster>(
         {
             .description = R"(The table function can be used to read the Iceberg table stored on shared storage in parallel for many nodes in a specified cluster.)",
-            .syntax = "icebergLocalCluster(cluster, filename, format)",
+            .syntax = "icebergLocalCluster(cluster, filename, [format], [structure])",
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(SecretArgumentsSpec{}),
@@ -451,13 +459,13 @@ Allows processing files from Apache [Iceberg](https://iceberg.apache.org/) in pa
 ## Syntax {#syntax}
 
 ```sql
-icebergS3Cluster(cluster_name, url [, NOSIGN | access_key_id, secret_access_key, [session_token]] [,format] [,extra_credentials])
+icebergS3Cluster(cluster_name, url [, NOSIGN | access_key_id, secret_access_key, [session_token]] [,format] [,structure] [,extra_credentials])
 icebergS3Cluster(cluster_name, named_collection[, option=value [,..]])
 
-icebergAzureCluster(cluster_name, connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
+icebergAzureCluster(cluster_name, connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format [,'auto', structure]])
 icebergAzureCluster(cluster_name, named_collection[, option=value [,..]])
 
-icebergHDFSCluster(cluster_name, path_to_table, [,format])
+icebergHDFSCluster(cluster_name, path_to_table, [,format] [,structure])
 icebergHDFSCluster(cluster_name, named_collection[, option=value [,..]])
 ```
 
@@ -501,7 +509,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
     factory.registerFunction<TableFunctionIcebergS3Cluster>(
         {
             .description = R"(The table function can be used to read the Iceberg table stored on S3 object store in parallel for many nodes in a specified cluster.)",
-            .syntax = "icebergS3Cluster(cluster, url, [, NOSIGN | access_key_id, secret_access_key, [session_token]], format)",
+            .syntax = "icebergS3Cluster(cluster, url, [, NOSIGN | access_key_id, secret_access_key, [session_token]], [format], [structure])",
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
@@ -513,7 +521,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
     factory.registerFunction<TableFunctionIcebergAzureCluster>(
         {
             .description = R"(The table function can be used to read the Iceberg table stored on Azure object store in parallel for many nodes in a specified cluster.)",
-            .syntax = "icebergAzureCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format])",
+            .syntax = "icebergAzureCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format [, 'auto', structure]])",
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(azureTableFunctionSecretArguments(true)),
@@ -553,9 +561,9 @@ Allows processing files from Apache [Paimon](https://paimon.apache.org/) in para
 ```sql
 paimonS3Cluster(cluster_name, url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,extra_credentials])
 
-paimonAzureCluster(cluster_name, connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
+paimonAzureCluster(cluster_name, connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format [,'auto', structure]])
 
-paimonHDFSCluster(cluster_name, path_to_table, [,format])
+paimonHDFSCluster(cluster_name, path_to_table, [,format] [,structure])
 ```
 
 `format` accepts only `Parquet`, `ORC` or `Avro`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
@@ -591,7 +599,7 @@ A table with the specified structure for reading data from cluster in the specif
     factory.registerFunction<TableFunctionPaimonS3Cluster>(
         {
             .description = R"(The table function can be used to read the Paimon table stored on S3 object store in parallel for many nodes in a specified cluster.)",
-            .syntax = "paimonS3Cluster(cluster, url, [, NOSIGN | access_key_id, secret_access_key, [session_token]], format)",
+            .syntax = "paimonS3Cluster(cluster, url, [, NOSIGN | access_key_id, secret_access_key, [session_token]], [format], [structure])",
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
@@ -603,7 +611,7 @@ A table with the specified structure for reading data from cluster in the specif
     factory.registerFunction<TableFunctionPaimonAzureCluster>(
         {
             .description = R"(The table function can be used to read the Paimon table stored on Azure object store in parallel for many nodes in a specified cluster.)",
-            .syntax = "paimonAzureCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format])",
+            .syntax = "paimonAzureCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format [, 'auto', structure]])",
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(azureTableFunctionSecretArguments(true)),

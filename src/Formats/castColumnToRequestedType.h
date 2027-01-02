@@ -23,9 +23,19 @@ struct RequestedTypeCastSettings
     /// Otherwise no value is converted: the types may differ only by Nullable, removed with `null_as_default`, and LowCardinality.
     bool allow_types_conversion = true;
     bool check_conversion_from_numbers_to_enum = true;
+    /// A `Date32` value that a requested `Date`, `DateTime` or `DateTime64` cannot hold throws. Otherwise it is clamped.
+    bool check_date_range = false;
+    /// For a `DateTime64` it is clamped to a midnight, as the format readers do it, and not to the last tick.
+    bool clamp_date_to_midnight = false;
+    /// The same for a `DateTime64` value that the requested `DateTime64` cannot hold; for a `Date` or `DateTime`, `DateTime64(9)`.
+    bool check_timestamp_range = false;
     /// The format settings of the reader, to parse a `String` with, e.g. into a `JSON` column.
     const FormatSettings * format_settings = nullptr;
 };
+
+/// The settings with which the reader of the format converts a column to the requested type. They refer to `format_settings`.
+RequestedTypeCastSettings getCastSettingsOfReader(
+    const String & format_name, const FormatSettings & format_settings, bool match_names_in_any_case = false);
 
 /// Convert a column produced by an input format to the type the caller requested in the header.
 /// Formats with a fixed source schema decode into their own types, so a column has to be converted

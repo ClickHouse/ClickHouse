@@ -43,6 +43,8 @@ struct InternalCastSettings
     /// The format settings to parse a `String` with, e.g. into a `JSON` column; a cast without a context still writes
     /// values as text with the default format settings. Read when the cast is created.
     const FormatSettings * format_settings = nullptr;
+    /// Otherwise a date or time outside the range of the requested type is clamped.
+    bool throw_on_date_time_overflow = false;
 };
 
 struct CastDiagnostic

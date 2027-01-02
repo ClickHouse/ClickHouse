@@ -17,6 +17,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -2476,6 +2477,11 @@ IcebergMetadata::getMinMaxCountStatistics(
 
         const bool is_nullable = canContainNull(*table_column->type);
         auto type = removeNullable(table_column->type);
+        /// The manifests count the NULLs of the lake type. A read under another type can turn them into values (a type without NULL)
+        /// or add NULLs (a malformed `String` as `Nullable(Int32)`).
+        if ((is_nullable && !canContainNull(*column.column.type)) || !type->equals(*removeLowCardinalityAndNullable(column.column.type)))
+            return {};
+
         if ((column.need_min || column.need_max) && (!hasExactBoundsInManifest(*type) || !type->equals(*removeNullable(column.column.type))))
             return {};
 

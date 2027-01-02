@@ -105,17 +105,9 @@ def test_virtual_columns(started_cluster_paimon_with_spark, storage_type):
         assert size_positive == "1"
 
 
-@pytest.mark.xfail(
-    reason="https://github.com/ClickHouse/ClickHouse/issues/113361: the documented "
-    "structure argument is reported by DESC but ignored by SELECT",
-    strict=True,
-)
 @pytest.mark.parametrize("storage_type", ["s3", "azure"])
 def test_explicit_structure(started_cluster_paimon_with_spark, storage_type):
-    """Asserts the DOCUMENTED contract — the structure argument overrides the
-    inferred schema — as a strict xfail (same pattern as the primary-key
-    test): it flips to a required test when ClickHouse#113361 is fixed,
-    instead of pinning the current bug on the success path."""
+    """The structure argument overrides the schema from the Paimon metadata."""
     started_cluster = started_cluster_paimon_with_spark
     instance = started_cluster.instances["node1"]
     table_name = "test_tf_structure_" + storage_type + "_" + get_uuid_str()

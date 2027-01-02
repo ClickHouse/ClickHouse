@@ -268,8 +268,10 @@ void ColumnMapper::removeIcebergInitialDefault(const String & path, Int64 field_
 /// `from`, at any depth. A tuple cannot be converted to a tuple with fewer elements, so the elements are taken by name.
 static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    if (value.isNull())
-        return convertFieldToTypeOrThrow(value, *to);
+    /// A field of a struct that has no default of its own is NULL in the default of the struct. It is absent from the file, so
+    /// for a type without NULL it is the default of the type, as an absent column is.
+    if (value.isNull() && !canContainNull(*to))
+        return to->getDefault();
 
     const auto from_nested = removeNullable(from);
     const auto to_nested = removeNullable(to);

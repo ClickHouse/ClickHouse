@@ -22,7 +22,7 @@ HDFS namenode run as sidecars for their modules. Shared helpers:
 
 - `test_table_functions.py` — `paimonS3`/`paimonAzure` (+ `paimon`,
   `paimonCluster` aliases, cluster variants), virtual columns, the `structure`
-  argument (pinned: Paimon metadata schema currently wins, ClickHouse#113361).
+  argument (it overrides the schema from the Paimon metadata).
 - `test_engines.py` — `PaimonS3`/`PaimonAzure`, the experimental gate, reload
   after restart, explicit `DETACH`/`ATTACH`, reads under parallel replicas,
   `Paimon` disk autodetection.
