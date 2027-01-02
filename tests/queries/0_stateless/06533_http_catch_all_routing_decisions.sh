@@ -43,9 +43,12 @@ ${CLICKHOUSE_CURL} -sS -H 'Authorization: nEgOtIaTe' "${PATH_URL}" | grep -o -m1
 echo '-- `never` is the whole header, not a scheme with a parameter'
 ${CLICKHOUSE_CURL} -sS -o /dev/null -w '%{http_code}\n' -H 'Authorization: never x' "${PATH_URL}"
 
-echo '-- a scheme ClickHouse does not implement is not claimed'
+echo '-- AWS Signature Version 4 is implemented, so the path stays routed and authentication rejects it'
 ${CLICKHOUSE_CURL} -sS -o /dev/null -w '%{http_code}\n' \
     -H 'Authorization: AWS4-HMAC-SHA256 Credential=user/20260101/us-east-1/s3/aws4_request' "${PATH_URL}"
+
+echo '-- a scheme ClickHouse does not implement is not claimed'
+${CLICKHOUSE_CURL} -sS -o /dev/null -w '%{http_code}\n' -H 'Authorization: Digest username="user"' "${PATH_URL}"
 
 # A second HTTP listener, with the server-level flag off. clickhouse-local builds the same handler
 # factory as the server, so the flag can be decided without a second clickhouse-server process.

@@ -9,6 +9,8 @@ allow-origin: 1
 AUTHENTICATION_FAILED
 -- `never` is the whole header, not a scheme with a parameter
 404
+-- AWS Signature Version 4 is implemented, so the path stays routed and authentication rejects it
+403
 -- a scheme ClickHouse does not implement is not claimed
 404
 -- http_allow_path_requests=0: the same path is not claimed at all
