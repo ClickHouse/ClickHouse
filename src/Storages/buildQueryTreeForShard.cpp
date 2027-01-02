@@ -29,6 +29,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
+#include <Common/logger_useful.h>
 #include <Common/StringUtils.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
@@ -62,6 +63,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsDistributedProductMode distributed_product_mode;
     extern const SettingsUInt64 interactive_delay;
@@ -81,6 +83,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INCOMPATIBLE_TYPE_OF_JOIN;
     extern const int DISTRIBUTED_IN_JOIN_SUBQUERY_DENIED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
 }
 
@@ -1001,14 +1004,8 @@ void rejectUnshippableJoinUsingKeys(const QueryTreeNodePtr & root)
     }
 }
 
-}
-
-void inlineAliasColumns(QueryTreeNodePtr & query_tree_to_modify)
-{
-    inlineAliasColumnsImpl(query_tree_to_modify);
-}
-
-bool shippingQueryMaterializesSubqueries(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
+/// The `GLOBAL IN` / `GLOBAL JOIN` nodes that shipping `query_tree` to parallel replicas would materialize.
+std::vector<DistributedProductModeRewriteInJoinVisitor::InFunctionOrJoin> predictGlobalInOrJoinNodesForParallelReplicas(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
 {
     /// Fixed rather than a parameter: this predicts the parallel-replicas path, and both of its
     /// `buildQueryTreeForShard` call sites - `findParallelReplicasQuery` and
@@ -1027,7 +1024,73 @@ bool shippingQueryMaterializesSubqueries(const QueryTreeNodePtr & query_tree, co
     rewriteJoinToGlobalJoin(query_tree_copy, context);
     DistributedProductModeRewriteInJoinVisitor visitor(context, allow_global_join_for_right_table, /*enforce_distributed_product_mode*/ false);
     visitor.visit(query_tree_copy);
-    return !visitor.getGlobalInOrJoinNodes().empty();
+
+    return visitor.getGlobalInOrJoinNodes();
+}
+
+/// Whether `buildQueryTreeForShard` can materialize the side `table_expression` of a `GLOBAL JOIN` whose
+/// enclosing query is `parent_query_node`: `getSubqueryFromTableExpression` must support its node type, and
+/// a `PREWHERE` of the enclosing query bound to that side must be movable into the materialized subquery.
+bool canMaterializeGlobalJoinSide(const QueryTreeNodePtr & table_expression, const QueryTreeNodePtr & parent_query_node)
+{
+    /// The node types `getSubqueryFromTableExpression` can materialize.
+    const auto node_type = table_expression->getNodeType();
+    if (node_type != QueryTreeNodeType::TABLE && node_type != QueryTreeNodeType::TABLE_FUNCTION
+        && node_type != QueryTreeNodeType::QUERY && node_type != QueryTreeNodeType::UNION
+        && node_type != QueryTreeNodeType::ARRAY_JOIN)
+        return false;
+
+    const auto * parent_query = parent_query_node ? parent_query_node->as<QueryNode>() : nullptr;
+    if (!parent_query || !parent_query->hasPrewhere())
+        return true;
+
+    auto prewhere_table_expression = getPrewhereTableExpression(parent_query->getPrewhere());
+    if (!prewhere_table_expression || !isNodePartOfTree(prewhere_table_expression.get(), table_expression.get()))
+        return true;
+
+    /// `buildQueryTreeForShard` moves the `PREWHERE` into the subquery; a `TABLE`, `TABLE_FUNCTION` or
+    /// `ARRAY_JOIN` side gets a fresh subquery, while a `QUERY` side is used as is and must not have one.
+    if (node_type == QueryTreeNodeType::UNION)
+        return false;
+    if (node_type == QueryTreeNodeType::QUERY)
+        return !table_expression->as<const QueryNode &>().hasPrewhere();
+    return true;
+}
+
+}
+
+void inlineAliasColumns(QueryTreeNodePtr & query_tree_to_modify)
+{
+    inlineAliasColumnsImpl(query_tree_to_modify);
+}
+
+bool shippingQueryMaterializesSubqueries(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
+{
+    return !predictGlobalInOrJoinNodesForParallelReplicas(query_tree, context).empty();
+}
+
+bool canShipJoinsToParallelReplicas(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
+{
+    for (const auto & global_in_or_join_node : predictGlobalInOrJoinNodesForParallelReplicas(query_tree, context))
+    {
+        auto * join_node = global_in_or_join_node.query_node->as<JoinNode>();
+        if (!join_node)
+            continue;
+
+        const auto & table_expression = getMaterializedTableExpressionNode(*join_node, /*allow_global_join_for_right_table=*/true);
+        if (canMaterializeGlobalJoinSide(table_expression, global_in_or_join_node.parent_query_node))
+            continue;
+
+        if (context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "GLOBAL JOIN side that cannot be materialized is not supported with parallel replicas");
+
+        LOG_DEBUG(getLogger("buildQueryTreeForShard"),
+            "GLOBAL JOIN side cannot be materialized for parallel replicas. Query will be executed without parallel replicas");
+        return false;
+    }
+
+    return true;
 }
 
 QueryTreeNodePtr buildQueryTreeForShard(const PlannerContextPtr & planner_context, QueryTreeNodePtr query_tree_to_modify, bool allow_global_join_for_right_table)
