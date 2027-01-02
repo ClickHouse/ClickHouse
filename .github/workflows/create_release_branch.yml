@@ -11,14 +11,14 @@ on:
         description: Dry run — show what would be done without making changes
         required: false
         type: boolean
-        default: false
+        default: true
   workflow_call:
     inputs:
       dry-run:
         description: Dry run — show what would be done without making changes
         required: false
         type: boolean
-        default: false
+        default: true
     secrets:
       ROBOT_CLICKHOUSE_COMMIT_TOKEN:
         required: true
@@ -51,10 +51,6 @@ jobs:
           mkdir -p ./ci/tmp
           cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
           export PYTHONPATH=.:./ci
-          export ROBOT_CLICKHOUSE_COMMIT_TOKEN=$(cat<<'EOF'
-          ${{ secrets.ROBOT_CLICKHOUSE_COMMIT_TOKEN }}
-          EOF
-          )
           cat > ./ci/tmp/workflow_inputs.json << 'EOF'
           ${{ toJson(inputs) }}
           EOF
