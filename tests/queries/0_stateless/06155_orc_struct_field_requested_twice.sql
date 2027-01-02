@@ -76,3 +76,11 @@ SELECT * FROM file(currentDatabase() || '_06155_t.orc', ORC, '`s.x` Tuple(UInt32
 INSERT INTO FUNCTION file(currentDatabase() || '_06155_k.orc', ORC) SELECT tuple(tuple(toDateTime64('2300-01-01 00:00:00.123', 3, 'UTC')))::Tuple(a Tuple(x DateTime64(3, 'UTC'))) AS s, toUInt8(7) AS `s.a.x`;
 SELECT * FROM file(currentDatabase() || '_06155_k.orc', ORC, '`s.a` Tuple(x DateTime64(3, \'UTC\')), `s.a.x` UInt8');
 SELECT * FROM file(currentDatabase() || '_06155_k.orc', ORC, '`s.a` Tuple(x DateTime64(3, \'UTC\')), `s.A.X` UInt8') SETTINGS input_format_orc_case_insensitive_column_matching = 1;
+
+-- A whole column requested with fewer fields, next to a field that it does not name, and next to a request with fewer fields.
+INSERT INTO FUNCTION file(currentDatabase() || '_06155_g.orc', ORC) SELECT tuple(7, toDateTime64('2290-01-01 00:00:00.123', 3, 'UTC'))::Tuple(a UInt32, b DateTime64(3, 'UTC')) AS s, [tuple(7, toDateTime64('2290-01-01 00:00:00.123', 3, 'UTC'), tuple(8))]::Array(Tuple(a UInt32, b DateTime64(3, 'UTC'), c Tuple(x UInt32))) AS l;
+SELECT * FROM file(currentDatabase() || '_06155_g.orc', ORC, 's Tuple(a UInt32), `s.b` DateTime64(3, \'UTC\')');
+SELECT * FROM file(currentDatabase() || '_06155_g.orc', ORC, '`s.b` DateTime64(3, \'UTC\'), s Tuple(UInt32)');
+SELECT * FROM file(currentDatabase() || '_06155_g.orc', ORC, 'l Array(Tuple(a UInt32)), `l.b` Array(DateTime64(3, \'UTC\'))');
+SELECT * FROM file(currentDatabase() || '_06155_g.orc', ORC, '`l.a` Array(UInt32), l Array(Tuple(a UInt32, b DateTime64(3, \'UTC\')))');
+SELECT * FROM file(currentDatabase() || '_06155_g.orc', ORC, '`l.a` Array(UInt32), `l.c.x` Array(UInt32)');

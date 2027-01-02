@@ -4261,6 +4261,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         }
 
                         /// The shared read can skip unhinted fields if every subcolumn is hinted and no other spelling reads it.
+                        /// The hint of a list names only the fields of its element, not the paths below them.
                         bool other_spelling = false;
                         for (const auto & name_and_type : header.getNamesAndTypesList())
                         {
@@ -4268,8 +4269,12 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             other_spelling |= case_insensitive_matching && table_name != nested_table_name
                                 && boost::iequals(table_name, nested_table_name);
                         }
-                        shared_only_hinted = orc_kind == ORC::STRUCT && !other_spelling
-                            && std::ranges::all_of(leaves, [](const auto & leaf_and_null_map) { return leaf_and_null_map.first != nullptr; });
+                        shared_only_hinted = !other_spelling;
+                        for (size_t i = 0; i < subcolumns.size(); ++i)
+                        {
+                            const auto [leaf, null_map] = leaves[i];
+                            shared_only_hinted &= leaf && (orc_kind == ORC::STRUCT || (!null_map && fields[i].size() == 1));
+                        }
                     }
                     nested_tables[resolved_nested_table_name]
                         = read_nested_table(orc_column_with_type, nested_table_name, nested_table_type, shared_only_hinted);
@@ -4318,13 +4323,16 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         else
         {
             const auto & orc_column_with_type = orc_column_it->second;
+            /// The other requests can select fields of the column that this one does not name.
             column = readColumnFromORCColumn(
                 orc_column_with_type.first,
                 orc_column_with_type.second,
                 header_column.name,
                 false,
                 header_column.type,
-                column_mapper ? header_column.name : String{});
+                column_mapper ? header_column.name : String{},
+                /*union_branch=*/false,
+                /*only_hinted_fields=*/!column_mapper);
         }
 
         const RequestedTypeCastSettings cast_settings{
