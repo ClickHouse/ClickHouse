@@ -73,9 +73,9 @@ void Snapshot::addManifest(ManifestListEntry entry)
     manifests.push_back(std::move(entry));
 }
 
-void Snapshot::addDeleteManifest(DeleteManifestListEntry entry)
+void Snapshot::addRewrittenManifest(RewrittenManifestListEntry entry)
 {
-    delete_manifests.push_back(std::move(entry));
+    rewritten_manifests.push_back(std::move(entry));
 }
 
 void Snapshot::carryOverParentManifests(std::optional<std::unordered_set<String>> paths)
@@ -374,40 +374,40 @@ void Snapshot::writeManifestList(
         writer.write(entry_datum);
     }
 
-    if (!delete_manifests.empty() && version < 2)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Delete manifests require Iceberg format-version 2 or later, got {}", version);
+    if (!rewritten_manifests.empty() && version < 2)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Rewritten manifests require Iceberg format-version 2 or later, got {}", version);
 
-    for (const auto & delete_manifest : delete_manifests)
+    for (const auto & rewritten_manifest : rewritten_manifests)
     {
         avro::GenericDatum entry_datum(schema.root());
         avro::GenericRecord & entry = entry_datum.value<avro::GenericRecord>();
 
         const Int64 new_sequence_number = snapshot->getValue<Int64>(Iceberg::f_metadata_sequence_number);
-        entry.field(Iceberg::f_manifest_path) = delete_manifest.path.serialize();
-        entry.field(Iceberg::f_manifest_length) = delete_manifest.length;
-        entry.field(Iceberg::f_partition_spec_id) = delete_manifest.partition_spec_id;
-        entry.field(Iceberg::f_content) = static_cast<Int32>(Iceberg::ManifestFileContentType::DELETE);
-        entry.field(Iceberg::f_sequence_number) = new_sequence_number;
-        entry.field(Iceberg::f_min_sequence_number) = delete_manifest.min_sequence_number.value_or(new_sequence_number);
+        entry.field(Iceberg::f_manifest_path) = rewritten_manifest.path.serialize();
+        entry.field(Iceberg::f_manifest_length) = rewritten_manifest.length;
+        entry.field(Iceberg::f_partition_spec_id) = rewritten_manifest.partition_spec_id;
+        entry.field(Iceberg::f_content) = static_cast<Int32>(rewritten_manifest.content_type);
+        entry.field(Iceberg::f_sequence_number) = rewritten_manifest.sequence_number.value_or(new_sequence_number);
+        entry.field(Iceberg::f_min_sequence_number) = rewritten_manifest.min_sequence_number.value_or(new_sequence_number);
         entry.field(Iceberg::f_added_snapshot_id) = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
-        entry.field(Iceberg::f_added_files_count) = delete_manifest.added_files_count;
-        entry.field(Iceberg::f_existing_files_count) = delete_manifest.existing_files_count;
-        entry.field(Iceberg::f_deleted_files_count) = delete_manifest.deleted_files_count;
-        entry.field(Iceberg::f_added_rows_count) = delete_manifest.added_rows_count;
-        entry.field(Iceberg::f_existing_rows_count) = delete_manifest.existing_rows_count;
-        entry.field(Iceberg::f_deleted_rows_count) = delete_manifest.deleted_rows_count;
+        entry.field(Iceberg::f_added_files_count) = rewritten_manifest.added_files_count;
+        entry.field(Iceberg::f_existing_files_count) = rewritten_manifest.existing_files_count;
+        entry.field(Iceberg::f_deleted_files_count) = rewritten_manifest.deleted_files_count;
+        entry.field(Iceberg::f_added_rows_count) = rewritten_manifest.added_rows_count;
+        entry.field(Iceberg::f_existing_rows_count) = rewritten_manifest.existing_rows_count;
+        entry.field(Iceberg::f_deleted_rows_count) = rewritten_manifest.deleted_rows_count;
 
-        if (delete_manifest.partition_summary)
+        if (rewritten_manifest.partition_summary)
         {
-            write_partition_summary(entry, *delete_manifest.partition_summary);
+            write_partition_summary(entry, *rewritten_manifest.partition_summary);
         }
-        else if (delete_manifest.serialized_partition_summary)
+        else if (rewritten_manifest.serialized_partition_summary)
         {
             auto & partitions_field = entry.field(Iceberg::f_partitions);
             partitions_field.selectBranch(1);
             auto & summaries = partitions_field.value<avro::GenericArray>();
             auto summary_schema = summaries.schema()->leafAt(0);
-            for (const auto & field_summary : *delete_manifest.serialized_partition_summary)
+            for (const auto & field_summary : *rewritten_manifest.serialized_partition_summary)
             {
                 avro::GenericDatum summary_datum(summary_schema);
                 auto & summary_record = summary_datum.value<avro::GenericRecord>();

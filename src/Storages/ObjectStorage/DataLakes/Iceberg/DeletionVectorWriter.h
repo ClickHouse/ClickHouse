@@ -45,17 +45,27 @@ WrittenDeletionVectorsFile writeDeletionVectorsFile(
     ObjectStoragePtr object_storage,
     ContextPtr context);
 
-struct RewrittenDeleteManifest
+struct RewrittenManifest
 {
-    DeleteManifestListEntry manifest_list_entry;
+    RewrittenManifestListEntry manifest_list_entry;
     Int64 removed_files = 0;
     Int64 removed_rows = 0;
 };
 
-RewrittenDeleteManifest rewriteDeleteManifest(
+RewrittenManifest rewriteDeleteManifest(
     const ManifestFileCacheKey & source,
     const std::unordered_set<String> & data_files_with_replaced_vectors,
     const std::unordered_set<String> & replaced_position_delete_files,
+    Int64 new_snapshot_id,
+    FileNamesGenerator & filename_generator,
+    const IcebergPathResolver & path_resolver,
+    ObjectStoragePtr object_storage,
+    ContextPtr context);
+
+/// Writes manifest `source` again with its Avro schema, where the files with the storage paths `removed_files` get `DELETED` entries.
+RewrittenManifest rewriteManifestWithRemovedFiles(
+    const ManifestFileCacheKey & source,
+    const std::unordered_set<String> & removed_files,
     Int64 new_snapshot_id,
     FileNamesGenerator & filename_generator,
     const IcebergPathResolver & path_resolver,

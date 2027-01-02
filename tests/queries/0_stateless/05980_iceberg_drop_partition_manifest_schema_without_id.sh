@@ -2,11 +2,10 @@
 # Tags: no-fasttest
 # Tag no-fasttest: Iceberg is not in fast test
 
-# `ALTER TABLE ... DROP PARTITION` rewrites a manifest that also lists files of other partitions without the dropped files.
+# `ALTER TABLE ... DROP PARTITION` rewrites a manifest that also lists files of other partitions.
 # A format version 1 manifest whose schema has no `schema-id` and differs from every schema of metadata.json cannot be
-# rewritten (see `05899_iceberg_manifest_compaction_manifest_schema_without_id.sh`). Then the partition cannot be dropped:
-# without the manifest the new snapshot would lose the files of the other partitions too, and with it the dropped files
-# would stay. The query fails, and the table is left as it was.
+# written from the table metadata (see `05899_iceberg_manifest_compaction_manifest_schema_without_id.sh`).
+# `DROP PARTITION` copies the manifest with its own schema, so the partition is dropped and the other ones stay.
 # `data_iceberg/impala/iceberg_partitioned` is described in `05569_iceberg_optional_schema_id.sh`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -54,7 +53,7 @@ METADATA_FILES_BEFORE=$(find "$T/metadata" -type f | wc -l)
 $CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
     CREATE TABLE t ENGINE = IcebergLocal('$T');
     SELECT toRelativeHourNum(event_time), action, count(), sum(id) FROM t GROUP BY ALL ORDER BY ALL;
-    ALTER TABLE t DROP PARTITION (438296, 'view'); -- { serverError NOT_IMPLEMENTED }
+    ALTER TABLE t DROP PARTITION (438296, 'view');
     SELECT 'after', count(), sum(id) FROM t;
 " < /dev/null
 
