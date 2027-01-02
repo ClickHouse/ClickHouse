@@ -2099,7 +2099,14 @@ static bool tryUseAggregateProjectionThroughJoin(
     /// little, which makes the query slower. A row of the projection is weighed as `2 * (1 + number of aggregates)`
     /// rows of the table: the measured break-even is near a 4x reduction of rows for one aggregate and an 8x reduction
     /// for three.
-    const size_t projection_row_weight = 2 * (1 + aggregates.size());
+    ///
+    /// A state of a fixed size can still be large: `uniqUpTo(100)` keeps up to 100 values of its argument, and all of
+    /// them are read and merged. So a state counts as one aggregate per 16 bytes of it (the states of `sum`, `count`,
+    /// `avg` and the like are not larger), and such a projection is read only if it reduces the rows by more.
+    size_t aggregates_weight = 0;
+    for (const auto & aggregate : aggregates)
+        aggregates_weight += std::max<size_t>(1, (aggregate.function->sizeOfData() + 15) / 16);
+    const size_t projection_row_weight = 2 * (1 + aggregates_weight);
 
     /// A row of a part that does not have the projection is read from the table, and is also aggregated by the group
     /// keys under the join into a group with the aggregate states, which then goes through the join like a row of the
@@ -2124,10 +2131,10 @@ static bool tryUseAggregateProjectionThroughJoin(
             if (projection_cost >= table_rows)
                 return fmt::format(
                     "the table is under a join, and the projection reduces the {} rows of the table only to {} rows with {} "
-                    "aggregate states each (and {} rows of the parts without the projection, to be aggregated under the join), "
-                    "which is not cheaper to read and pass through the join (the setting prefer_optimize_projection reads it "
-                    "regardless)",
-                    table_rows, candidate.selected_rows, aggregates.size(), candidate.parent_rows);
+                    "aggregate states each (weighed as {} rows of the table per row), and {} rows of the parts without the "
+                    "projection, to be aggregated under the join, which is not cheaper to read and pass through the join "
+                    "(the setting prefer_optimize_projection reads it regardless)",
+                    table_rows, candidate.selected_rows, aggregates.size(), projection_row_weight, candidate.parent_rows);
         }
         return {};
     };

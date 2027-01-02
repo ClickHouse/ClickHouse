@@ -127,7 +127,10 @@ A row of the projection costs more than a row of the table: its aggregate states
 are read one by one and passed through the join. So a row of the projection is
 weighed as `2 * (1 + number of aggregate functions)` rows of the table: a
 projection with three aggregate functions is read only if it has at least eight
-times fewer rows than the part of the table it replaces. A row of a part without
+times fewer rows than the part of the table it replaces. An aggregate function
+with a state larger than 16 bytes counts as one function per 16 bytes of its state:
+the state of `uniqUpTo(100)` has a fixed size, but keeps up to 100 values, which
+are all read and merged. A row of a part without
 the projection is weighed as one row of the table plus one row of the projection:
 it is read and then aggregated under the join, and the number of groups it makes
 is not known in advance. So the projection is rarely used under a join while a

@@ -1,0 +1,12 @@
+-- small states: the projection is read
+1
+-- a large state of a fixed size: the table is read, unless the projection is preferred
+0
+1
+-- the same result from the table and from the projection
+0	101
+1	101
+2	101
+0	101
+1	101
+2	101
