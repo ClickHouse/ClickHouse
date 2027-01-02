@@ -457,7 +457,6 @@ struct MapToSubcolumnAdapter
     static ColumnPtr wrapColumn(ColumnPtr column) { return column; }
 };
 
-/// Adapter for functions that return the array of keys or values itself.
 template <typename Name, size_t position>
 struct MapReturnSubcolumnAdapter : public MapToSubcolumnAdapter<Name, position>
 {

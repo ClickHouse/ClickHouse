@@ -66,8 +66,7 @@ concept HasLowCardinalityFastPath = requires(
   *   the result Nullable, and the result type is no longer wrapped in LowCardinality).
   *
   * - isResultIndependentOfNullability() is answered by the plain Base instance: the values are
-  *   the same, and the default implementation would return false because of the first override
-  *   above.
+  *   the same, and the default would return false because of the first override above.
   */
 template <typename Base>
 requires HasLowCardinalityFastPath<Base>
