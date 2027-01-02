@@ -2,6 +2,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 
 import grpc
 import psycopg2 as py_psql
@@ -10,6 +11,7 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.uclient import client, prompt
+from helpers.uexpect import ExpectTimeoutError
 
 script_dir = os.path.dirname(os.path.realpath(__file__))
 grpc_protocol_pb2_dir = os.path.join(script_dir, "grpc_protocol_pb2")
@@ -406,3 +408,50 @@ def test_profile_max_sessions_for_user_client_suggestions_connection(started_clu
             client2.send("SELECT 'CLIENT_2_SELECT' FORMAT CSV")
             client2.expect("CLIENT_2_SELECT")
             client2.expect(prompt)
+
+
+def test_profile_max_sessions_for_user_client_waits_for_slow_history(started_cluster):
+    # The only session of this user is the main one, so the client reads the query history (for the
+    # autocomplete model) through it, when a query is entered. The row policy makes this read slow.
+    user = f"history_user_{uuid.uuid4().hex}"
+    instance.query("CREATE SETTINGS PROFILE one_session SETTINGS max_sessions_for_user = 1")
+    instance.query(
+        f"CREATE USER {user} IDENTIFIED WITH plaintext_password BY '123' SETTINGS PROFILE 'one_session'"
+    )
+    try:
+        instance.query("SELECT toTypeName(1) AS seeded_alias", user=user, password="123")
+        instance.query("SYSTEM FLUSH LOGS query_log")
+        instance.query(
+            "CREATE ROW POLICY slow_history ON system.user_query_log "
+            f"USING query NOT LIKE '%seeded_alias' OR sleepEachRow(4) = 0 TO {user}"
+        )
+
+        command_text = f"{started_cluster.get_client_cmd()} --host {instance.ip_address} --port 9000 -u {user} --password 123"
+        with client(name="client>", log=None, command=command_text) as client1:
+            client1.expect(prompt)
+            # The second session is refused, and the model is built, in the background: try again until there is a hint.
+            deadline = time.monotonic() + 90
+            while True:
+                client1.send("SET max_threads = 1")
+                client1.expect("Ok\\.", timeout=60)
+                client1.expect(prompt)
+                client1.send("SELECT ", eol="")
+                try:
+                    client1.expect("toTypeName", timeout=2)
+                    break
+                except ExpectTimeoutError:
+                    assert time.monotonic() < deadline, "no hint from the history"
+                    # Ctrl-U clears the line.
+                    client1.send("\x15", eol="")
+
+        instance.query("SYSTEM FLUSH LOGS query_log")
+        duration_ms = instance.query(
+            "SELECT max(query_duration_ms) FROM system.query_log WHERE type = 'QueryFinish' "
+            f"AND user = '{user}' AND query LIKE '%autocomplete history seed%'"
+        )
+        # The embedded client gives up after 3 seconds. This client must not.
+        assert int(duration_ms) > 3000, "the history was not slow to read"
+    finally:
+        instance.query("DROP ROW POLICY IF EXISTS slow_history ON system.user_query_log")
+        instance.query(f"DROP USER {user}")
+        instance.query("DROP SETTINGS PROFILE one_session")
