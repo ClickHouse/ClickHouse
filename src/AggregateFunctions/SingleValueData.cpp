@@ -1470,7 +1470,16 @@ void SingleValueDataGeneric::read(ReadBuffer & buf, const ISerialization & seria
     readBinary(is_not_null, buf);
 
     if (is_not_null)
-        serialization.deserializeBinary(value, buf, getDefaultFormatSettings());
+    {
+        /// Match the `UInt64` fields returned by `IColumn::get` for nested `Bool` values.
+        static const FormatSettings settings = []
+        {
+            FormatSettings result;
+            result.binary.read_bool_field_as_int = true;
+            return result;
+        }();
+        serialization.deserializeBinary(value, buf, settings);
+    }
 }
 
 bool SingleValueDataGeneric::isEqualTo(const IColumn & column, size_t row_num) const
