@@ -1525,6 +1525,8 @@ struct ToStartOfMinuteImpl
 struct ToStartOfSecondImpl
 {
     static constexpr auto name = "toStartOfSecond";
+    /// Rounds the number of the units since the epoch, without the time zone: the result is the same in every time zone.
+    static constexpr bool uses_time_zone = false;
     static constexpr bool supports_date = false;
     static constexpr bool supports_datetime = false;
 
@@ -1581,6 +1583,8 @@ struct ToStartOfSecondImpl
 struct ToStartOfMillisecondImpl
 {
     static constexpr auto name = "toStartOfMillisecond";
+    /// Rounds the number of the units since the epoch, without the time zone: the result is the same in every time zone.
+    static constexpr bool uses_time_zone = false;
     static constexpr bool supports_date = false;
     static constexpr bool supports_datetime = false;
 
@@ -1659,6 +1663,8 @@ struct ToStartOfMillisecondImpl
 struct ToStartOfMicrosecondImpl
 {
     static constexpr auto name = "toStartOfMicrosecond";
+    /// Rounds the number of the units since the epoch, without the time zone: the result is the same in every time zone.
+    static constexpr bool uses_time_zone = false;
     static constexpr bool supports_date = false;
     static constexpr bool supports_datetime = false;
 
@@ -1734,6 +1740,8 @@ struct ToStartOfMicrosecondImpl
 struct ToStartOfNanosecondImpl
 {
     static constexpr auto name = "toStartOfNanosecond";
+    /// Rounds the number of the units since the epoch, without the time zone: the result is the same in every time zone.
+    static constexpr bool uses_time_zone = false;
     static constexpr bool supports_date = false;
     static constexpr bool supports_datetime = false;
 
@@ -3061,6 +3069,9 @@ struct ToRelativeHourNumImpl
 {
     static constexpr auto name = "toRelativeHourNum";
 
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
+
     ALWAYS_INLINE static auto execute(Int64 t, const DateLUTImpl & time_zone)
     {
         if constexpr (precision_ == ResultPrecision::Extended)
@@ -3100,6 +3111,9 @@ struct ToRelativeMinuteNumImpl
 {
     static constexpr auto name = "toRelativeMinuteNum";
 
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
+
     static auto execute(Int64 t, const DateLUTImpl & time_zone)
     {
         if constexpr (precision_ == ResultPrecision::Extended)
@@ -3135,6 +3149,9 @@ template <ResultPrecision precision_>
 struct ToRelativeSecondNumImpl
 {
     static constexpr auto name = "toRelativeSecondNum";
+
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
 
     static auto execute(Int64 t, const DateLUTImpl &)
     {
@@ -3287,6 +3304,9 @@ struct ToYYYYMMDDImpl
 struct ToYYYYMMDDhhmmssImpl
 {
     static constexpr auto name = "toYYYYMMDDhhmmss";
+
+    /// The start of the day of a date is a point in time in the time zone. See `IFunctionDateOrDateTime::usesTimeZoneForDates`.
+    static constexpr bool uses_time_zone_for_dates = true;
 
     static UInt64 execute(Int64 t, const DateLUTImpl & time_zone)
     {

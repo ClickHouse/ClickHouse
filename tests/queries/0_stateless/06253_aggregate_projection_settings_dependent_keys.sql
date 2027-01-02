@@ -2,6 +2,9 @@
 -- A query must not take a key that depends on these settings for another expression than the key itself.
 
 SET enable_parallel_replicas = 0;
+-- The test uses keys that depend on the settings and on the time zone on purpose.
+SET allow_unstable_functions_in_keys = 1;
+SET allow_time_zone_dependent_functions_in_keys = 1;
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0;
 
 -- A key that takes the day in the time zone of the session cannot serve another function of the day in a query that sets

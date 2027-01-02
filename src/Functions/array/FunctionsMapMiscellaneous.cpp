@@ -220,6 +220,36 @@ public:
             return Adapter::wrapType(nested_type);
     }
 
+    /// `mapConcat` converts the nested arrays to the result type, as `arrayConcat` does.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if constexpr (std::is_same_v<Impl, FunctionArrayConcat>)
+        {
+            if (arguments.empty())
+                return impl.getStability({});
+
+            DataTypes types;
+            types.reserve(arguments.size());
+            for (const auto & argument : arguments)
+                types.push_back(argument.type);
+
+            /// Without a `Map` argument, e.g. for a `Dynamic` that the adaptor for it asks about before it tries the
+            /// types of values, the types of the nested arrays are not known, so answer for any arguments.
+            if (!std::ranges::any_of(types, [](const DataTypePtr & type) { return isMap(type); }))
+                return impl.getStability({});
+
+            Adapter::extractNestedTypes(types);
+
+            ColumnsWithTypeAndName nested_arguments;
+            nested_arguments.reserve(types.size());
+            for (const auto & type : types)
+                nested_arguments.emplace_back(nullptr, type, String{});
+            return impl.getStability(nested_arguments);
+        }
+        else
+            return IFunction::getStability(arguments);
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         return executeImplCommon(arguments, result_type, input_rows_count, /*dry_run=*/ false);

@@ -978,6 +978,8 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         /// Repeats the stored definition of the target, so it is not checked as a new one.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_unstable_functions_in_keys", Field(UInt64{1}));
+        refresh_context->setSetting("allow_time_zone_dependent_functions_in_keys", Field(UInt64{1}));
         refresh_context->setSetting("allow_default_expressions_that_always_fail", Field(UInt64{1}));
         refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
 

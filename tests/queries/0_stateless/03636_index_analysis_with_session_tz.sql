@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 SET explain_query_plan_default = 'legacy';
 -- INSERTs and merges compute the key in the time zone of merges, the server one here, whatever the `session_timezone`,
 -- so the bounds of the key condition are the start of the day in the server time zone.

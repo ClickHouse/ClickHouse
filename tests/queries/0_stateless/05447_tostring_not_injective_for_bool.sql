@@ -1,6 +1,9 @@
 -- `toString` renders every non-zero byte of a `Bool` as `true`, so it is not injective for it.
 -- A `Bool` or a `SimpleAggregateFunction(f, Bool)` holds other bytes after `INSERT SELECT` of a `UInt8`.
 
+-- The text of a `Bool` depends on the settings, so `toString` of it is allowed in a key only with this setting.
+SET allow_unstable_functions_in_keys = 1;
+
 DROP TABLE IF EXISTS t_saf;
 DROP TABLE IF EXISTS t_saf_max;
 DROP TABLE IF EXISTS t_saf_skip;

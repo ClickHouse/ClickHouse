@@ -33,6 +33,11 @@ public:
     {
     }
 
+private:
+    /// The result is a point in time, so a date is converted with the time zone as well.
+    [[nodiscard]] bool usesTimeZoneForDates() const override { return true; }
+
+public:
     [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
     {
         /// `Date` is clamped to the range of `DateTime`, and the functions can throw for `Date32` and `DateTime64`.

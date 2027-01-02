@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- Disable force_primary_key_reverse_order: checks the exact granule counts of index analysis
 SET force_primary_key_reverse_order = 0;
 

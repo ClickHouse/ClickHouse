@@ -128,6 +128,30 @@ public:
         return result_type;
     }
 
+    /// The value is converted by an internal `accurateCastOrNull`, which is not a node of the expression DAG,
+    /// so the stability of that conversion is reported here.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty())
+            return getStabilityOfAnyConversion();
+        return getStabilityOfConversion(arguments.front(), getReturnTypeWithoutLowCardinality(arguments, *this));
+    }
+
+    /// The stability is collected with the arguments of the expression DAG, which can be `LowCardinality`,
+    /// while `getReturnTypeImpl` expects them without it, as `IFunctionOverloadResolver::getReturnType` passes them.
+    static DataTypePtr getReturnTypeWithoutLowCardinality(const ColumnsWithTypeAndName & arguments, const IFunction & function)
+    {
+        ColumnsWithTypeAndName arguments_without_low_cardinality = arguments;
+        convertLowCardinalityColumnsToFull(arguments_without_low_cardinality);
+        return function.getReturnTypeImpl(arguments_without_low_cardinality);
+    }
+
+    /// For any arguments: a text can be parsed into a point in time with the settings of `CAST` and in the default time zone.
+    static FunctionStability getStabilityOfAnyConversion()
+    {
+        return FunctionStability::DependsOnDefaultTimeZone | FunctionStability::DependsOnConfiguration;
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override
     {
         const ColumnWithTypeAndName & column_to_cast = arguments[0];
@@ -371,6 +395,14 @@ private:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} wrong arguments size", getName());
 
         return impl.getReturnTypeImpl(arguments_with_cast_type);
+    }
+
+    /// See `FunctionCastOrDefault::getStability`.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty())
+            return FunctionCastOrDefault::getStabilityOfAnyConversion();
+        return getStabilityOfConversion(arguments.front(), FunctionCastOrDefault::getReturnTypeWithoutLowCardinality(arguments, *this));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_size) const override

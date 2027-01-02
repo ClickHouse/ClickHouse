@@ -157,6 +157,7 @@ public:
 
     bool isServerConstant() const override  { return function->isServerConstant(); }
 
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments_) const override { return function->getStability(arguments_); }
     bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
     std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
 
@@ -228,6 +229,7 @@ public:
     bool isBlockDependent(const DataTypes & arguments) const override { return function->isBlockDependent(arguments); }
     bool isVariadic() const override { return function->isVariadic(); }
     bool isServerConstant() const override { return function->isServerConstant(); }
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override { return function->getStability(arguments); }
     bool isVolumeReducing() const override { return function->isVolumeReducing(); }
     bool isShortCircuit(IFunctionBase::ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function->isShortCircuit(settings, number_of_arguments); }
     bool isHigherOrderFunction() const override { return function->isHigherOrderFunction(); }

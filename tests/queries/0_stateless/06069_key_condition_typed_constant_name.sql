@@ -9,6 +9,9 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 SET enable_parallel_replicas = 0;
 -- The query without the index must not read the granules that the query with the index skipped from the query condition cache.
 SET use_query_condition_cache = 0;
+-- The keys write tuples and points in time as text, which depends on the settings and on the time zone.
+SET allow_unstable_functions_in_keys = 1;
+SET allow_time_zone_dependent_functions_in_keys = 1;
 
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS t_skip;

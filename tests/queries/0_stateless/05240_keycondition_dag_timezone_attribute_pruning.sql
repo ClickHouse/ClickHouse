@@ -1,5 +1,8 @@
 -- Tags: no-parallel-replicas, long, no-msan
 -- no-msan: it takes minutes under MSan even with local metadata, and over the 600 s timeout with `meta in keeper`
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- and `s3 storage`. It checks the result of index analysis, which other builds cover as well.
 -- long: it creates and drops dozens of tables, which takes over the 180 s flaky-check limit with `meta in keeper` and `s3 storage`.
 -- no-parallel-replicas: the `pruning_selected_parts` row below reads `ProfileEvents` from the

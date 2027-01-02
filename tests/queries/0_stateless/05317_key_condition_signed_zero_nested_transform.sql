@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- A signed zero nested behind more than one container, such as `Array(Tuple(Float64))`: `[tuple(-0.0)] = [tuple(0.0)]` holds,
 -- but `toString` tells the two apart, so the index must not answer `a = [tuple(0.0)]`. The results with and without the
 -- index must agree. A constant without a zero is not affected and keeps its lookup; the `marks` estimate is compared

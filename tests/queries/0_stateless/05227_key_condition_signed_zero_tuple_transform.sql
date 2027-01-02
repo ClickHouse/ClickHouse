@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- A signed zero inside a `Tuple` key: `(-0.0, 1.0) = (0.0, 1.0)` holds, but `toString` tells the two
 -- apart, so the primary key index must not answer `k = (0.0, 1.0)` at all - neither exactly nor as a
 -- relaxed atom, because a relaxed atom would still skip the granule that holds `(-0.0, 1.0)`.

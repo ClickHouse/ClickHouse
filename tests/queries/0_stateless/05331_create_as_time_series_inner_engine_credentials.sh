@@ -27,11 +27,11 @@ client=(${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1)
     CREATE TABLE ${db}.ts_columns_src ENGINE = TimeSeries
         TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(encrypt('aes-128-ecb', metric_name, '0123456789abcdef')));
     CREATE TABLE ${db}.ts_settings_src ENGINE = TimeSeries
-        SETTINGS samples_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
+        SETTINGS samples_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(toUnixTimestamp(bucket)), \'0123456789abcdef\'))';
     CREATE TABLE ${db}.ts_partition_src ENGINE = TimeSeries
-        SAMPLES ENGINE = AggregatingMergeTree PARTITION BY sipHash64(encrypt('aes-128-ecb', toString(bucket), '0123456789abcdef'));
+        SAMPLES ENGINE = AggregatingMergeTree PARTITION BY sipHash64(encrypt('aes-128-ecb', toString(toUnixTimestamp(bucket)), '0123456789abcdef'));
     CREATE TABLE ${db}.ts_tags_settings_src ENGINE = TimeSeries
-        SETTINGS tags_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(bucket), \'0123456789abcdef\'))';
+        SETTINGS tags_partition_by = 'sipHash64(encrypt(\'aes-128-ecb\', toString(toUnixTimestamp(bucket)), \'0123456789abcdef\'))';
 
     GRANT SHOW COLUMNS ON ${db}.ts_src TO ${user};
     GRANT SHOW COLUMNS ON ${db}.ts_columns_src TO ${user};
