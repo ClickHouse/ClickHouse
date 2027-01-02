@@ -7,6 +7,7 @@
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -103,7 +104,9 @@ bool collectExpressionsBeforeWindow(const QueryTreeNodePtr & node, QueryTreeNode
     {
         /// the part stores the expression, not its arguments
         result.resize(size_before);
-        result.push_back(node);
+        /// an argument of a lambda around the expression is not a column of the part
+        if (!findColumnOfOuterExpression(node))
+            result.push_back(node);
     }
 
     return has_window_function;
@@ -161,6 +164,22 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const StoragePtr 
 NamesAndTypes ProjectionPlanner::getSourceColumns() const
 {
     return planner_context->getTableExpressionDataOrThrow(query_tree->as<QueryNode &>().getJoinTreeNode()).getColumns();
+}
+
+NameSet ProjectionPlanner::getStoredExpressionNames() const
+{
+    const auto & query_node = query_tree->as<QueryNode &>();
+    QueryTreeNodes stored_nodes = query_node.getGroupBy().getNodes();
+    if (stored_nodes.empty())
+        collectExpressionsBeforeWindow(query_node.getProjectionNode(), stored_nodes);
+
+    NameSet names;
+    for (const auto & node : stored_nodes)
+        if (!node->as<ColumnNode>())
+            names.insert(getStoredName(node, query_node.getContext()));
+    for (const auto & aggregate : aggregates)
+        names.insert(aggregate.column_name);
+    return names;
 }
 
 ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
@@ -306,6 +325,8 @@ Block ProjectionPlanner::getHeaderOfNormalProjection()
 
 QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 {
+    validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
+
     auto plan = buildPlanForSource(std::move(source));
 
     plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), buildKeysAndArgumentsActions()));
@@ -336,12 +357,14 @@ QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 
 Block ProjectionPlanner::getHeaderOfAggregateProjection()
 {
-    auto aggregated_header = Aggregator::Params::getHeader(
-        getHeaderWithoutExecution(buildKeysAndArgumentsActions()),
-        /*only_merge=*/false,
+    const AggregationDescription description(
+        std::make_shared<const Block>(getHeaderWithoutExecution(buildKeysAndArgumentsActions())),
         getUniquePlannerKeyNames(),
         aggregates,
-        /*final=*/false);
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{.final = false},
+        AggregationMethods{});
+    const auto aggregated_header = description.getAggregatedHeader();
     return getHeaderWithoutExecution(buildStoredNamesActions(aggregated_header));
 }
 

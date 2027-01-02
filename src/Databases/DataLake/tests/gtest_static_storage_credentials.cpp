@@ -1,7 +1,6 @@
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Databases/DataLake/StaticStorageCredentials.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <Common/SettingsChanges.h>
 #include <gtest/gtest.h>
 
@@ -26,13 +25,13 @@ TEST(StaticStorageCredentialsTest, ReturnsS3CredentialsFromAwsSettings)
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
-    ASSERT_NE(credentials, nullptr);
+    ASSERT_TRUE(credentials);
 
-    auto s3_credentials = std::dynamic_pointer_cast<S3Credentials>(credentials);
-    ASSERT_NE(s3_credentials, nullptr);
-    EXPECT_EQ(s3_credentials->getAccessKeyId(), "gcs_hmac_access_key");
-    EXPECT_EQ(s3_credentials->getSecretAccessKey(), "gcs_hmac_secret_key");
-    EXPECT_EQ(s3_credentials->getSessionToken(), "");
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
+    ASSERT_NE(keys, nullptr);
+    EXPECT_EQ(keys->access_key_id, "gcs_hmac_access_key");
+    EXPECT_EQ(keys->secret_access_key, "gcs_hmac_secret_key");
+    EXPECT_EQ(keys->session_token, "");
 }
 
 TEST(StaticStorageCredentialsTest, ReturnsS3CredentialsFromStoragePrefixedSettings)
@@ -43,12 +42,12 @@ TEST(StaticStorageCredentialsTest, ReturnsS3CredentialsFromStoragePrefixedSettin
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
-    ASSERT_NE(credentials, nullptr);
+    ASSERT_TRUE(credentials);
 
-    auto s3_credentials = std::dynamic_pointer_cast<S3Credentials>(credentials);
-    ASSERT_NE(s3_credentials, nullptr);
-    EXPECT_EQ(s3_credentials->getAccessKeyId(), "storage_access");
-    EXPECT_EQ(s3_credentials->getSecretAccessKey(), "storage_secret");
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
+    ASSERT_NE(keys, nullptr);
+    EXPECT_EQ(keys->access_key_id, "storage_access");
+    EXPECT_EQ(keys->secret_access_key, "storage_secret");
 }
 
 TEST(StaticStorageCredentialsTest, PrefersNonPrefixedSettingsWhenBothSet)
@@ -61,12 +60,12 @@ TEST(StaticStorageCredentialsTest, PrefersNonPrefixedSettingsWhenBothSet)
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
-    ASSERT_NE(credentials, nullptr);
+    ASSERT_TRUE(credentials);
 
-    auto s3_credentials = std::dynamic_pointer_cast<S3Credentials>(credentials);
-    ASSERT_NE(s3_credentials, nullptr);
-    EXPECT_EQ(s3_credentials->getAccessKeyId(), "preferred_access");
-    EXPECT_EQ(s3_credentials->getSecretAccessKey(), "preferred_secret");
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
+    ASSERT_NE(keys, nullptr);
+    EXPECT_EQ(keys->access_key_id, "preferred_access");
+    EXPECT_EQ(keys->secret_access_key, "preferred_secret");
 }
 
 TEST(StaticStorageCredentialsTest, FallsBackToStoragePrefixedPairWhenAwsPairIsIncomplete)
@@ -78,15 +77,15 @@ TEST(StaticStorageCredentialsTest, FallsBackToStoragePrefixedPairWhenAwsPairIsIn
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
-    ASSERT_NE(credentials, nullptr);
+    ASSERT_TRUE(credentials);
 
-    auto s3_credentials = std::dynamic_pointer_cast<S3Credentials>(credentials);
-    ASSERT_NE(s3_credentials, nullptr);
-    EXPECT_EQ(s3_credentials->getAccessKeyId(), "storage_access");
-    EXPECT_EQ(s3_credentials->getSecretAccessKey(), "storage_secret");
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
+    ASSERT_NE(keys, nullptr);
+    EXPECT_EQ(keys->access_key_id, "storage_access");
+    EXPECT_EQ(keys->secret_access_key, "storage_secret");
 }
 
-TEST(StaticStorageCredentialsTest, ReturnsNullptrWhenCredentialFieldsWouldBeMixedAcrossSettingNamespaces)
+TEST(StaticStorageCredentialsTest, ReturnsNothingWhenCredentialFieldsWouldBeMixedAcrossSettingNamespaces)
 {
     DB::SettingsChanges changes;
     changes.emplace_back("aws_access_key_id", "catalog_access");
@@ -94,20 +93,20 @@ TEST(StaticStorageCredentialsTest, ReturnsNullptrWhenCredentialFieldsWouldBeMixe
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
-    EXPECT_EQ(credentials, nullptr);
+    EXPECT_FALSE(credentials);
 }
 
-TEST(StaticStorageCredentialsTest, ReturnsNullptrWhenSecretIsMissing)
+TEST(StaticStorageCredentialsTest, ReturnsNothingWhenSecretIsMissing)
 {
     DB::SettingsChanges changes;
     changes.emplace_back("aws_access_key_id", "only_access");
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
-    EXPECT_EQ(credentials, nullptr);
+    EXPECT_FALSE(credentials);
 }
 
-TEST(StaticStorageCredentialsTest, ReturnsNullptrForNonS3Storage)
+TEST(StaticStorageCredentialsTest, ReturnsNothingForNonS3Storage)
 {
     DB::SettingsChanges changes;
     changes.emplace_back("aws_access_key_id", "access");
@@ -115,7 +114,7 @@ TEST(StaticStorageCredentialsTest, ReturnsNullptrForNonS3Storage)
     auto settings = makeSettingsWithChanges(changes);
 
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::Azure, settings);
-    EXPECT_EQ(credentials, nullptr);
+    EXPECT_FALSE(credentials);
 }
 
 }

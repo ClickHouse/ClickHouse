@@ -1,0 +1,15 @@
+n = 42
+pruned_files=0	splits=1	has_empty_splits=1	all_empty_splits_are_pruned=1
+pruned_files=0	splits=1	has_empty_splits=1	all_empty_splits_are_pruned=1
+n = 1000000
+pruned_files=1	splits=0	has_empty_splits=0	all_empty_splits_are_pruned=1
+pruned_files=1	splits=0	has_empty_splits=0	all_empty_splits_are_pruned=1
+even = 3
+pruned_files=0	splits=0	has_empty_splits=1	all_empty_splits_are_pruned=0
+pruned_files=0	splits=0	has_empty_splits=1	all_empty_splits_are_pruned=0
+44999850000
+VortexDecodeMicroseconds
+VortexFooterReadMicroseconds
+A failed query
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+has_empty_splits=1	all_empty_splits_are_pruned=1

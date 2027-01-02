@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Poco/Logger.h>
 #include <optional>
+#include <fmt/ranges.h>
 
 #include <Poco/DirectoryIterator.h>
 
@@ -10,9 +11,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
-#include <Interpreters/FileCache/FileCache.h>
-#include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/HashingReadBuffer.h>
 #include <IO/S3Common.h>
@@ -707,7 +707,7 @@ IMergeTreeDataPart::Checksums checkDataPart(
             getLogger("checkDataPart"),
             "Will drop cache for data part {} and will check it once again", data_part->name);
 
-        auto & cache = *FileCacheFactory::instance().getByName(*cache_name)->cache;
+        auto object_storage = dynamic_cast<const DataPartStorageOnDiskBase &>(data_part_storage).getDisk()->getObjectStorage();
         for (auto it = data_part_storage.iterate(); it->isValid(); it->next())
         {
             auto file_name = it->name();
@@ -715,7 +715,7 @@ IMergeTreeDataPart::Checksums checkDataPart(
             {
                 auto remote_paths = data_part_storage.getRemotePaths(file_name);
                 for (const auto & remote_path : remote_paths)
-                    cache.removePathIfExists(remote_path, FileCache::getCommonOrigin().user_id);
+                    object_storage->removeCacheIfExists(remote_path);
             }
         }
 
