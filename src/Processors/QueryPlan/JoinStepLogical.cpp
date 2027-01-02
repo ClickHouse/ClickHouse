@@ -3906,7 +3906,10 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
     auto right_dag = cloneSubdagWithInputs(right_header, right_keys, expression_actions, 1);
 
     /// Both headers change together: the inputs of the calculated keys of both sides are in the DAG already.
-    updateInputHeaders({std::make_shared<Block>(left_dag.getResultColumns()), std::make_shared<Block>(right_dag.getResultColumns())});
+    /// Optimizations build steps from these headers, so every column needs a column object.
+    updateInputHeaders({
+        std::make_shared<const Block>(left_dag.updateHeader(*left_header)),
+        std::make_shared<const Block>(right_dag.updateHeader(*right_header))});
 
     return std::make_optional(std::pair{
         ActionsDAGWithKeys{std::move(left_dag), std::move(left_keys)},

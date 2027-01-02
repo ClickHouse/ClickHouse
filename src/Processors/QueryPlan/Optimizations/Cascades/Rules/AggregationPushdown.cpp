@@ -698,9 +698,8 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
         if (other_header.has(name))
             return nullptr;
 
-    /// A join input header may carry null column objects (e.g. when `preCalculateKeys` rebuilt
-    /// it from DAG result columns); the aggregation header math materializes columns, so give
-    /// every column a real (empty) object.
+    /// A join input header may carry null column objects; the aggregation header math materializes
+    /// columns, so give every column a real (empty) object.
     auto partial_input_header = std::make_shared<Block>();
     for (const auto & column : pushed_header)
         partial_input_header->insert({column.column ? column.column : column.type->createColumn(), column.type, column.name});
