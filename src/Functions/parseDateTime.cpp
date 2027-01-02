@@ -2016,24 +2016,25 @@ namespace
                         std::string_view(cur, 1))
                 ++cur;
 
+                /// The run length of 'Z' is not a width: the hour and the minute have two digits each.
                 Int32 hour = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, std::max(repetitions, 2uz), fragment, hour)))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, 2, fragment, hour)))
                 if (hour < 0 || hour > 23)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because the hour of datetime not in range [0, 23]: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        std::string_view(cur, 1))
+                        hour)
                 Int32 minute = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, std::max(repetitions, 2uz), fragment, minute)))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, 2, fragment, minute)))
                 if (minute < 0 || minute > 59)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because the minute of datetime not in range [0, 59]: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        std::string_view(cur, 1))
+                        minute)
                 parsed_value.has_time_zone_offset = true;
                 parsed_value.time_zone_offset = sign * (hour * 3600 + minute * 60);
                 return cur;

@@ -27,9 +27,16 @@ protected:
     bool deserializeFieldAndPrintDiagnosticInfo(const String & col_name, const DataTypePtr & type, IColumn & column,
                                                 WriteBuffer & out, size_t file_column);
 
+    /// True when `syncAfterError` has already consumed the row-between delimiter before the next row,
+    /// so `readRow` must not expect it again.
+    bool row_between_delimiter_already_skipped = false;
+
     /// Print diagnostics for the row at the current position; `row_number` is its 1-based number
     /// (during diagnostics `getRowNum` already counts the failed row).
-    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number) = 0;
+    /// `is_row_between_delimiter_already_skipped` is true when the delimiter before this row was already
+    /// consumed by error recovery, so the replay must not expect it.
+    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number,
+                                                bool is_row_between_delimiter_already_skipped) = 0;
     virtual void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) = 0;
     virtual bool isGarbageAfterField(size_t after_input_pos_idx, ReadBuffer::Position pos) = 0;
     /// Replaces the buffer and keeps the parse state.
@@ -42,6 +49,9 @@ private:
 
     size_t offset_of_current_row = std::numeric_limits<size_t>::max();
     size_t offset_of_prev_row = std::numeric_limits<size_t>::max();
+
+    bool current_row_between_delimiter_already_skipped = false;
+    bool prev_row_between_delimiter_already_skipped = false;
 
     /// For alignment of diagnostic info.
     size_t max_length_of_column_name = 0;
