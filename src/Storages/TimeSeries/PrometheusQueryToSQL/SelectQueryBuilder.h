@@ -17,6 +17,7 @@ public:
     String from_table;
     ASTPtr from_table_function;
     ASTPtr where;
+    ASTPtr settings;
     ASTs group_by;
     ASTPtr having;
     ASTs order_by;

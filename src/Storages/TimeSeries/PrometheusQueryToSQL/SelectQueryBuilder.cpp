@@ -95,6 +95,9 @@ ASTPtr SelectQueryBuilder::getSelectQuery()
     if (where)
         select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where));
 
+    if (settings)
+        select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
+
     if (limit)
         select_query->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(*limit));
 

@@ -128,6 +128,13 @@ namespace
 
         typed_builder.from_table_function = makeASTFunction("view", shard_builder.getSelectQuery());
 
+        /// Match ordinary Distributed reads: their internal timestamp conversion always saturates,
+        /// independently of the caller's date_time_overflow_behavior.
+        auto typed_settings = make_intrusive<ASTSetQuery>();
+        typed_settings->is_standalone = false;
+        typed_settings->changes.emplace_back("date_time_overflow_behavior", Field{String{"saturate"}});
+        typed_builder.settings = std::move(typed_settings);
+
         /// SELECT tags, timestamp, value FROM cluster(<cluster>, view(<typed shard query>))
         SelectQueryBuilder cluster_builder;
 
