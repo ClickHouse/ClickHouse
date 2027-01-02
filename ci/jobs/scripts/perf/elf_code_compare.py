@@ -538,8 +538,8 @@ def row_distance(elf, vaddr, name):
 
 
 # The bytes of read-only data without a name that have to be the same when it is not known how many are read.
-# It covers every operand of x86-64 but a vector of 512 bits, whose size `compare_x86_64` tells. What is read
-# further through an address that the code only takes (`lea`, `adr`) is not compared.
+# It covers every operand of x86-64 whose size `x86_vector_width` does not tell. What is read further through an
+# address that the code only takes (`lea`, `adr`) is not compared.
 UNNAMED_DATA_WINDOW = 32
 
 
@@ -1454,6 +1454,49 @@ def x86_instruction(d, p):
         return None
 
 
+# The vector instructions of SSE in the map 0F, which have an operand of at most 16 bytes.
+_X86_SSE = frozenset((*range(0x110, 0x118), *range(0x128, 0x130), *range(0x151, 0x180), *range(0x1D0, 0x200)))
+# How many bytes a vector instruction reads or writes in memory where it is not a whole register, by the opcode
+# and the prefix (as VEX and EVEX tell it: 0 for none, 1 for 66, 2 for F3, 3 for F2).
+_X86_WIDTH = {
+    # One float (F3) or one double (F2): `movss`, `sqrtsd`, `addss`, `cvttsd2si`, `cmpsd` and so on.
+    **{(o, prefix): 4 * (prefix - 1) for o in (0x110, 0x111, 0x12C, 0x12D, *range(0x151, 0x154), *range(0x158, 0x15B), *range(0x15C, 0x160), 0x1C2) for prefix in (2, 3)},
+    **{(o, prefix): 4 * (prefix + 1) for o in (0x12E, 0x12F) for prefix in (0, 1)},  # `ucomiss`, `comisd`
+    **{(o, prefix): 8 for o in (0x112, 0x113, 0x116, 0x117) for prefix in (0, 1)},  # `movlps`, `movhpd`
+    (0x17E, 2): 8,  # `movq`
+    # Broadcasts: `vbroadcastss`, `vbroadcastsd`, `vbroadcastf128`, and the same for integers.
+    **{(0x218, 1): 4, (0x219, 1): 8, (0x21A, 1): 16, (0x258, 1): 4, (0x259, 1): 8, (0x25A, 1): 16, (0x278, 1): 1, (0x279, 1): 2},
+    (0x249, 0): 64,  # `ldtilecfg`
+    (0x249, 1): 64,  # `sttilecfg`
+}
+
+
+def x86_vector_width(d, p, key, bits):
+    """How many bytes the vector instruction at `d[p]` reads or writes at its operand in memory, or more, but never
+    less. None when this is not known. `key` and `bits` are the opcode and the prefixes from `x86_instruction`."""
+    start = p
+    while _X86_PREFIX[d[start]]:
+        start += 1
+    opcode, element = key & 0xFFF, 8 if bits & 8 else 4
+    if key & 0x2000:
+        if d[start + 3] & 0x10:
+            return element  # broadcast to all elements
+        prefix, width = d[start + 2] & 3, 16 << (d[start + 3] >> 5 & 3)
+    elif key & 0x1000:
+        last = d[start + 1 if d[start] == 0xC5 else start + 2]
+        prefix, width = last & 3, 16 << (last >> 2 & 1)
+    elif opcode in _X86_SSE:
+        prefixes = d[p:start]
+        prefix, width = 3 if 0xF2 in prefixes else 2 if 0xF3 in prefixes else 1 if 0x66 in prefixes else 0, 16
+    else:
+        return None
+    if opcode == 0x16E:  # `movd`, `movq`
+        return element if prefix == 1 else width
+    if (opcode, prefix, width) == (0x112, 3, 16):  # `movddup`, which reads the whole register when it is longer
+        return 8
+    return _X86_WIDTH.get((opcode, prefix), width)
+
+
 _X86_ALL = tuple(range(16))
 _X86_CALL = (0, 1, 2, 4, 6, 7, 8, 9, 10, 11)  # what a function may change, and the stack pointer
 
@@ -1932,13 +1975,7 @@ def compare_x86_64(a, sa, b, sb, size, depth=0, fields=None):
         else:
             va += sa + q
             vb += sb + q
-            width = None
-            if key & 0x2000:
-                # An operand of 512 bits that is not broadcast from one element (the bits L'L and b of the
-                # third byte of EVEX after 62) reads more than the window of `same_target`.
-                evex = next(k for k in range(p, q) if not _X86_PREFIX[da[k]])
-                if da[evex + 3] & 0x70 == 0x40:
-                    width = 64
+            width = x86_vector_width(da, p, key, bits) if what == "address" else None
             reason = same_target(a, va, b, vb, fa, fb, depth, width=width)
             if reason:
                 differ(at, f"{what} {'to' if what == 'branch' else 'of'} {reason}")
