@@ -13,6 +13,9 @@
 #include <libdivide.h>
 #include <base/sanitizer_defs.h>
 
+#include <algorithm>
+#include <array>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -239,6 +242,45 @@ bool BloomFilter::findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed
 {
     size_t pos = fastMod(hashWithSeedCityHash(hash, hash_seed));
     return bool(filter[pos / word_bits] & (1ULL << (pos % word_bits)));
+}
+
+bool BloomFilter::findAnyHashWithSeeds(std::span<const UInt64> hashes_to_find, std::span<const UInt64> hash_seeds) const
+{
+    /// Chosen by a benchmark of 8, 16, 32, 64 and 128. Smaller blocks are slower for many hashes. Larger blocks are not much faster,
+    /// but leave a longer tail and do more unnecessary work if one of the first hashes is found.
+    static constexpr size_t block_size = 32;
+
+    /// Whether a bit is set is unpredictable, so there is no branch on it: one seed is checked for all hashes of a block, then
+    /// the next seed for the hashes that are still possible.
+    std::array<UInt64, block_size> remaining; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    while (hashes_to_find.size() >= block_size)
+    {
+        size_t num_remaining = block_size;
+        const UInt64 * candidates = hashes_to_find.data();
+        for (const UInt64 hash_seed : hash_seeds)
+        {
+            size_t num_found = 0;
+            for (size_t i = 0; i < num_remaining; ++i)
+            {
+                const UInt64 hash = candidates[i];
+                remaining[num_found] = hash;
+                num_found += findHashWithSeed(hash, hash_seed);
+            }
+            num_remaining = num_found;
+            candidates = remaining.data();
+            if (num_remaining == 0)
+                break;
+        }
+        if (num_remaining != 0)
+            return true;
+        hashes_to_find = hashes_to_find.subspan(block_size);
+    }
+
+    /// The tail is checked one by one.
+    return std::ranges::any_of(hashes_to_find, [&](UInt64 hash)
+    {
+        return std::ranges::all_of(hash_seeds, [&](UInt64 hash_seed) { return findHashWithSeed(hash, hash_seed); });
+    });
 }
 
 DataTypePtr BloomFilter::getPrimitiveType(const DataTypePtr & data_type)

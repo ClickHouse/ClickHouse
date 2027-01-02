@@ -238,8 +238,8 @@ bool maybeTrueOnBloomFilter(const IColumn * hash_column, const BloomFilterPtr & 
                            });
     }
 
-    return std::any_of(
-        hashes.begin(), hashes.end(), [&](const auto & hash_row) { return hashMatchesFilter(bloom_filter, hash_row, hash_functions); });
+    return bloom_filter->findAnyHashWithSeeds(
+        {hashes.data(), hashes.size()}, {BloomFilterHash::bf_hash_seed, hash_functions});
 }
 
 /// Information about a Map column's presence in the bloom filter index.

@@ -1,0 +1,16 @@
+<test>
+    <!-- Each granule of the index is checked for every value of the set. The queries only analyze the index. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>CREATE TABLE bf_in_many (k UInt32, id UInt64, INDEX i id TYPE bloom_filter(0.001) GRANULARITY 1) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024</create_query>
+    <fill_query>INSERT INTO bf_in_many SELECT number, sipHash64(number) FROM numbers(20000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE bf_in_many FINAL</fill_query>
+
+    <query>EXPLAIN indexes = 1 SELECT count() FROM bf_in_many WHERE id IN (SELECT cityHash64(number) FROM numbers(100)) FORMAT Null</query>
+    <query>EXPLAIN indexes = 1 SELECT count() FROM bf_in_many WHERE id IN (SELECT cityHash64(number) FROM numbers(500)) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS bf_in_many</drop_query>
+</test>
