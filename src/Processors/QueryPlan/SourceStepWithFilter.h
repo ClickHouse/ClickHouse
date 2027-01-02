@@ -79,6 +79,9 @@ public:
     virtual void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> /*info*/) {}
     /// True only if the source honors `FormatTopKFilterInfo::filter_rows = false` (no per-row filter).
     [[nodiscard]] virtual bool supportsTopKStatisticsOnlyFilter() const { return false; }
+    [[nodiscard]] virtual const FormatTopKFilterInfo * getTopKFilter() const { return nullptr; }
+    /// Whether the TopN read may use the TopK entries of the query condition cache, as far as it is known before the read.
+    [[nodiscard]] virtual bool canUseTopKQueryConditionCache() const { return false; }
 
     /// The whole output is consumed only by `min` / `max` (see `FormatFilterInfo::min_max_from_statistics`).
     [[nodiscard]] virtual bool supportsMinMaxFromStatistics() const { return false; }

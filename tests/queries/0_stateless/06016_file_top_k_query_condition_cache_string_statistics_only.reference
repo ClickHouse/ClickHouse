@@ -1,0 +1,71 @@
+asc
+a1 a10 a100 a1000 a1002 a1003 a1004 a1005 a1006 a1007
+desc
+e29999 e29998 e29997 e29996 e29994 e29993 e29992 e29991 e29990 e29989
+offset
+a1019:1019 a102:102 a1020:1020 a1021:1021 a1023:1023
+nullable
+e29999 e29998 e29997 e29996 e29994 e29993 e29992 e29991 e29990 e29989
+lowcardinality
+a1 a10 a100 a1000 a1002 a1003 a1004 a1005 a1006 a1007
+lowcardinality_desc
+e29999 e29998 e29997 e29996 e29994 e29993 e29992 e29991 e29990 e29989
+lowcardinality_nullable
+e29999 e29998 e29997 e29996 e29994 e29993 e29992 e29991 e29990 e29989
+plain
+a1 a10 a100 a1000 a1002 a1003 a1004 a1005 a1006 a1007
+long_prefix_desc
+prefix__e29999 prefix__e29998 prefix__e29997 prefix__e29996 prefix__e29994 prefix__e29993 prefix__e29992 prefix__e29991 prefix__e29990 prefix__e29989
+nulls
+a1 a10 a100 a1000 a1002 a1003 a1004 a1005 a1006 a1007
+nulls_first
+\N \N \N \N \N \N \N \N \N \N
+poison
+c14001 c14002 c14003 c14004 c14005 c14006 c14008 c14009 c14010 c14011
+nofilter_desc
+e29999 e29998 e29997 e29996 e29994 e29993 e29992 e29991 e29990 e29989
+ties
+a a a a a a a a a a
+unsettled_peer
+a1 a10 a100 a1000 a1002 a1003 a1004 a1005 a1006 a1007
+settled_peer
+a1 a10 a100 a1000 a1002 a1003 a1004 a1005 a1006 a1007
+defaults
+prefix__000000:0 prefix__000001:1 prefix__000002:2
+prefix__011990:11990 prefix__011991:11991 prefix__011992:11992
+count with the cache	13714
+count without the cache	13714
+06016_asc_1	0	0
+06016_asc_2	1	1
+06016_defaults_1	0	0
+06016_defaults_2	0	0
+06016_desc_1	0	0
+06016_desc_2	1	1
+06016_long_prefix_desc_1	0	0
+06016_long_prefix_desc_2	1	1
+06016_lowcardinality_1	0	0
+06016_lowcardinality_2	1	1
+06016_lowcardinality_desc_1	0	0
+06016_lowcardinality_desc_2	1	1
+06016_lowcardinality_nullable_1	0	0
+06016_lowcardinality_nullable_2	1	1
+06016_nofilter_desc_1	0	0
+06016_nofilter_desc_2	1	1
+06016_nullable_1	0	0
+06016_nullable_2	1	1
+06016_nulls_1	0	0
+06016_nulls_2	0	0
+06016_nulls_first_1	0	0
+06016_nulls_first_2	0	0
+06016_offset_1	0	0
+06016_offset_2	1	1
+06016_plain_1	0	0
+06016_plain_2	1	1
+06016_poison_1	0	0
+06016_poison_2	1	1
+06016_settled_peer_1	0	0
+06016_settled_peer_2	1	1
+06016_ties_1	0	0
+06016_ties_2	1	0
+06016_unsettled_peer_1	0	0
+06016_unsettled_peer_2	0	0
