@@ -4,6 +4,7 @@
 
 #include <Common/Scheduler/ResourceLink.h>
 #include <Common/Scheduler/ResourceAllocation.h>
+#include <Common/Scheduler/AdmissionCancellation.h>
 #include <Common/CurrentMetrics.h>
 
 #include <chrono>
@@ -30,10 +31,12 @@ public:
     /// steady_clock deadline shared with the query's memory reservation so the whole admission phase is
     /// bounded by one budget; on expiry the still-pending allocation is canceled and a
     /// `QUERY_SLOT_ACQUISITION_TIMEOUT` exception is thrown. `time_point::max()` means no timeout.
+    /// A `cancellation` stops the wait the same way and its reason is thrown instead.
     explicit QuerySlot(
         ResourceLink link_,
         std::chrono::steady_clock::time_point admission_deadline_ = std::chrono::steady_clock::time_point::max(),
-        const String & id_ = {});
+        const String & id_ = {},
+        AdmissionCancellation * cancellation = nullptr);
     ~QuerySlot() override;
 
 private:

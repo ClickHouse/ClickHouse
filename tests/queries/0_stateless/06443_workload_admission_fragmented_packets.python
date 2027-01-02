@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+
+# A client sends an empty block after a query without external tables. While the query waits for workload admission, the
+# server reads this block to see a `Cancel` packet after it. The block can arrive in parts, and waiting for the rest of it
+# must not delay `KILL QUERY` or the admission timeout. Other input stays unread, but a closed connection is noticed.
+
+import os
+import socket
+import time
+import urllib.parse
+import urllib.request
+
+HOST = os.environ.get("CLICKHOUSE_HOST", "localhost")
+PORT_TCP = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
+PORT_HTTP = int(os.environ.get("CLICKHOUSE_PORT_HTTP", "8123"))
+DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
+
+# `Data` packet: type, table name, block info, number of columns and rows
+END_OF_EXTERNAL_TABLES = bytes.fromhex("02 00 010002ffffffff00 00 00")
+# The same with the block in two compressed blocks of the codec `NONE`, five bytes in each: checksum, codec, sizes, data
+END_OF_EXTERNAL_TABLES_IN_TWO_BLOCKS = bytes.fromhex(
+    "02 00"
+    "00b5951c6cc27211578a9b0979b7ddf9 02 0e000000 05000000 010002ffff"
+    "96fdbde0c8f27fbe508457e0e3d25fb4 02 0e000000 05000000 ffff000000"
+)
+# 10 bytes compressed with the codec `Multiple`. The size of its intermediate data is 16 MiB
+END_OF_EXTERNAL_TABLES_MULTIPLE_CODEC = bytes.fromhex(
+    "02 00 93b0b7bbd87573e341fa5ea41664feb0 91 15000000 0a000000 02020202 09000000 00000001"
+)
+CANCEL = b"\x03"
+
+
+def sql(query):
+    url = f"http://{HOST}:{PORT_HTTP}/?database={urllib.parse.quote(DATABASE)}"
+    return urllib.request.urlopen(url, query.encode(), timeout=60).read().decode().strip()
+
+
+def string(value):
+    assert len(value) < 128
+    return bytes([len(value)]) + value.encode()
+
+
+def long_string(value):
+    size, data = len(value), bytearray()
+    while size > 127:
+        data.append(size & 127 | 128)
+        size >>= 7
+    return bytes(data) + bytes([size]) + value.encode()
+
+
+def read_var_uint(connection):
+    result = shift = 0
+    while True:
+        byte = connection.recv(1)[0]
+        result |= (byte & 127) << shift
+        if byte < 128:
+            return result
+        shift += 7
+
+
+query_names = []
+
+
+def send_query(connection, name, query, compression=False):
+    query_names.append(name)
+    # Query id, no settings, stage `Complete`, compression
+    packet = b"\x01" + string(f"{DATABASE}_{name}") + b"\x00\x02" + bytes([compression]) + long_string(query)
+    connection.sendall(packet)
+
+
+def start_query(name, query, compression=False):
+    """Sends a query without the packets that follow it. An old protocol revision keeps the packets short."""
+    connection = socket.create_connection((HOST, PORT_TCP), timeout=60)
+    revision = bytes([54000 & 127 | 128, 54000 >> 7 & 127 | 128, 54000 >> 14])
+    connection.sendall(b"\x00" + string("test") + b"\x01\x01" + revision + string(DATABASE) + string("default") + string(""))
+    assert read_var_uint(connection) == 0
+    for _ in range(read_var_uint(connection)):
+        connection.recv(1)
+    for _ in range(3):
+        read_var_uint(connection)
+    send_query(connection, name, query, compression)
+    return connection
+
+
+def scalar_packet(size):
+    # One column `x` of the type `String` with one value
+    value_size = bytes([size & 127 | 128, size >> 7 & 127 | 128, size >> 14 & 127 | 128, size >> 21])
+    header = b"\x07" + string("_shard_num") + END_OF_EXTERNAL_TABLES[2:-2] + b"\x01\x01" + string("x") + string("String")
+    return header + value_size + b"x" * size
+
+
+def wait_for(name, condition, expected):
+    query = f"SELECT count() FROM system.processes WHERE query_id = '{DATABASE}_{name}' AND {condition}"
+    for _ in range(600):
+        if sql(query) == expected:
+            return
+        time.sleep(0.05)
+    print(f"{name}: timeout waiting for {condition} = {expected}")
+
+
+def start_waiting(name, sent_bytes, settings="", compression=False):
+    query = f"SELECT 1 SETTINGS workload = '{DATABASE}_wl', interactive_delay = 10000{settings}"
+    connection = start_query(name, query, compression)
+    connection.sendall(END_OF_EXTERNAL_TABLES[:sent_bytes])
+    wait_for(name, "admission_state = 'WaitingForQuerySlot'", "1")
+    # Let the server read what is sent
+    time.sleep(0.1)
+    return connection
+
+
+connections = []
+sql(f"CREATE RESOURCE {DATABASE}_query (QUERY)")
+sql(f"CREATE WORKLOAD {DATABASE}_wl SETTINGS max_concurrent_queries = 1")
+try:
+    holder = start_query(
+        "holder",
+        f"SELECT count() FROM system.numbers SETTINGS workload = '{DATABASE}_wl', max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = 0",
+    )
+    connections.append(holder)
+    holder.sendall(END_OF_EXTERNAL_TABLES)
+    wait_for("holder", "read_rows > 0", "1")
+
+    # 1: only the packet type is received, 2: the type and the table name
+    for sent_bytes in (1, 2):
+        name = f"cancel_{sent_bytes}"
+        connection = start_waiting(name, sent_bytes)
+        connections.append(connection)
+        connection.sendall(END_OF_EXTERNAL_TABLES[sent_bytes:] + CANCEL)
+        wait_for(name, "1", "0")
+
+        name = f"kill_{sent_bytes}"
+        connections.append(start_waiting(name, sent_bytes))
+        sql(f"KILL QUERY WHERE query_id = '{DATABASE}_{name}' SYNC FORMAT Null")
+
+        name = f"timeout_{sent_bytes}"
+        connections.append(start_waiting(name, sent_bytes, ", workload_admission_timeout_ms = 1000"))
+        wait_for(name, "1", "0")
+
+    # The connection is closed while there is unread input
+    connection = start_waiting("closed", 0)
+    connection.sendall(scalar_packet(1000))
+    connection.close()
+    wait_for("closed", "1", "0")
+
+    # A large scalar is not read, whatever its name is. The server does not receive all of it, so sending it times out.
+    connection = start_waiting("large_scalar", 0)
+    connections.append(connection)
+    connection.settimeout(1)
+    try:
+        connection.sendall(scalar_packet(64 << 20))
+    except TimeoutError:
+        pass
+    wait_for("large_scalar", "admission_state = 'WaitingForQuerySlot' AND memory_usage < 8000000", "1")
+    sql(f"KILL QUERY WHERE query_id = '{DATABASE}_large_scalar' SYNC FORMAT Null")
+
+    # Not an empty block: one column
+    connection = start_waiting("not_empty", 0)
+    connections.append(connection)
+    connection.sendall(END_OF_EXTERNAL_TABLES[:-2] + b"\x01\x01")
+    wait_for("not_empty", "1", "0")
+
+    connection = start_waiting("cancel_two_blocks", 0, compression=True)
+    connections.append(connection)
+    connection.sendall(END_OF_EXTERNAL_TABLES_IN_TWO_BLOCKS + CANCEL)
+    wait_for("cancel_two_blocks", "1", "0")
+
+    # Not decompressed
+    connection = start_waiting("multiple_codec", 0, ", max_memory_usage = 8000000", compression=True)
+    connections.append(connection)
+    connection.sendall(END_OF_EXTERNAL_TABLES_MULTIPLE_CODEC)
+    wait_for("multiple_codec", "1", "0")
+
+    two_blocks = start_waiting("admitted_two_blocks", 0, compression=True)
+    connections.append(two_blocks)
+    two_blocks.sendall(END_OF_EXTERNAL_TABLES_IN_TWO_BLOCKS)
+    time.sleep(0.1)
+
+    # The rest is received when the query is admitted
+    connection = start_waiting("admitted_1", 1)
+    connections.append(connection)
+    sql(f"KILL QUERY WHERE query_id = '{DATABASE}_holder' SYNC FORMAT Null")
+    connection.sendall(END_OF_EXTERNAL_TABLES[1:])
+    wait_for("admitted_1", "1", "0")
+    wait_for("admitted_two_blocks", "1", "0")
+    # The connection can be used for the next query
+    send_query(two_blocks, "next_query", "SELECT 1", compression=True)
+    two_blocks.sendall(END_OF_EXTERNAL_TABLES_IN_TWO_BLOCKS)
+    for _ in range(300):
+        sql("SYSTEM FLUSH LOGS query_log")
+        if sql(f"SELECT count() FROM system.query_log WHERE query_id = '{DATABASE}_next_query' AND type != 'QueryStart'") != "0":
+            break
+        time.sleep(0.1)
+finally:
+    for connection in connections:
+        connection.close()
+    sql(f"DROP WORKLOAD {DATABASE}_wl")
+    sql(f"DROP RESOURCE {DATABASE}_query")
+
+# A query is logged after it has left `system.processes`
+finished_queries = f"""
+    current_database = currentDatabase() AND event_date >= yesterday() AND type != 'QueryStart'
+    AND startsWith(query_id, '{DATABASE}_')
+"""
+for _ in range(300):
+    sql("SYSTEM FLUSH LOGS query_log")
+    if sql(f"SELECT count() FROM system.query_log WHERE {finished_queries}") == str(len(query_names)):
+        break
+    time.sleep(0.1)
+
+print(
+    sql(
+        f"""
+        SELECT replaceOne(query_id, '{DATABASE}_', '') AS name, if(exception_code = 0, toString(type), errorCodeToName(exception_code))
+        FROM system.query_log
+        WHERE {finished_queries} AND name != 'holder'
+        ORDER BY name
+        """
+    )
+)
