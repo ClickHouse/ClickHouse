@@ -1200,6 +1200,55 @@ PaddedPODArray<UInt64> ColumnLowCardinality::getDistinctIndexes(size_t offset, s
     return distinct;
 }
 
+namespace
+{
+
+/// Compares fixed-size blocks without a branch per element, so the inner loop is vectorized,
+/// and checks for a difference once per block. A per-element early exit (as in `std::all_of`)
+/// compiles to a scalar loop that is slower than expanding the indexes into the filter.
+template <typename Container>
+bool allPositionsEqual(const Container & positions)
+{
+    using T = typename Container::value_type;
+    const size_t size = positions.size();
+    if (size == 0)
+        return false;
+
+    const T * data = positions.data();
+    const T first = data[0];
+
+    static constexpr size_t block_size = 64;
+    size_t i = 0;
+    for (; i + block_size <= size; i += block_size)
+    {
+        T difference = 0;
+        for (size_t j = 0; j < block_size; ++j)
+            difference |= static_cast<T>(data[i + j] ^ first);
+        if (difference)
+            return false;
+    }
+
+    T difference = 0;
+    for (; i < size; ++i)
+        difference |= static_cast<T>(data[i] ^ first);
+    return difference == 0;
+}
+
+}
+
+bool indexesHaveSingleValue(const IColumn & indexes)
+{
+    size_t size_of_type = ColumnIndex::getSizeOfIndexType(indexes, 0);
+    switch (size_of_type)
+    {
+        case sizeof(UInt8): return allPositionsEqual(assert_cast<const ColumnUInt8 &>(indexes).getData());
+        case sizeof(UInt16): return allPositionsEqual(assert_cast<const ColumnUInt16 &>(indexes).getData());
+        case sizeof(UInt32): return allPositionsEqual(assert_cast<const ColumnUInt32 &>(indexes).getData());
+        case sizeof(UInt64): return allPositionsEqual(assert_cast<const ColumnUInt64 &>(indexes).getData());
+        default: throwUnexpectedLowCardinalityIndexType(size_of_type);
+    }
+}
+
 ColumnPtr ColumnLowCardinality::countKeys() const
 {
     const auto & nested_column = getDictionary().getNestedColumn();
