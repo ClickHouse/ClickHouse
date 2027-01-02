@@ -1954,12 +1954,14 @@ ColumnPtr RecordBatchDecoder::decodeDictionary(
 namespace
 {
 
-ColumnPtr convertUnionChild(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to)
+ColumnPtr convertUnionChild(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to, const FormatSettings & settings)
 {
     if (const auto * fixed = typeid_cast<const ColumnFixedString *>(column.get()))
         if (MutableColumnPtr raw = reinterpretFixedStringLeaf(*fixed, to))
             return raw;
-    return castColumn({column, from, ""}, to);
+    const InternalCastSettings cast_settings{
+        .throw_on_date_time_overflow = settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw};
+    return castColumn({column, from, ""}, to, cast_settings);
 }
 
 }
@@ -2172,7 +2174,7 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
     {
         for (size_t l = 0; l < compact.size(); ++l)
             if (converted(l))
-                compact[l] = IColumn::mutate(convertUnionChild(std::move(compact[l]), variant_types[l], element_types[l]));
+                compact[l] = IColumn::mutate(convertUnionChild(std::move(compact[l]), variant_types[l], element_types[l], settings));
         return ColumnVariant::create(
             std::move(local_discriminators), std::move(offsets), std::move(compact), local_to_global);
     }

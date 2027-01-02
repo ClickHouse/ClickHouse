@@ -257,6 +257,7 @@ void castImpl(
     {
         InternalCastSettings internal_settings{
             .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+            .throw_on_date_time_overflow = settings.throw_on_date_time_overflow,
             .format_settings = settings.format_settings};
         if (settings.tuple_elements_by_name)
             internal_settings.tuple_elements_matching
