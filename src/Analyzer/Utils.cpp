@@ -1,6 +1,8 @@
 #include <Analyzer/Utils.h>
 #include <Formats/FormatSettings.h>
 
+#include <Access/ContextAccess.h>
+
 #include <Core/Settings.h>
 
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -61,6 +63,7 @@
 #include <Functions/UserDefined/getOrdinaryFunction.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 
 #include <Interpreters/Context.h>
@@ -1489,16 +1492,32 @@ std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const 
     if (is_compound_name || table_name == table_function_name)
         return {database_name, table_name};
 
-    auto is_parameterized_view = [&](const String & database, const String & table)
+    const auto find_table = [&](const String & database, const String & table) -> StoragePtr
     {
-        StoragePtr storage = table.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable({database, table}, context);
+        return table.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable({database, table}, context);
+    };
+    const auto is_parameterized_view = [](const StoragePtr & storage)
+    {
         const auto * view = storage ? storage->as<StorageView>() : nullptr;
         return view && view->isParameterizedView();
     };
+    /// The target of an `Alias` is not looked up here: the caller does that with the access checks.
+    const auto is_visible_alias = [&](const StoragePtr & storage, const String & database, const String & table)
+    {
+        return storage && storage->as<StorageAlias>() && context->getAccess()->isGranted(AccessType::SHOW_TABLES, database, table);
+    };
 
-    /// A view whose own name has a dot: `` `v.x`(...) ``.
-    if (!is_parameterized_view(database_name, table_name) && is_parameterized_view(context->getCurrentDatabase(), table_function_name))
-        return {context->getCurrentDatabase(), table_function_name};
+    const auto split_table = find_table(database_name, table_name);
+    if (is_parameterized_view(split_table))
+        return {database_name, table_name};
+
+    /// A view or an `Alias` whose own name has a dot: `` `v.x`(...) ``.
+    const String current_database = context->getCurrentDatabase();
+    const auto whole_name_table = find_table(current_database, table_function_name);
+    if (is_parameterized_view(whole_name_table)
+        || (!is_visible_alias(split_table, database_name, table_name)
+            && is_visible_alias(whole_name_table, current_database, table_function_name)))
+        return {current_database, table_function_name};
 
     return {database_name, table_name};
 }

@@ -37,6 +37,28 @@ ACCESS_DENIED
 -- SELECT on the view
 1	a
 2	b
+-- an Alias without any grant is an unknown function
+UNKNOWN_FUNCTION
+-- an Alias of the view: a grant on the alias alone is not enough, and the error is the same for an alias of a table
+denied
+denied
+denied
+denied
+denied
+-- SELECT on the alias and SHOW TABLES on the view do not make the columns visible
+denied
+-- SELECT on the alias and on the view
+1	a
+2	b
+-- SHOW COLUMNS on the alias and SELECT on the view
+ACCESS_DENIED
+-- LATERAL over an Alias of a view needs access to the view too
+denied
+-- a hidden Alias does not hide a visible one whose name has a dot
+1	a
+2	b
+-- once the user sees it, the name db.table wins
+denied
 -- a SQL SECURITY DEFINER view reads the parameterized view as its definer
 2
 ok

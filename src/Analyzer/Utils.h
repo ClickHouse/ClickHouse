@@ -293,7 +293,7 @@ TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const Names
 TableExpressionNodePtr buildSubqueryToReadColumnsFromTableExpression(const TableNodePtr & table_node, const ContextPtr & context);
 
 /// The {database, table} of a parameterized view call `name(...)`: `name` split as `db.view`, or, when that is not a parameterized view
-/// and the call is not compound (`db.view(...)` as written), a view whose own name is `name` in the current database.
+/// and the call is not compound (`db.view(...)` as written), a view or a visible `Alias` whose own name is `name` in the current database.
 std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const String & table_function_name, bool is_compound_name, const ContextPtr & context);
 
 /** Does a node or its children have a dependency on column

@@ -94,6 +94,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
@@ -6843,9 +6844,13 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(table_function_node_typed.getArguments().getNodes().size());
             iota(skip_analysis_arguments_indexes.data(), skip_analysis_arguments_indexes.size(), size_t{0});
             table_function_node_typed.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
-            IdentifierResolver::checkAccessToTableMetadata(
-                table_function_node_typed.getStorage(), table_function_node_typed.getStorageID(),
-                table_function_node_typed.getStorageSnapshot(), scope_context);
+            for (auto storage = parameterized_view_storage; storage;)
+            {
+                IdentifierResolver::checkAccessToTableMetadata(
+                    storage, storage->getStorageID(), table_function_node_typed.getStorageSnapshot(), scope_context);
+                const auto * alias = storage->as<StorageAlias>();
+                storage = alias ? alias->tryGetTargetTable() : nullptr;
+            }
             return;
         }
 

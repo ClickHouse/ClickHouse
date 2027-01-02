@@ -188,6 +188,8 @@
 #include <Interpreters/ZooKeeperConnectionLog.h>
 #include <Interpreters/AggregatedZooKeeperLog.h>
 #include <filesystem>
+#include <ranges>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/FunctionParameterValuesVisitor.h>
@@ -3819,48 +3821,21 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
     auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
-    StoragePtr table;
-    if (!table_name.empty())
-        table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
     /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
-    if (table && !TableFunctionFactory::instance().isTableFunctionName(function->name))
+    if (!table_name.empty() && !TableFunctionFactory::instance().isTableFunctionName(function->name))
     {
-        if (table.get()->isView() && table->as<StorageView>() && table->as<StorageView>()->isParameterizedView())
+        auto table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
+        const auto * view = table ? table->as<StorageView>() : nullptr;
+        /// An error in the arguments must not reveal an `Alias` that the user cannot see.
+        if ((view && view->isParameterizedView())
+            || (table && table->as<StorageAlias>() && getAccess()->isGranted(AccessType::SHOW_TABLES, database_name, table_name)))
         {
-            /// Substituting the parameters and analyzing the body report parts of the definition in their errors.
-            getAccess()->checkAnyAccessToTable(database_name, table_name);
-            auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
-            auto query = view_metadata->getSelectQuery().inner_query->clone();
-            NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
-            StorageView::replaceQueryParametersIfParameterizedView(query, parameterized_view_values);
-
-            ASTCreateQuery create;
-            create.set(create.select, query);
-
-            /// The sample block must be analyzed under the view's SQL security context, not the
-            /// invoker's (mirrors buildParameterizedViewStorage).
-            auto sql_security = make_intrusive<ASTSQLSecurity>();
-            sql_security->type = view_metadata->sql_security_type;
-            if (view_metadata->definer)
-                sql_security->definer = make_intrusive<ASTUserNameWithHost>(*view_metadata->definer);
-            create.set(create.sql_security, sql_security);
-
-            auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-            /// The view body is stored SQL: read table names in it as written.
-            view_context->setAllowCompoundTableIdentifierQualification(false);
-            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-                view_context->setSetting("enable_case_insensitive_syntax", false);
-            if (hasQueryContext())
-                getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
-            auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
-            auto res = std::make_shared<StorageView>(StorageID(database_name, table_name),
-                                                     create,
-                                                     ColumnsDescription(sample_block->getNamesAndTypesList()),
-                                                     /* comment */ "",
-                                                     /* is_parameterized_view */ true);
-            res->startup();
-            function->setPreferSubqueryToFunctionFormatting(true);
-            return res;
+            auto parameter_values = analyzeFunctionParamValues(table_expression, getQueryContext());
+            if (auto view_storage = buildParameterizedViewStorage(database_name, table_name, parameter_values))
+            {
+                function->setPreferSubqueryToFunctionFormatting(true);
+                return view_storage;
+            }
         }
     }
     auto hash = table_expression->getTreeHash(/*ignore_aliases=*/ true);
@@ -4121,14 +4096,28 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (table_name.empty())
         return nullptr;
 
-    StoragePtr original_view = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
+    StorageID view_id(database_name, table_name);
+    StoragePtr original_view = DatabaseCatalog::instance().tryGetTable(view_id, getQueryContext());
+    VectorWithMemoryTracking<StorageID> alias_ids;
+    if (original_view && original_view->as<StorageAlias>())
+    {
+        if (!getAccess()->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+            return nullptr;
+        original_view = StorageAlias::resolveChain(original_view, shared_from_this(), &alias_ids);
+        if (original_view)
+        {
+            const auto target_id = original_view->getStorageID();
+            view_id = StorageID(target_id.database_name, target_id.table_name);
+        }
+    }
+
     if (!original_view || !original_view->isView())
         return nullptr;
     auto * storage_view = original_view->as<StorageView>();
     if (!storage_view || !storage_view->isParameterizedView())
         return nullptr;
 
-    getAccess()->checkAnyAccessToTable(database_name, table_name);
+    getAccess()->checkAnyAccessToTable(view_id.database_name, view_id.table_name);
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
     auto query = original_view_metadata->getSelectQuery().inner_query->clone();
@@ -4151,12 +4140,20 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
-    auto res = std::make_shared<StorageView>(StorageID(database_name, table_name),
+    StoragePtr res = std::make_shared<StorageView>(view_id,
                                                 create,
                                                 ColumnsDescription(sample_block->getNamesAndTypesList()),
             /* comment */ "",
             /* is_parameterized_view */ true);
     res->startup();
+
+    /// The view is read through the aliases it was found by, so that their grants and row policies apply too.
+    for (const auto & alias_id : alias_ids | std::views::reverse)
+    {
+        const auto target_id = res->getStorageID();
+        res = std::make_shared<StorageAlias>(
+            StorageID(alias_id.database_name, alias_id.table_name), shared_from_this(), target_id.database_name, target_id.table_name, res);
+    }
     return res;
 }
 

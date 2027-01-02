@@ -10,7 +10,11 @@ username="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER IF EXISTS ${username};
+    DROP TABLE IF EXISTS v_alias;
     DROP VIEW IF EXISTS v_over_pv;
+    DROP TABLE IF EXISTS pv_alias;
+    DROP TABLE IF EXISTS sink_alias;
+    DROP TABLE IF EXISTS \`${CLICKHOUSE_DATABASE}.sink_alias\`;
     DROP VIEW IF EXISTS pv_definer;
     DROP VIEW IF EXISTS pv_invoker;
     DROP VIEW IF EXISTS pv_sorted;
@@ -30,6 +34,9 @@ ${CLICKHOUSE_CLIENT} -m --query "
     CREATE VIEW v_over_pv SQL SECURITY DEFINER AS SELECT * FROM pv_definer(secret_param = 3);
     CREATE TABLE sink_local (a UInt32, b String) ENGINE = MergeTree ORDER BY a;
     CREATE TABLE sink_dist AS sink_local ENGINE = Distributed(test_shard_localhost, currentDatabase(), sink_local);
+    CREATE TABLE v_alias ENGINE = Alias('v_over_pv');
+    CREATE TABLE pv_alias ENGINE = Alias('pv_definer');
+    CREATE TABLE sink_alias ENGINE = Alias('sink_local');
 
     CREATE USER ${username} NOT IDENTIFIED;
 "
@@ -135,6 +142,55 @@ ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.pv_definer 
 as_user "SELECT * FROM pv_definer(secret_param = 3) ORDER BY 1 FORMAT TSV"
 ${CLICKHOUSE_CLIENT} --query "REVOKE SELECT ON ${CLICKHOUSE_DATABASE}.pv_definer FROM ${username}"
 
+echo "-- an Alias without any grant is an unknown function"
+as_user "SELECT * FROM pv_alias(secret_param = 3)" | grep -o "UNKNOWN_FUNCTION" | uniq
+echo "-- an Alias of the view: a grant on the alias alone is not enough, and the error is the same for an alias of a table"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.pv_alias, SELECT ON ${CLICKHOUSE_DATABASE}.sink_alias TO ${username}"
+expect_denied "EXPLAIN QUERY TREE SELECT * FROM pv_alias(secret_param = 3)"
+expect_denied "EXPLAIN QUERY TREE SELECT * FROM sink_alias(secret_param = 3)"
+expect_denied "SELECT * FROM pv_alias(secret_param = 3)"
+expect_denied "SELECT * FROM pv_alias()"
+${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.sink_dist TO ${username}"
+expect_denied "INSERT INTO sink_dist SETTINGS parallel_distributed_insert_select = 2 SELECT * FROM pv_alias(secret_param = 3)"
+${CLICKHOUSE_CLIENT} --query "REVOKE INSERT ON ${CLICKHOUSE_DATABASE}.sink_dist FROM ${username}"
+echo "-- SELECT on the alias and SHOW TABLES on the view do not make the columns visible"
+${CLICKHOUSE_CLIENT} --query "GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.pv_definer TO ${username}"
+expect_denied "EXPLAIN QUERY TREE SELECT * FROM pv_alias(secret_param = 3)"
+echo "-- SELECT on the alias and on the view"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.pv_definer TO ${username}"
+as_user "SELECT * FROM pv_alias(secret_param = 3) ORDER BY 1 FORMAT TSV"
+echo "-- SHOW COLUMNS on the alias and SELECT on the view"
+${CLICKHOUSE_CLIENT} -m --query "
+    REVOKE SELECT ON ${CLICKHOUSE_DATABASE}.pv_alias FROM ${username};
+    GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.pv_alias TO ${username};
+"
+as_user "SELECT * FROM pv_alias(secret_param = 3)" | grep -o "ACCESS_DENIED" | uniq
+echo "-- LATERAL over an Alias of a view needs access to the view too"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v_alias TO ${username}"
+expect_denied "SELECT count() FROM (SELECT 1 AS c) AS l INNER JOIN LATERAL (SELECT 1 FROM v_alias WHERE secret_column_1 = l.c) AS r ON 1 SETTINGS enable_lateral_join = 1, allow_experimental_correlated_subqueries = 1"
+${CLICKHOUSE_CLIENT} -m --query "
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.v_alias FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.pv_alias FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.sink_alias FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.pv_definer FROM ${username};
+"
+
+echo "-- a hidden Alias does not hide a visible one whose name has a dot"
+${CLICKHOUSE_CLIENT} -m --query "
+    CREATE TABLE \`${CLICKHOUSE_DATABASE}.sink_alias\` ENGINE = Alias('pv_definer');
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.\`${CLICKHOUSE_DATABASE}.sink_alias\`, SELECT ON ${CLICKHOUSE_DATABASE}.pv_definer TO ${username};
+"
+as_user "SELECT * FROM \`${CLICKHOUSE_DATABASE}.sink_alias\`(secret_param = 3) ORDER BY 1 FORMAT TSV"
+echo "-- once the user sees it, the name db.table wins"
+${CLICKHOUSE_CLIENT} --query "GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.sink_alias TO ${username}"
+expect_denied "SELECT * FROM \`${CLICKHOUSE_DATABASE}.sink_alias\`(secret_param = 3)"
+${CLICKHOUSE_CLIENT} -m --query "
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.sink_alias FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.\`${CLICKHOUSE_DATABASE}.sink_alias\` FROM ${username};
+    REVOKE ALL ON ${CLICKHOUSE_DATABASE}.pv_definer FROM ${username};
+    DROP TABLE \`${CLICKHOUSE_DATABASE}.sink_alias\`;
+"
+
 echo "-- a SQL SECURITY DEFINER view reads the parameterized view as its definer"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v_over_pv TO ${username}"
 as_user "SELECT count() FROM v_over_pv"
@@ -142,7 +198,11 @@ expect_ok "EXPLAIN QUERY TREE SELECT * FROM v_over_pv"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER IF EXISTS ${username};
+    DROP TABLE IF EXISTS v_alias;
     DROP VIEW IF EXISTS v_over_pv;
+    DROP TABLE IF EXISTS pv_alias;
+    DROP TABLE IF EXISTS sink_alias;
+    DROP TABLE IF EXISTS \`${CLICKHOUSE_DATABASE}.sink_alias\`;
     DROP VIEW IF EXISTS pv_definer;
     DROP VIEW IF EXISTS pv_invoker;
     DROP VIEW IF EXISTS pv_sorted;

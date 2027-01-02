@@ -9,6 +9,7 @@
 #include <IO/Operators.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 
 #include <TableFunctions/ITableFunction.h>
@@ -88,7 +89,8 @@ const StorageSnapshotPtr & TableFunctionNode::getStorageSnapshot() const
 
 bool TableFunctionNode::isParameterizedView() const
 {
-    const auto * storage_view = storage ? storage->as<StorageView>() : nullptr;
+    const auto target = StorageAlias::resolveChain(storage, nullptr);
+    const auto * storage_view = target ? target->as<StorageView>() : nullptr;
     return storage_view && storage_view->isParameterizedView();
 }
 

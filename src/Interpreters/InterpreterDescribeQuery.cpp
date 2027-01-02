@@ -172,11 +172,10 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
 
     auto table_function_name = table_expression.table_function->as<ASTFunction>()->name;
 
-    /// A parameterized view takes precedence over a table function with a colliding name, mirroring
-    /// `Context::executeTableFunction`, which does the catalog lookup first and only falls back to the
-    /// table-function factory. Look the name up without throwing: a missing or inaccessible object must
+    /// A registered table function takes precedence. Look the name up without throwing: a missing or inaccessible object must
     /// still produce the `UNKNOWN_FUNCTION` error (with hints) below, not a table-resolution or
     /// access-check exception.
+    if (!TableFunctionFactory::instance().isTableFunctionName(table_function_name))
     {
         auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
             table_function_name, table_expression.table_function->as<ASTFunction>()->isCompoundName(), current_context);
@@ -184,12 +183,13 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
         if (!table_name.empty())
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
 
-        /// An existing parameterized view the user cannot see (`SHOW COLUMNS` not granted) must also fall
-        /// through to the `UNKNOWN_FUNCTION` branch rather than throw `ACCESS_DENIED`, which would leak
-        /// the existence of the view.
-        if (auto * storage_view = table ? table->as<StorageView>() : nullptr;
-            storage_view && storage_view->isParameterizedView()
-            && current_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name))
+        /// Not `ACCESS_DENIED`: it would leak the existence of a view or an alias that the user cannot see.
+        if (table && !current_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name))
+            table = nullptr;
+        if (const auto * alias = table ? table->as<StorageAlias>() : nullptr)
+            table = alias->isTargetTableGranted(current_context, AccessType::SHOW_COLUMNS, {}) ? StorageAlias::resolveChain(table, nullptr) : nullptr;
+
+        if (auto * storage_view = table ? table->as<StorageView>() : nullptr; storage_view && storage_view->isParameterizedView())
         {
             auto view_metadata = storage_view->getInMemoryMetadataPtr(current_context, false);
             auto query = view_metadata->getSelectQuery().inner_query->clone();

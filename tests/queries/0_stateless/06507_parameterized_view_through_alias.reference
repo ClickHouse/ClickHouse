@@ -1,0 +1,31 @@
+-- alias
+3	c
+4	d
+-- the same view with two values, also through an alias of an alias
+one alias	4	d
+two aliases	3	c
+two aliases	4	d
+-- overlay
+3	c
+4	d
+-- describe
+k	UInt32					
+v	String					
+-- a table function wins over an alias of the same name
+number	UInt64					
+-- a name with a dot
+4
+k	UInt32					
+v	String					
+4
+-- insert select
+3	c
+4	d
+14	d
+-- the other server gets the name of the alias with its database
+4
+-- row policies of the alias and of the view
+view	[2,3,4]
+alias	[2,3]
+alias of the alias	[2,3]
+overlay	[2,4]

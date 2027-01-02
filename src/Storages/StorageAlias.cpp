@@ -3,6 +3,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
@@ -27,6 +28,7 @@
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 #include <Common/logger_useful.h>
@@ -71,11 +73,13 @@ StorageAlias::StorageAlias(
     const StorageID & table_id_,
     ContextPtr context_,
     const String & target_database_,
-    const String & target_table_)
+    const String & target_table_,
+    StoragePtr bound_target_)
     : IStorage(table_id_)
     , WithContext(context_->getGlobalContext())
     , target_database(target_database_)
     , target_table(target_table_)
+    , bound_target(std::move(bound_target_))
 {
 }
 
@@ -98,7 +102,34 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
     if (access_check)
         access_check->context->checkAccess(access_check->access_type, target_database, target_table);
 
+    if (bound_target)
+        return bound_target;
     return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+}
+
+StoragePtr StorageAlias::resolveChain(
+    StoragePtr storage, const ContextPtr & query_context, VectorWithMemoryTracking<StorageID> * alias_ids)
+{
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+
+    while (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+    {
+        /// A repeated name means a cyclic chain, which reaches no table.
+        if (!visited.insert(alias->getStorageID()).second)
+            return nullptr;
+
+        if (alias_ids)
+            alias_ids->push_back(alias->getStorageID());
+        /// The target is looked up only once the user may see it, and the error names the alias, not the target.
+        if (query_context && !alias->isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges to access the table that {} points to",
+                alias->getStorageID().getNameForLogs());
+        storage = query_context ? alias->getTargetTable() : alias->tryGetTargetTable();
+    }
+
+    return storage;
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const

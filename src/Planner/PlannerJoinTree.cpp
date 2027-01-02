@@ -1369,7 +1369,7 @@ bool lateralSubqueryHasVolatileHiddenFilter(const QueryTreeNodePtr & node, const
 /// only when `StorageView::read` runs, so neither `containsFunctionVolatileInScopeOfQuery` nor
 /// `lateralSubqueryHasVolatileHiddenFilter` can see a volatile function inside it, or a volatile row policy
 /// or `additional_table_filters` on the tables it reads. Such a view is rejected conservatively.
-bool lateralSubqueryReadsOpaqueView(const QueryTreeNodePtr & node)
+bool lateralSubqueryReadsOpaqueView(const QueryTreeNodePtr & node, const ContextPtr & query_context)
 {
     if (!node)
         return false;
@@ -1380,12 +1380,12 @@ bool lateralSubqueryReadsOpaqueView(const QueryTreeNodePtr & node)
     else if (const auto * table_function_node = node->as<TableFunctionNode>())
         storage = table_function_node->getStorage();
 
-    if (storage && typeid_cast<const StorageView *>(storage.get()))
+    if (typeid_cast<const StorageView *>(StorageAlias::resolveChain(storage, query_context).get()))
         return true;
 
     for (const auto & child : node->getChildren())
     {
-        if (lateralSubqueryReadsOpaqueView(child))
+        if (lateralSubqueryReadsOpaqueView(child, query_context))
             return true;
     }
     return false;
@@ -4597,7 +4597,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
                         "(the executable table function, Executable and ExecutablePool tables), because it is not "
                         "evaluated separately for every row of the left side");
 
-                if (lateralSubqueryReadsOpaqueView(right_table_expression))
+                if (lateralSubqueryReadsOpaqueView(right_table_expression, planner_context->getQueryContext()))
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "LATERAL JOIN subquery must not read a view that is not inlined into the query, because functions "
                         "non-deterministic within a query inside it cannot be detected, and the subquery is not evaluated "
