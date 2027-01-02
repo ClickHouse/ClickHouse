@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iterator>
+#include <type_traits>
 #include <utility>
 
 #include <base/Decimal.h>
@@ -23,8 +24,10 @@ namespace DB
 ///
 /// How values are removed depends on `SummaryType`.
 ///
-/// 1. `SummaryType` is invertible: it has `void unmerge(const SummaryType & leaving, const SummaryType * new_first)`.
+/// 1. `SummaryType` is invertible: it has `unmerge(const SummaryType & leaving, const SummaryType * new_first)`.
 ///    A single running sum is kept: `add` merges into it, and `removeBefore` unmerges the values leaving the window.
+///    An `unmerge` may return `bool`: false means that it could not subtract `leaving` exactly, and then the sum
+///    is recomputed from the values which are left in the window.
 ///    The values are merged in time order, so `merge` can depend on the order.
 ///
 /// 2. `SummaryType` is not invertible: a value cannot be subtracted.
@@ -101,12 +104,16 @@ public:
     {
         if constexpr (is_invertible)
         {
+            bool exact = true;
             while (!window.empty() && window.front().last_timestamp <= cut_off)
             {
                 const SummaryType leaving = std::move(window.front().summary);
                 window.pop_front();
-                calculated_sum.unmerge(leaving, window.empty() ? nullptr : &window.front().summary);
+                if (exact)
+                    exact = unmergeFromCalculatedSum(leaving, window.empty() ? nullptr : &window.front().summary);
             }
+            if (!exact)
+                recomputeCalculatedSum();
         }
         else if (!use_two_stacks)
         {
@@ -177,6 +184,25 @@ public:
     }
 
 private:
+    /// Returns false if `SummaryType::unmerge` could not subtract `leaving` exactly (a `void` `unmerge` always can).
+    bool unmergeFromCalculatedSum(const SummaryType & leaving, const SummaryType * new_first)
+    {
+        if constexpr (std::is_same_v<decltype(calculated_sum.unmerge(leaving, new_first)), bool>)
+            return calculated_sum.unmerge(leaving, new_first);
+        else
+        {
+            calculated_sum.unmerge(leaving, new_first);
+            return true;
+        }
+    }
+
+    void recomputeCalculatedSum() const
+    {
+        calculated_sum = SummaryType{};
+        for (const auto & entry : window)
+            calculated_sum.merge(entry.summary);
+    }
+
     /// Finds the sum of the window after it changed, and remembers it in `current_sum`.
     void calculateSum() const
     {
@@ -188,9 +214,7 @@ private:
             }
             else
             {
-                calculated_sum = SummaryType{};
-                for (const auto & entry : window)
-                    calculated_sum.merge(entry.summary);
+                recomputeCalculatedSum();
                 current_sum = &calculated_sum;
             }
         }
