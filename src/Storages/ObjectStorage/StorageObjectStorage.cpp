@@ -49,6 +49,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/Common.h>
@@ -247,7 +248,12 @@ StorageObjectStorage::StorageObjectStorage(
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
     const bool is_stored_definition = configuration->is_replayed_definition || configuration->arguments_from_stored_definition;
-    const bool need_resolve_columns_or_format = columns_in_table_or_function_definition.empty() || (configuration->format == "auto");
+    /// The `hive` strategy builds its paths from the format, so there is no path to detect the format from.
+    format_unresolved = configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE && configuration->format == "auto";
+    if (format_unresolved)
+        LOG_WARNING(log, "The table uses the `hive` partition strategy and its format is `auto`: its reads and writes need an explicit format");
+    const bool need_resolve_columns_or_format
+        = columns_in_table_or_function_definition.empty() || (configuration->format == "auto" && !format_unresolved);
     const bool need_resolve_sample_path = context->getSettingsRef()[Setting::use_hive_partitioning]
         && !configuration->partition_strategy
         && !configuration->isDataLakeConfiguration();
@@ -715,11 +721,23 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     hive_partitioning_sample_path_resolved = true;
 }
 
+void StorageObjectStorage::checkHiveFormat() const
+{
+    if (format_unresolved && configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Table {0} uses the `hive` partition strategy, which needs an explicit format, but its format is `auto`. "
+            "Set `format` in its named collection and run DETACH TABLE {0} and ATTACH TABLE {0}, or create the table again with a format",
+            getStorageID().getFullTableName());
+}
+
 void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) const
 {
     configuration->checkHeaders(context, *object_storage);
     if (!format_unresolved)
         return;
+
+    checkHiveFormat();
 
     /// Throws the reason if the format still cannot be detected.
     std::string sample_path;
@@ -1308,6 +1326,8 @@ void StorageObjectStorage::truncate(
             getStorageID().getNameForLogs());
     }
 
+    checkHiveFormat();
+
     /// The credentials of the client follow the session that truncates, as for `write`.
     if (!is_table_function)
         configuration->update(object_storage, local_context);
@@ -1641,7 +1661,7 @@ void StorageObjectStorage::alterSettings(const StorageInMemoryMetadata & new_met
 
     /// The background jobs of the table (the compaction of an Iceberg table) belong to its metadata object and take
     /// the settings from it, so they are stopped before it is replaced and started again if the table has them with
-    /// the new settings. This is how switching `allow_experimental_iceberg_compaction` stops or starts the compaction.
+    /// the new settings. This is how switching `allow_iceberg_compaction` stops or starts the compaction.
     if (configuration->isBackgroundExecutable())
     {
         configuration->finishAllBackgroundJobs();

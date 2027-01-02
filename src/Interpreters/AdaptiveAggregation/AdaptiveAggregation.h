@@ -2,8 +2,8 @@
 
 #include <cstddef>
 #include <memory>
+#include <span>
 #include <string_view>
-#include <vector>
 
 namespace DB
 {
@@ -25,9 +25,10 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// or the row's aggregate-argument values otherwise. A miss of the key of the last record in its partition
 /// combines into that record (see `AdaptivePartitionTails`): a count record counts it, a key-only record
 /// takes it for free, and when every aggregate depends on only some rows of its group, the record keeps the
-/// rows they need and the number of rows for a `count` (see `AdaptiveRowSelection`). Variable-length records
-/// also carry the hash; fixed-stride records omit it because rehashing a fixed-width key costs less than
-/// storing and reading the extra bytes. Records never point into the source block, so the block is released.
+/// rows they need and the number of rows for a `count` (see `AdaptiveRowSelection`). A variable-length key
+/// also carries the hash, except for the byte that selects its bucket. Rehashing a fixed-width key costs
+/// less than storing and reading the extra bytes. Records never point into the source block, so the block
+/// is released.
 ///
 /// The byte bound of the freeze measures the table's hash-table buffer, the cells that every probe
 /// walks, so wide cells freeze the table before its key count would. The memory of the states is no
@@ -64,7 +65,7 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// at a time to keep the merge table in cache. It merges the records from disk and memory with the local
 /// cells in those partitions, converts the table into chunks and frees the staged records as it goes.
 ///
-/// For a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min`, the tasks share a threshold (see
+/// For a top-K with bounds on the ranks of partial groups, the tasks share a threshold (see
 /// `AdaptiveTopKThreshold`). Each conversion drops groups ranked worse than the threshold. The merge skips
 /// partitions, records and cells whose groups cannot reach the top (see `AdaptiveTopKPruning`). For
 /// ascending counts it skips the remaining units once the top is settled.
@@ -99,12 +100,12 @@ struct AdaptiveMergeTask;
 
 /// Pruning by upper bounds on group ranks and the bins each producer fills for it.
 class AdaptiveTopKPruning;
-class AdaptiveTopKCountBins;
+class AdaptiveTopKBins;
 
 /// How a session divides the buckets into partitions, for its staged records and the producers' cell indexes.
 class AdaptivePartitionLayout;
 
-/// The threshold of a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min` that the merge threads share.
+/// The top-K threshold that the merge threads share.
 class AdaptiveTopKThreshold;
 
 /// A spilled group stores its key in `KeyFormat` followed by its aggregate states.
@@ -114,8 +115,12 @@ struct SpilledGroupRecord;
 /// The states of a group that went to disk with its table, as the merge reads them from the group's record.
 struct SpilledGroupStates;
 
-/// The records of one partition as contiguous byte ranges of whole records: a producer's chunk of staged records, or
-/// a block read back from a spill stream.
-using AdaptiveRecordRanges = std::vector<std::string_view>;
+/// The merge reads whole records from one partition at a time. Its bucket supplies a byte of each
+/// stored hash, both for the producers' chunks in memory and for a block read back from disk.
+struct AdaptiveRecordRanges
+{
+    std::span<const std::string_view> chunks;
+    size_t bucket;
+};
 
 }
