@@ -2174,6 +2174,8 @@ void AlterCommands::apply(
     /// in the global context, not in the session that happens to issue the `ALTER`.
     const ContextPtr index_context = context->getGlobalContext();
     const bool is_secondary_ddl_replay = isSecondaryDDLReplay(context);
+    const NameSet declared_indices = getAddedIndexNames(metadata.secondary_indices);
+    NameSet rejected_implicit_indices;
     for (auto & index : metadata_copy.secondary_indices)
     {
         try
@@ -2186,10 +2188,13 @@ void AlterCommands::apply(
             /// in a changed alias would already read that table. A secondary replay of a committed `Replicated`
             /// database entry was already validated by its initiator (possibly an older server), so it is exempt.
             auto expanded_expression_list = IndexDescription::getExpandedExpressionList(index.definition_ast, columns_with_virtuals, index_context);
-            const bool validate_expressions = !is_secondary_ddl_replay
-                && (!index.expression_list_ast || !expanded_expression_list
-                    || expanded_expression_list->getTreeHash(/* ignore_aliases = */ false)
-                        != index.expression_list_ast->getTreeHash(/* ignore_aliases = */ false));
+            /// An automatic index is not in the entry and never refuses it, so every replica checks its own.
+            /// `ADD INDEX` was checked only against the columns that the commands before it produced.
+            const bool validate_expressions = index.isImplicitlyCreated()
+                || (!is_secondary_ddl_replay
+                    && (declared_indices.contains(index.name) || !index.expression_list_ast || !expanded_expression_list
+                        || expanded_expression_list->getTreeHash(/* ignore_aliases = */ false)
+                            != index.expression_list_ast->getTreeHash(/* ignore_aliases = */ false)));
 
             index = IndexDescription::getIndexFromAST(
                 index.definition_ast, columns_with_virtuals, index.isImplicitlyCreated(), index.escape_filenames, index_context,
@@ -2197,14 +2202,17 @@ void AlterCommands::apply(
         }
         catch (const Exception & exception)
         {
-            throw Exception(exception.code(), "Cannot apply ALTER because it breaks skip index {}: {}", index.name, exception.message());
+            /// A reload would not generate this index either, see `addImplicitIndicesForColumn`.
+            if (index.isImplicitlyCreated() && exception.code() == ErrorCodes::BAD_ARGUMENTS)
+                rejected_implicit_indices.insert(index.name);
+            else
+                throw Exception(exception.code(), "Cannot apply ALTER because it breaks skip index {}: {}", index.name, exception.message());
         }
     }
+    std::erase_if(metadata_copy.secondary_indices, [&](const auto & index) { return rejected_implicit_indices.contains(index.name); });
 
     /// Only the declared ones, and only now: the rebuild above resolves them against the schema every
     /// command produced, which is what gets stored. Existing indices stay unauthorised on purpose.
-    const NameSet declared_indices = getAddedIndexNames(metadata.secondary_indices);
-
     for (const auto & index : metadata_copy.secondary_indices)
     {
         if (declared_indices.contains(index.name))
