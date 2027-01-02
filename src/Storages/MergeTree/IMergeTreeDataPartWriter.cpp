@@ -1,4 +1,7 @@
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Compression/CompressionFactory.h>
 #include <Storages/MergeTree/IMergeTreeDataPartWriter.h>
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
@@ -52,32 +55,15 @@ Block getIndexBlockAndPermute(const Block & block, const Names & names, const IC
     return result;
 }
 
-Block permuteBlockIfNeeded(const Block & block, const IColumnPermutation * permutation, Block * permuted_columns_cache)
+bool isColumnOfTypeDefaults(const IColumn & column)
 {
-    /// See the comment in `getIndexBlockAndPermute`: the cache only stores genuinely
-    /// permuted columns, so it is ignored when `permutation == nullptr`.
-    Block * cache = permutation ? permuted_columns_cache : nullptr;
-
-    Block result;
-    for (size_t i = 0; i < block.columns(); ++i)
-    {
-        const auto & col = block.getByPosition(i);
-        if (cache && cache->has(col.name))
-        {
-            result.insert(i, cache->getByName(col.name));
-            continue;
-        }
-
-        auto column_with_type = col;
-        if (permutation)
-            column_with_type.column = column_with_type.column->permute(*permutation, 0);
-
-        if (cache)
-            cache->insert(column_with_type);
-
-        result.insert(i, column_with_type);
-    }
-    return result;
+    if (column.isConst() || column.isSparse())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->hasOnlyTypeDefaults() && isColumnOfTypeDefaults(nullable->getNestedColumn());
+    if (typeid_cast<const ColumnLowCardinality *>(&column) || typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
+        return column.hasOnlyTypeDefaults();
+    return false;
 }
 
 IMergeTreeDataPartWriter::IMergeTreeDataPartWriter(

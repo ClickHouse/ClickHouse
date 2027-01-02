@@ -40,13 +40,32 @@
         ENGINE = MergeTree ORDER BY k
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0
     </create_query>
+    <create_query>
+        CREATE TABLE t_insert_defaults_sparse_compact AS t_insert_defaults_sparse
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000,
+            parts_to_delay_insert = 1000000, parts_to_throw_insert = 1000000
+    </create_query>
+    <create_query>
+        CREATE TABLE t_insert_defaults_full_compact AS t_insert_defaults_full
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000,
+            parts_to_delay_insert = 1000000, parts_to_throw_insert = 1000000
+    </create_query>
 
     <fill_query>SYSTEM STOP MERGES t_insert_defaults_sparse</fill_query>
     <fill_query>SYSTEM STOP MERGES t_insert_defaults_full</fill_query>
+    <fill_query>SYSTEM STOP MERGES t_insert_defaults_sparse_compact</fill_query>
+    <fill_query>SYSTEM STOP MERGES t_insert_defaults_full_compact</fill_query>
 
     <query>INSERT INTO t_insert_defaults_sparse (k, v) SELECT cityHash64(number), number FROM numbers(2000000)</query>
     <query>INSERT INTO t_insert_defaults_full (k, v) SELECT cityHash64(number), number FROM numbers(2000000)</query>
+    <!-- One Compact part per 10,000-row block. -->
+    <query>INSERT INTO t_insert_defaults_sparse_compact (k, v) SELECT cityHash64(number), number FROM numbers(1000000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000, min_insert_block_size_bytes = 0</query>
+    <query>INSERT INTO t_insert_defaults_full_compact (k, v) SELECT cityHash64(number), number FROM numbers(1000000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000, min_insert_block_size_bytes = 0</query>
 
     <drop_query>DROP TABLE IF EXISTS t_insert_defaults_sparse</drop_query>
     <drop_query>DROP TABLE IF EXISTS t_insert_defaults_full</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t_insert_defaults_sparse_compact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t_insert_defaults_full_compact</drop_query>
 </test>
