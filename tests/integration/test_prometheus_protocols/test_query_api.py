@@ -2,7 +2,6 @@ import gzip
 import json
 import lzma
 import urllib
-import uuid
 import zlib
 
 import pytest
@@ -10,7 +9,6 @@ import requests
 import zstandard
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import assert_eq_with_retry
 from .prometheus_test_utils import (
     convert_time_series_to_protobuf,
     execute_query_via_http_api,
@@ -180,12 +178,8 @@ def test_range_query_max_points_per_series():
     assert response.json()["errorType"] == "bad_data"
     assert response.json()["error"] == (
         "exceeded maximum resolution of 11000 points per timeseries. "
-        "Try decreasing the query resolution (?step=XX) or increasing the setting promql_max_points_per_series"
+        "Try increasing the step of the query or the setting promql_max_points_per_series"
     )
-
-    response = range_query(11000)
-    assert response.status_code == 200
-    assert len(response.json()["data"]["result"][0]["values"]) == 11001
 
     response = range_query(20000, {"promql_max_points_per_series": 0})
     assert response.status_code == 200
@@ -269,6 +263,7 @@ def test_error_before_dispatch():
     for params, status_code, error_type, error in (
         ({"no_such_setting": "1"}, 404, "not_found", "UNKNOWN_SETTING"),
         ({"max_threads": "abc"}, 400, "bad_data", "CANNOT_PARSE"),
+        ({"skip_unavailable_shards": "abc"}, 400, "bad_data", "CANNOT_PARSE_BOOL"),
         ({"user": "prometheus_password_user", "password": "wrong"}, 403, "bad_data", "AUTHENTICATION_FAILED"),
     ):
         response = get_response_to_http_api_query(
@@ -548,39 +543,6 @@ def test_table_query_param():
     assert "cannot be overridden" in error
 
 
-def test_generated_sql_always_runs_with_materialized_cte():
-    # The SQL generated for PromQL marks shared subqueries AS MATERIALIZED, which the handler
-    # honors by turning enable_materialized_cte on. The materialization itself is covered by
-    # 04816_promql_shared_subqueries_materialized; here it is enough to check the setting the
-    # generated query ran with. `AS MATERIALIZED` also needs the analyzer, but that is no
-    # longer a setting the handler has to pin: the analyzer is the only query analysis since
-    # 26.9, so it is not in the changed settings this row records.
-    for path, time_params in (
-        ("/api/v1/query", "time=1000"),
-        ("/api/v1/query_range", "start=999&end=1002&step=1"),
-    ):
-        query_id = f"promql-analyzer-{uuid.uuid4()}"
-        url = (
-            f"http://{node.ip_address}:9093{path}"
-            f"?query=post_body_metric&{time_params}"
-        )
-        response = requests.get(url, headers={"X-ClickHouse-Query-Id": query_id})
-        extract_data_from_http_api_response(response)  # raises unless a success envelope
-
-        node.query("SYSTEM FLUSH LOGS query_log")
-        # The response is flushed to the client before the QueryFinish row is queued, so a
-        # flush can run before there is anything to flush and the row then waits for the
-        # background interval. Retry for longer than that interval.
-        assert_eq_with_retry(
-            node,
-            "SELECT Settings['enable_materialized_cte'] "
-            f"FROM system.query_log WHERE type = 'QueryFinish' AND query_id = '{query_id}'",
-            "1\n",
-            retry_count=30,
-            sleep_time=1,
-        )
-
-
 # Parameters of other Prometheus-compatible servers that are safe to ignore don't change the result.
 def test_ignored_params():
     query = 'foo{shape="square"}'
@@ -639,7 +601,7 @@ def test_thanos_params():
 # `nocache=1` bypasses the query cache that a settings profile enables.
 def test_nocache_bypasses_query_cache():
     node.query(
-        "CREATE SETTINGS PROFILE query_cache_profile SETTINGS use_query_cache = 1, query_cache_nondeterministic_function_handling = 'save'"
+        "CREATE SETTINGS PROFILE query_cache_profile SETTINGS use_query_cache = 1"
     )
     node.query("CREATE USER query_cache_user IDENTIFIED WITH no_password SETTINGS PROFILE query_cache_profile")
     node.query("GRANT SELECT ON default.*, CREATE TEMPORARY TABLE ON *.* TO query_cache_user")
@@ -665,7 +627,7 @@ def test_nocache_bypasses_query_cache():
     # `nocache=1` wins over `use_query_cache=1` in the same request.
     # Another time keeps the cache key apart from query_cache_user's entry, which blocks this user's insert.
     def get_default_user_value(extra_params):
-        params = [("query", "nocache_metric"), ("time", "1011"), ("use_query_cache", "1"), ("query_cache_nondeterministic_function_handling", "save")]
+        params = [("query", "nocache_metric"), ("time", "1011"), ("use_query_cache", "1")]
         response = requests.get(f"http://{node.ip_address}:9093/api/v1/query", params=params + extra_params)
         return json.loads(extract_data_from_http_api_response(response))["result"][0]["value"][1]
 

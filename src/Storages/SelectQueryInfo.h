@@ -144,6 +144,10 @@ struct SelectQueryInfo
     /// rebuilds from the storage alone. Kept here so that every step rebuilt from this read inherits it.
     bool parallel_replicas_coordinated_under_storage_name = false;
 
+    /// Tells apart the parallel-replicas reads of one table in a plan fragment: each is coordinated as its own stream,
+    /// the name of the table with this suffix. See `ReadFromMergeTree::setParallelReplicasReadSuffix`.
+    String parallel_replicas_read_suffix;
+
     /// Table expression modifiers for storage
     std::optional<TableExpressionModifiers> table_expression_modifiers;
 

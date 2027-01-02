@@ -108,6 +108,11 @@ SERVER_START_WAIT_SECONDS = 180
 # them, so `max_elements` is capped to keep a restart within `SERVER_START_WAIT_SECONDS`.
 MAX_CACHE_ELEMENTS = 10000
 
+# A server loads the dropped tables that it has not removed yet before it opens its ports, with about
+# 11 GET requests for each part on S3, so a lower limit keeps a healthy server down for longer than
+# `SERVER_START_WAIT_SECONDS`. This one allows for about 3000 parts.
+MIN_S3_GET_RPS = 200
+
 # The sleeps `dolor.py` takes between stopping and starting a server: one for the process to
 # settle before the binary may be swapped, one for the Keeper session to expire.
 SERVER_SETTLE_SLEEP_SECONDS = 1
@@ -203,8 +208,11 @@ possible_properties = {
     "aggregate_function_group_array_max_element_size": threshold_generator(
         0.2, 0.2, 0, 10000
     ),
+    "ai_call_result_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
+    "ai_call_result_cache_ttl": threshold_generator(0.2, 0.2, 0, 3600),
     "allow_feature_tier": lambda: random.randint(0, 3),
     "allow_use_jemalloc_memory": true_false_lambda,
+    "apply_default_sql_security_to_streaming_tables": true_false_lambda,
     "async_insert_queue_flush_on_shutdown": true_false_lambda,
     "async_insert_threads": threads_lambda,
     "async_load_databases": true_false_lambda,
@@ -281,6 +289,7 @@ possible_properties = {
     "cpu_slot_quantum_ns": threshold_generator(
         0.2, 0.2, 0, 100000000, allow_unlimited=False
     ),
+    "create_table_as_table_function_with_engine": true_false_lambda,
     "database_atomic_delay_before_drop_table_sec": threshold_generator(
         0.2, 0.2, 0, 60, allow_unlimited=False
     ),
@@ -291,6 +300,7 @@ possible_properties = {
     "database_catalog_shutdown_table_concurrency": threads_lambda,
     "database_replicated_allow_detach_permanently": true_false_lambda,
     "database_replicated_drop_broken_tables": true_false_lambda,
+    "dictionaries_external_source_queries_select_only": true_false_lambda,
     "dictionaries_lazy_load": true_false_lambda,
     "dictionary_background_reconnect_interval": threshold_generator(
         0.2, 0.2, 100, 10000, allow_unlimited=False
@@ -311,6 +321,13 @@ possible_properties = {
     # The other `distributed_ddl_*` server settings are read only under `distributed_ddl`, see
     # `DistributedDDLPropertiesGroup`: at the root the unknown-element check rejects them.
     "distributed_ddl_use_initial_user_and_roles": true_false_lambda,
+    # Few files and threads, so that queries often remove their temporary files themselves
+    "distributed_query_temporary_files_remover_max_pending_files": threshold_generator(
+        0.2, 0.2, 0, 1000
+    ),
+    "distributed_query_temporary_files_remover_threads": threshold_generator(
+        0.2, 0.2, 0, 8, 4
+    ),
     "dns_allow_resolve_names_to_ipv4": true_false_lambda,
     "dns_allow_resolve_names_to_ipv6": true_false_lambda,
     "dns_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
@@ -327,6 +344,7 @@ possible_properties = {
     "encryption_header_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
     "encryption_header_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "format_parsing_thread_pool_queue_size": threshold_generator(0.2, 0.2, 0, 1000),
+    "format_schema_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "global_profiler_cpu_time_period_ns": threshold_generator(
         0.2, 0.2, 0, 1000000000, allow_unlimited=False
     ),
@@ -343,6 +361,10 @@ possible_properties = {
     "http_connections_soft_limit": threshold_generator(0.2, 0.2, 0, 10000),
     "http_connections_store_limit": threshold_generator(0.2, 0.2, 0, 20000),
     "http_connections_warn_limit": threshold_generator(0.2, 0.2, 0, 15000),
+    # Not 0: idle connections would then hold the shutdown for the whole keep-alive timeout
+    "http_shutdown_poll_interval": threshold_generator(
+        0.2, 0.2, 1, 5, allow_unlimited=False
+    ),
     "iceberg_background_schedule_pool_size": threads_lambda,
     "iceberg_catalog_threadpool_pool_size": threads_lambda,
     "iceberg_catalog_threadpool_queue_size": threshold_generator(0.2, 0.2, 0, 1000),
@@ -357,6 +379,8 @@ possible_properties = {
         0.2, 0.2, 0, 1000
     ),
     "ignore_empty_sql_security_in_create_view_query": true_false_lambda,
+    "implicit_default_workload": true_false_lambda,
+    "index_analysis_thread_pool_queue_size": threshold_generator(0.2, 0.2, 0, 1000),
     "index_mark_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "index_mark_cache_prewarm_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "index_mark_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -393,6 +417,10 @@ possible_properties = {
     "local_disk_check_period_ms": threshold_generator(
         0.2, 0.2, 0, 60000, allow_unlimited=False
     ),
+    "logger": {
+        # Not lower: the health check looks for errors in `text_log`, and a cut message can lose them
+        "max_message_size": threshold_generator(0.2, 0.2, 64 * 1024, 4 * 1024 * 1024),
+    },
     "mark_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "mark_cache_prewarm_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "mark_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -403,6 +431,7 @@ possible_properties = {
     "max_backups_io_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_backups_io_thread_pool_size": threads_lambda,
     "max_build_vector_similarity_index_thread_pool_size": threads_lambda,
+    "max_cache_dictionary_update_thread_pool_size": no_zero_threads_lambda,
     "max_concurrent_insert_queries": threshold_generator(0.2, 0.2, 0, 50),
     "max_concurrent_queries": threshold_generator(0.2, 0.2, 0, 100),
     "max_concurrent_select_queries": threshold_generator(0.2, 0.2, 0, 50),
@@ -424,6 +453,8 @@ possible_properties = {
     "max_format_parsing_thread_pool_size": threads_lambda,
     "max_held_snapshots": threshold_generator(0.2, 0.2, 0, 10),
     "max_http_index_page_size": threshold_generator(0.2, 0.2, 0, 10 * 1024 * 1024),
+    "max_index_analysis_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
+    "max_index_analysis_thread_pool_size": threads_lambda,
     "max_io_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_io_thread_pool_size": threads_lambda,
     "max_local_read_bandwidth_for_server": threshold_generator(0.2, 0.2, 0, 100000),
@@ -466,10 +497,12 @@ possible_properties = {
         0.2, 0.2, 0, 1000
     ),
     "max_replicated_table_num_to_throw": threshold_generator(0.2, 0.2, 0, 10),
+    "max_replicated_table_num_to_warn": threshold_generator(0.2, 0.2, 1, 10, 4),
     # "max_server_memory_usage": threshold_generator(0.2, 0.2, 0, 10),
     # Not lower than a quarter: below that the server spends the whole run answering
     # MEMORY_LIMIT_EXCEEDED. 0 is left out on purpose, it only means "unlimited"
     "max_server_memory_usage_to_ram_ratio": threshold_generator(0.2, 0.2, 0.25, 1.0),
+    "max_shared_merge_tree_cache_hints_thread_pool_size": threads_lambda,
     "max_snapshot_commit_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_snapshot_commit_thread_pool_size": threads_lambda,
     "max_table_num_to_throw": threshold_generator(0.2, 0.2, 0, 10),
@@ -479,6 +512,13 @@ possible_properties = {
         [0, 0, 0, 0, 1024 * 1024, 50 * 1024 * 1024 * 1024]
     ),
     # "max_temporary_data_on_disk_size": threshold_generator(0.2, 0.2, 0, 1000), not worth to mess around
+    # What does not fit is spilled to the disk of the part, so low limits are safe
+    "max_temporary_data_on_disk_ratio_for_serialization_spills": threshold_generator(
+        0.2, 0.2, 0.0, 1.0
+    ),
+    "max_temporary_data_on_disk_size_for_serialization_spills": threshold_generator(
+        0.2, 0.2, 0, 10 * 1024 * 1024
+    ),
     "max_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_thread_pool_size": threshold_generator(0.2, 0.2, 700, 10000),
     "max_unexpected_parts_loading_thread_pool_size": threads_lambda,
@@ -594,6 +634,9 @@ possible_properties = {
     "primary_index_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "process_query_plan_packet": true_false_lambda,
     # `prometheus_keeper_metrics_only` is read only as `prometheus.keeper_metrics_only`
+    "public_macros": lambda: ",".join(
+        random.sample(["cluster", "instance", "replica", "shard"], random.randint(0, 4))
+    ),
     "query_cache": {
         "max_entries": threshold_generator(0.2, 0.2, 0, 1024),
         "max_entry_size_in_bytes": threshold_generator(0.2, 0.2, 0, 10 * 1024 * 1024),
@@ -604,6 +647,7 @@ possible_properties = {
     "query_condition_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "query_condition_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
     "query_condition_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
+    "query_slot_admission_uses_priority": true_false_lambda,
     # In [1, 100]; `modify_server_settings` orders them elevated <= high <= critical
     "reader_executor_memory_pressure_critical_level_pct": lambda: random.randint(1, 100),
     "reader_executor_memory_pressure_elevated_level_pct": lambda: random.randint(1, 100),
@@ -704,6 +748,9 @@ possible_properties = {
     "uncompressed_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "uncompressed_cache_size": threshold_generator(0.2, 0.2, 0, 2097152),
     "uncompressed_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
+    "unique_key_sst_reader_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
+    "unique_key_sst_reader_cache_size_bytes": threshold_generator(0.2, 0.2, 0, 1073741824),
+    "unique_key_sst_reader_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "unique_key_bitmap_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "unique_key_bitmap_cache_size_bytes": threshold_generator(0.2, 0.2, 0, 5368709120),
     "unique_key_bitmap_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
@@ -715,9 +762,18 @@ possible_properties = {
     "user_profile_events_per_cpu": true_false_lambda,
     "vector_similarity_index_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "vector_similarity_index_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
+    "vector_similarity_index_cache_prewarm_ratio": threshold_generator(
+        0.2, 0.2, 0.0, 1.0
+    ),
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
     "vector_similarity_index_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
+    "vortex_metadata_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
+    "vortex_metadata_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
     "wait_dictionaries_load_at_startup": true_false_lambda,
+    "workloads_respect_server_cpu_limit": true_false_lambda,
+    "workloads_respect_server_memory_limit": true_false_lambda,
+    # Used with `workloads_respect_server_memory_limit`
+    "workloads_server_memory_to_spill_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "zookeeper": zookeeper_client_properties,
     **rocksdb_properties,
 }
@@ -760,7 +816,7 @@ object_storages_properties = {
         "s3_check_objects_after_upload": true_false_lambda,
         "s3_enable_request_logging": true_false_lambda,
         "s3_max_get_burst": threshold_generator(0.2, 0.2, 0, 100),
-        "s3_max_get_rps": threshold_generator(0.2, 0.2, 0, 100),
+        "s3_max_get_rps": threshold_generator(0.2, 0.2, MIN_S3_GET_RPS, 1000),
         "s3_max_inflight_parts_for_one_file": threshold_generator(0.2, 0.2, 0, 16),
         # validateUploadSettings rejects 0
         "s3_max_part_number": threshold_generator(0.2, 0.2, 10, 10000, 14),
@@ -961,6 +1017,10 @@ cache_storage_properties = {
     "dynamic_resize_lock_wait_ms": threshold_generator(
         0.2, 0.2, 0, 5000, allow_unlimited=False
     ),
+    # `FileCacheSettings::validate` rejects more than a day, 0 disables the tracking
+    "efficiency_window_sec": threshold_generator(
+        0.2, 0.2, 0, 86400, allow_unlimited=False
+    ),
     "enable_bypass_cache_with_threshold": true_false_lambda,
     "expose_prometheus_eviction_metrics": true_false_lambda,
     "expose_prometheus_eviction_metrics_per_user": true_false_lambda,
@@ -980,6 +1040,9 @@ cache_storage_properties = {
     "keep_free_space_eviction_threads": no_zero_threads_lambda,
     "keep_free_space_remove_batch": threshold_generator(0.2, 0.2, 0, 10 * 1024 * 1024),
     "keep_free_space_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
+    "keep_free_space_state_lock_timeout_ms": threshold_generator(
+        0.2, 0.2, 0, 5000, allow_unlimited=False
+    ),
     "load_metadata_asynchronously": true_false_lambda,
     "load_metadata_threads": no_zero_threads_lambda,
     "max_elements": threshold_generator(
@@ -2807,6 +2870,7 @@ keeper_settings = {
         "auto_forwarding": true_false_lambda,
         "block_cache_size": threshold_generator(0.2, 0.2, 0, 256 * 1024 * 1024),
         "block_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
+        "changelog_prefill_next_file": true_false_lambda,
         "check_node_acl_on_remove": true_false_lambda,
         "commit_logs_cache_entry_count_threshold": threshold_generator(
             0.2, 0.2, 0, 100000, 17
@@ -2823,6 +2887,9 @@ keeper_settings = {
         ),
         "compress_logs": true_false_lambda,
         "compress_snapshots_with_zstd_format": true_false_lambda,
+        "configuration_change_timeout_ms": threshold_generator(
+            0.2, 0.2, 0, 3600000, allow_unlimited=False
+        ),
         "configuration_change_tries_count": threshold_generator(0.2, 0.2, 0, 40),
         "dead_session_check_period_ms": threshold_generator(
             0.2, 0.2, 100, 5000, allow_unlimited=False
@@ -2941,6 +3008,8 @@ keeper_settings = {
             0.2, 0.2, 0, 60000, allow_unlimited=False
         ),
         "nuraft_streaming_mode": true_false_lambda,
+        # Keeper refuses to start above 256
+        "nuraft_thread_pool_size": lambda: random.choice([0, 2, 4, 8, 16, 32]),
         "nuraft_use_bg_thread_for_snapshot_io": true_false_lambda,
         "optimize_read_order": true_false_lambda,
         "parallel_read_chunk_size": threshold_generator(0.2, 0.2, 1, 1024),
@@ -2967,6 +3036,16 @@ keeper_settings = {
             0.2, 0.2, 0, 600000, allow_unlimited=False
         ),
         "snapshot_distance": threshold_generator(0.2, 0.2, 0, 100000),
+        # Keeper refuses to start above 64 chunks or 256 threads, or with 1 to 999 nodes
+        "snapshot_load_read_ahead_chunks": threshold_generator(
+            0.2, 0.2, 0, 8, allow_unlimited=False
+        ),
+        "snapshot_load_threads": threshold_generator(
+            0.2, 0.2, 0, 16, allow_unlimited=False
+        ),
+        "snapshot_nodes_per_chunk": lambda: random.choice(
+            [0, 1000, 5000, 20000, 100000]
+        ),
         "snapshot_transfer_chunk_size": threshold_generator(
             0.2, 0.2, 0, 16 * 1024 * 1024, allow_unlimited=False
         ),
@@ -2976,6 +3055,8 @@ keeper_settings = {
         "snapshot_zstd_compression_level": lambda: random.choice(
             [-5, -1, 1, 3, 9, 19, 22]
         ),
+        # Used with `compress_snapshots_with_zstd_format` and `snapshot_nodes_per_chunk`; 0 is the window of the level
+        "snapshot_zstd_window_log": lambda: random.choice([0, 10, 19, 21, 23, 25, 27]),
         "snapshots_to_keep": threshold_generator(0.2, 0.2, 0, 5),
         "sorted_file_uncompressed_size": threshold_generator(
             0.2, 0.2, 4 * 1024 * 1024, 128 * 1024 * 1024, 27
@@ -3006,7 +3087,6 @@ keeper_settings = {
             0.2, 0.2, 1024 * 1024, 64 * 1024 * 1024, 26
         ),
         "unflushed_memtables_soft_limit": threshold_generator(0.2, 0.2, 1, 16, 4),
-        "use_new_dispatcher": true_false_lambda,
         "storage_memory_only": true_false_lambda,
         "use_lsmt_storage": true_false_lambda,
         "use_xid_64": true_false_lambda,

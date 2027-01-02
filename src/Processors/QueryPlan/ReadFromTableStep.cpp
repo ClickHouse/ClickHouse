@@ -4,6 +4,8 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Core/QueryPlanProtocolDefines.h>
+#include <Storages/SelectQueryInfo.h>
 
 #include <algorithm>
 #include <Common/VectorWithMemoryTracking.h>
@@ -15,22 +17,23 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 ReadFromTableStep::ReadFromTableStep(
     SharedHeader header,
     String table_name_,
     TableExpressionModifiers table_expression_modifiers_,
+    FilterDAGInfoPtr row_level_filter_,
     bool use_parallel_replicas_,
     PrewhereInfoPtr prewhere_info_,
-    FilterDAGInfoPtr row_level_filter_,
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> node_name_to_input_node_column_)
     : ISourceStep(std::move(header))
     , table_name(std::move(table_name_))
     , table_expression_modifiers(std::move(table_expression_modifiers_))
+    , row_level_filter(std::move(row_level_filter_))
     , use_parallel_replicas(use_parallel_replicas_)
     , prewhere_info(std::move(prewhere_info_))
-    , row_level_filter(std::move(row_level_filter_))
     , node_name_to_input_node_column(std::move(node_name_to_input_node_column_))
 {
 }
@@ -40,22 +43,19 @@ void ReadFromTableStep::initializePipeline(QueryPipelineBuilder &, const BuildQu
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "initializePipeline is not implemented for ReadFromTableStep");
 }
 
-/// `serializeRational` / `deserializeRational` are the shared helpers declared in
-/// `Analyzer/TableExpressionModifiers.h` (transitively included via `ReadFromTableStep.h`).
-
 /// Serialization flags for ReadFromTableStep.
 static constexpr UInt8 FLAG_HAS_FINAL = 1 << 0;
 static constexpr UInt8 FLAG_HAS_SAMPLE_SIZE = 1 << 1;
 static constexpr UInt8 FLAG_HAS_SAMPLE_OFFSET = 1 << 2;
 static constexpr UInt8 FLAG_PARALLEL_REPLICAS = 1 << 3;
-static constexpr UInt8 FLAG_HAS_PREWHERE = 1 << 4;
-static constexpr UInt8 FLAG_HAS_ROW_LEVEL_FILTER = 1 << 5;
+/// The row policy filter, from step version 1.
+static constexpr UInt8 FLAG_HAS_ROW_LEVEL_FILTER = 1 << 4;
+static constexpr UInt8 FLAG_HAS_PREWHERE = 1 << 5;
 static constexpr UInt8 FLAG_HAS_NODE_NAME_TO_INPUT_COLUMN = 1 << 6;
 
-/// The PREWHERE, row-level filter and node-name mapping payloads are written only into query plan cache
-/// entries (`for_query_plan_cache`), which are read back by the same server process. Every stream that
-/// can reach another server keeps the original layout, so the step stays at step version 0 and peers of
-/// any version read it correctly.
+/// The PREWHERE and node-name mapping payloads are written only into query plan cache entries
+/// (`for_query_plan_cache`), which are read back by the same server process. Every stream that can reach
+/// another server does not have them.
 
 void ReadFromTableStep::serialize(Serialization & ctx) const
 {
@@ -75,10 +75,16 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
         flags |= FLAG_HAS_SAMPLE_OFFSET;
     if (use_parallel_replicas)
         flags |= FLAG_PARALLEL_REPLICAS;
+    if (row_level_filter)
+    {
+        /// An older peer ignores the filter and returns the rows that the policy excludes.
+        if (ctx.step_version < 1)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The peer cannot apply the row policy of table {}: upgrade all nodes", table_name);
+        flags |= FLAG_HAS_ROW_LEVEL_FILTER;
+    }
     if (prewhere_info && ctx.for_query_plan_cache)
         flags |= FLAG_HAS_PREWHERE;
-    if (row_level_filter && ctx.for_query_plan_cache)
-        flags |= FLAG_HAS_ROW_LEVEL_FILTER;
     if (!node_name_to_input_node_column.empty() && ctx.for_query_plan_cache)
         flags |= FLAG_HAS_NODE_NAME_TO_INPUT_COLUMN;
 
@@ -93,11 +99,11 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
     if (use_parallel_replicas)
         writeIntBinary(use_parallel_replicas, ctx.out);
 
-    if (flags & FLAG_HAS_PREWHERE)
-        prewhere_info->serialize(ctx);
-
     if (flags & FLAG_HAS_ROW_LEVEL_FILTER)
         row_level_filter->serialize(ctx);
+
+    if (flags & FLAG_HAS_PREWHERE)
+        prewhere_info->serialize(ctx);
 
     if (flags & FLAG_HAS_NODE_NAME_TO_INPUT_COLUMN)
     {
@@ -145,6 +151,10 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
         use_parallel_replicas = serialized_use_parallel_replicas != 0;
     }
 
+    FilterDAGInfoPtr row_level_filter;
+    if (flags & FLAG_HAS_ROW_LEVEL_FILTER)
+        row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
+
     PrewhereInfoPtr prewhere_info;
     if (flags & FLAG_HAS_PREWHERE)
     {
@@ -152,15 +162,6 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Unexpected PREWHERE payload flag in ReadFromTableStep outside of a query plan cache entry");
         prewhere_info = std::make_shared<PrewhereInfo>(PrewhereInfo::deserialize(ctx));
-    }
-
-    FilterDAGInfoPtr row_level_filter;
-    if (flags & FLAG_HAS_ROW_LEVEL_FILTER)
-    {
-        if (!ctx.for_query_plan_cache)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Unexpected row-level filter payload flag in ReadFromTableStep outside of a query plan cache entry");
-        row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
     }
 
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> node_name_to_input_node_column;
@@ -189,28 +190,25 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
         ctx.output_header,
         table_name,
         table_expression_modifiers,
+        std::move(row_level_filter),
         use_parallel_replicas,
-        prewhere_info,
-        row_level_filter,
+        std::move(prewhere_info),
         std::move(node_name_to_input_node_column));
 }
 
 QueryPlanStepPtr ReadFromTableStep::clone() const
 {
-    return std::make_unique<ReadFromTableStep>(
-        getOutputHeader(),
-        table_name,
-        table_expression_modifiers,
-        use_parallel_replicas,
-        prewhere_info,
-        row_level_filter,
-        node_name_to_input_node_column);
+    return std::make_unique<ReadFromTableStep>(*this);
 }
 
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("ReadFromTable", &ReadFromTableStep::deserialize);
+    /// Version 1 carries the row policy filter (bit 16 of the flags byte).
+    registry.registerStep(
+        "ReadFromTable",
+        &ReadFromTableStep::deserialize,
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER}});
 }
 
 }

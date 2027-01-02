@@ -1,0 +1,8 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <use_strict_insert_block_limits>1</use_strict_insert_block_limits>
+            <deduplicate_blocks_in_dependent_materialized_views>0</deduplicate_blocks_in_dependent_materialized_views>
+        </default>
+    </profiles>
+</clickhouse>

@@ -17,11 +17,14 @@ struct ExtractNetloc
 
     static std::string_view getNetworkLocation(const char * data, size_t size)
     {
+        if (size == 0)
+            return {};
+
         Pos pos = data;
         Pos end = data + size;
 
         /// Skip scheme.
-        if (pos + 2 < end && pos[0] == '/' && pos[1] == '/')
+        if (end - pos > 2 && pos[0] == '/' && pos[1] == '/')
         {
             pos += 2;
         }
@@ -61,7 +64,7 @@ struct ExtractNetloc
                 }
             }
             exloop:
-            if (pos + 2 < scheme_end && pos[0] == ':' && pos[1] == '/' && pos[2] == '/')
+            if (scheme_end - pos > 2 && pos[0] == ':' && pos[1] == '/' && pos[2] == '/')
                 pos += 3;
             else
                 pos = data;

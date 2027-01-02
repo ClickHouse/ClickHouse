@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
 
 # A query that is passed in place of the name of a table is sent to SQL Server as it is, not inside a subquery,
 # so it can be anything that returns a result set. SQL Server describes its result without running it,

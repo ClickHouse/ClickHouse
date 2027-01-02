@@ -14,7 +14,7 @@
 
 #include <IO/S3/getObjectInfo.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Formats/FormatFactory.h>
+#include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 
 #include <Common/ProxyConfigurationResolverProvider.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
@@ -26,7 +26,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST.h>
 
-#include <boost/algorithm/string.hpp>
 #include <filesystem>
 #include <fmt/ranges.h>
 #include <Poco/String.h>
@@ -167,8 +166,23 @@ void StorageS3Configuration::check(ContextPtr context)
 {
     validateNamespace(url.bucket);
     url.checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: its reads and writes are refused.
+    if (!is_replayed_definition && !arguments_from_stored_definition)
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
     StorageObjectStorageConfiguration::check(context);
+}
+
+void StorageS3Configuration::checkHeaders(ContextPtr context, IObjectStorage & object_storage) const
+{
+    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+
+    /// The client also sends headers that are not in the definition: the `Authorization` of `gcp_oauth`, the endpoint config.
+    if (auto client = object_storage.tryGetS3StorageClient())
+    {
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+    }
 }
 
 void StorageS3Configuration::validateNamespace(const String & name) const
@@ -193,7 +207,7 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
-ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
+ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr credentials_provider) /// NOLINT
 {
     assertInitialized();
 
@@ -201,19 +215,10 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
     auto client = getClient(
-        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
-        is_loading_from_existing_metadata, force_anonymous_load_fallback);
+        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, credentials_provider,
+        is_loading_from_existing_metadata, force_anonymous_load_fallback,
+        is_replayed_definition || arguments_from_stored_definition);
 
-    S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (refresh_credentials_callback)
-    {
-        client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
-        {
-            return getClient(
-                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback);
-        };
-    }
     return std::make_shared<S3ObjectStorage>(
         std::move(client),
         std::make_unique<S3Settings>(*s3_settings),
@@ -222,7 +227,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         /*key_generator=*/nullptr,
         "StorageS3",
         false,
-        client_refresher,
+        std::move(credentials_provider),
         /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials());
 }
 
@@ -263,8 +268,8 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
         if (Poco::toLower(origin.getScheme()) == "https" && (port == 0 || port == 443)
             && host.size() > default_host_suffix.size() && host.ends_with(default_host_suffix))
         {
-            if (!origin.getUserInfo().empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in a GCS URL");
+            /// Also an empty user information, which `Poco::URI` does not keep: any '@' in the authority.
+            const bool has_user_info = std::string_view(mapped_url).substr(scheme_end + 3, path_begin - scheme_end - 3).contains('@');
 
             const String bucket = host.substr(0, host.size() - default_host_suffix.size());
             S3::URI uri(
@@ -273,13 +278,16 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
                 keep_presigned_query_parameters,
                 S3UriStyle::PATH,
                 /* validate_bucket_name */ false);
+            uri.user_info_ignored = has_user_info;
             S3::URI::validateGCSBucket(uri.bucket, uri.uri);
 
             /// The `<s3>` endpoint sections are matched by URL prefix against the URL as the user wrote it, as on
             /// the S3-compatibility path: a section for `https://<bucket>.storage.googleapis.com/` must keep
             /// applying, and one for the canonical endpoint must not take its place.
             const String original_url = allow_archive_path_syntax ? getURIAndArchivePattern(mapped_url).first : mapped_url;
-            endpoint_settings_url = Poco::URI(original_url).toString();
+            Poco::URI settings_uri(original_url);
+            settings_uri.setUserInfo("");
+            endpoint_settings_url = settings_uri.toString();
             return uri;
         }
     }
@@ -325,11 +333,12 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     else
         url = parseURI(collection_url, settings, endpoint_settings_url);
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     s3_settings = std::make_unique<S3Settings>();
+    /// Not validated: the request settings are replaced with the collection's below.
     s3_settings->loadFromConfigForObjectStorage(
-        config, "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
+        config, "s3", context->getSettingsRef(), url.uri.getScheme(), /* validate_settings */ false);
 
     if (auto endpoint_settings = context->getStorageS3Settings().getSettings(endpoint_settings_url, context->getUserName()))
     {
@@ -427,7 +436,11 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
         || !s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token].value.empty();
 
     format = collection.getOrDefault<String>("format", format);
-    compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+    if (collection.hasAny({"compression_method", "compression"}))
+    {
+        compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+        compression_method_user_provided = true;
+    }
     structure = collection.getOrDefault<String>("structure", "auto");
 
     s3_settings->request_settings = S3::S3RequestSettings(collection, settings, /* validate_settings */ true);
@@ -514,13 +527,11 @@ bool S3StorageParsedArguments::collectCredentials(ASTPtr maybe_credentials, S3::
 
 void S3StorageParsedArguments::fromDisk(const DiskPtr & disk, ASTs & args, ContextPtr context, bool with_structure)
 {
-    auto object_storage = disk->getObjectStorage();
     /// Unwrap decorator object storages (e.g. `CachedObjectStorage`) before the cast.
     /// `assert_cast` checks `typeid` exactly, so calling it on a wrapper would throw a
     /// LOGICAL_ERROR even though the wrapper exposes the same interface and ultimately
     /// holds an `S3ObjectStorage`. See https://github.com/ClickHouse/ClickHouse/issues/89300.
-    while (auto inner = object_storage->getUnderlying())
-        object_storage = std::move(inner);
+    auto object_storage = getInnermostObjectStorage(disk->getObjectStorage());
     const auto & s3_object_storage = assert_cast<const S3ObjectStorage &>(*object_storage);
     s3_settings = std::make_unique<S3Settings>();
     *s3_settings = s3_object_storage.getS3Settings();
@@ -566,13 +577,33 @@ bool looksLikeBoolArgument(const ASTPtr & arg)
     return type == Field::Types::Which::Bool || type == Field::Types::Which::UInt64;
 }
 
+/// `body(...)` is supported only by the `url` table function, not by S3. The positional parser rejects it
+/// (see below), but the named-collection branch ignores non-`equals` function arguments, so reject it
+/// there explicitly to avoid silently dropping the argument.
+void rejectBodyArgument(const ASTs & args)
+{
+    for (const auto & arg : args)
+    {
+        const auto * function = arg->as<ASTFunction>();
+        if (function && function->name == "body")
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The 'body' argument is supported only by the 'url' table function, not by S3.");
+    }
+}
+
 }
 
 void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition)
 {
     auto extra_credentials = extractExtraCredentials(args);
+    StorageURL::Body tmp_body;
+    size_t count = StorageURL::evalArgsAndCollectHeadersAndBody(args, headers_from_ast, tmp_body, context);
 
-    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context);
+    if (!tmp_body.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The 'body' argument is supported only by the 'url' table function, not by S3.");
 
     ASTs key_value_asts;
     if (auto first_key_value_arg_it = getFirstKeyValueArgument(args);
@@ -621,7 +652,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     if (key_value_args.contains("structure"))
         with_structure = false;
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     s3_capabilities = std::make_unique<S3Capabilities>(getCapabilitiesFromConfig(config, "s3"));
 
     std::unordered_map<std::string_view, size_t> engine_args_to_idx;
@@ -636,7 +667,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     if (count == 2)
     {
         auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-        if (boost::iequals(second_arg, "NOSIGN"))
+        if (isS3NoSignArgument(second_arg))
             no_sign_request = true;
         else
             engine_args_to_idx = {{"format", 1}};
@@ -654,12 +685,12 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     else if (count == 3)
     {
         auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/access_key_id/NOSIGN");
-        if (boost::iequals(second_arg, "NOSIGN"))
+        if (isS3NoSignArgument(second_arg))
         {
             no_sign_request = true;
             engine_args_to_idx = {{"format", 2}};
         }
-        else if (second_arg == "auto" || FormatFactory::instance().exists(second_arg))
+        else if (isS3FormatArgument(second_arg))
         {
             if (with_structure)
                 engine_args_to_idx = {{"format", 1}, {"structure", 2}};
@@ -683,7 +714,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     else if (count == 4)
     {
         auto second_arg = checkAndGetLiteralArgument<String>(args[1], "access_key_id/NOSIGN");
-        if (boost::iequals(second_arg, "NOSIGN"))
+        if (isS3NoSignArgument(second_arg))
         {
             no_sign_request = true;
             if (with_structure)
@@ -691,14 +722,14 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
             else
                 engine_args_to_idx = {{"format", 2}, {"compression_method", 3}};
         }
-        else if (with_structure && (second_arg == "auto" || FormatFactory::instance().exists(second_arg)))
+        else if (with_structure && (isS3FormatArgument(second_arg)))
         {
             engine_args_to_idx = {{"format", 1}, {"structure", 2}, {"compression_method", 3}};
         }
         else
         {
             auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "session_token/format");
-            if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+            if (isS3FormatArgument(fourth_arg))
             {
                 engine_args_to_idx = {{"access_key_id", 1}, {"secret_access_key", 2}, {"format", 3}};
             }
@@ -721,7 +752,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         if (with_structure)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "NOSIGN/access_key_id");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (isS3NoSignArgument(second_arg))
             {
                 no_sign_request = true;
                 engine_args_to_idx = {{"format", 2}, {"structure", 3}, {"compression_method", 4}};
@@ -729,7 +760,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
             else
             {
                 auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/session_token");
-                if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+                if (isS3FormatArgument(fourth_arg))
                 {
                     engine_args_to_idx = {{"access_key_id", 1}, {"secret_access_key", 2}, {"format", 3}, {"structure", 4}};
                 }
@@ -742,7 +773,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         else
         {
             auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "session_token/format");
-            if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+            if (isS3FormatArgument(fourth_arg))
             {
                 engine_args_to_idx = {{"access_key_id", 1}, {"secret_access_key", 2}, {"format", 3}, {"compression_method", 4}};
             }
@@ -763,7 +794,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         if (with_structure)
         {
             auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/session_token");
-            if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+            if (isS3FormatArgument(fourth_arg))
             {
                 engine_args_to_idx = {{"access_key_id", 1}, {"secret_access_key", 2}, {"format", 3}, {"structure", 4}, {"compression_method", 5}};
             }
@@ -864,8 +895,9 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     url = parseURI(url_str, context->getSettingsRef(), endpoint_settings_url);
 
     s3_settings = std::make_unique<S3Settings>();
+    /// Validated below, after the endpoint and query settings are applied.
     s3_settings->loadFromConfigForObjectStorage(
-        config, "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
+        config, "s3", context->getSettingsRef(), url.uri.getScheme(), /* validate_settings */ false);
 
     /// Drop any role_arn/STS fields from the global `<s3>` config before parsing `extra_credentials`, so only
     /// a query-supplied role_arn remains (a server role_arn would assume the role with the server's identity).
@@ -925,7 +957,10 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         compression_method_value.has_value())
     {
         compression_method = compression_method_value.value();
+        compression_method_user_provided = true;
     }
+    if (auto it = key_value_args.find("compression"); it != key_value_args.end())
+        it->second.tryGet(ignored_compression_argument);
 
     if (auto partition_strategy_value = getFromPositionOrKeyValue<String>("partition_strategy", args, engine_args_to_idx, key_value_args);
         partition_strategy_value.has_value())
@@ -1043,6 +1078,10 @@ static void addStructureAndFormatToArgsIfNeededS3(
 {
     if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3TableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
+        /// The named-collection branch ignores non-`equals` function arguments, so an unsupported
+        /// `body(...)` would be silently dropped. Reject it explicitly (the positional branch below
+        /// rejects it via `evalArgsAndCollectHeadersAndBody`).
+        rejectBodyArgument(args);
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
         if (collection->getOrDefault<String>("format", "auto") == "auto")
@@ -1064,7 +1103,13 @@ static void addStructureAndFormatToArgsIfNeededS3(
 
         HTTPHeaderEntries tmp_headers;
 
-        size_t count = StorageURL::evalArgsAndCollectHeaders(args, tmp_headers, context);
+        StorageURL::Body tmp_body;
+        size_t count = StorageURL::evalArgsAndCollectHeadersAndBody(args, tmp_headers, tmp_body, context);
+
+        if (!tmp_body.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The 'body' argument is supported only by the 'url' table function, not by S3.");
 
         ASTs key_value_asts;
         auto first_key_value_arg_it = getFirstKeyValueArgument(args);
@@ -1161,7 +1206,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
             /// If there is NOSIGN, add format=auto before structure.
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (isS3NoSignArgument(second_arg))
                 args.push_back(format_literal);
             else if (checkAndGetLiteralArgument<String>(args[1], "format") == "auto")
                 args[1] = format_literal;
@@ -1177,14 +1222,14 @@ static void addStructureAndFormatToArgsIfNeededS3(
         else if (count == 3)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (isS3NoSignArgument(second_arg))
             {
                 if (checkAndGetLiteralArgument<String>(args[2], "format") == "auto")
                     args[2] = format_literal;
                 if (with_structure)
                     args.push_back(structure_literal);
             }
-            else if (second_arg == "auto" || FormatFactory::instance().exists(second_arg))
+            else if (isS3FormatArgument(second_arg))
             {
                 if (second_arg == "auto")
                     args[1] = format_literal;
@@ -1208,14 +1253,14 @@ static void addStructureAndFormatToArgsIfNeededS3(
         else if (count == 4)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (isS3NoSignArgument(second_arg))
             {
                 if (checkAndGetLiteralArgument<String>(args[2], "format") == "auto")
                     args[2] = format_literal;
                 if (with_structure && checkAndGetLiteralArgument<String>(args[3], "structure") == "auto")
                     args[3] = structure_literal;
             }
-            else if (second_arg == "auto" || FormatFactory::instance().exists(second_arg))
+            else if (isS3FormatArgument(second_arg))
             {
                 if (second_arg == "auto")
                     args[1] = format_literal;
@@ -1225,7 +1270,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
             else
             {
                 auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/session_token");
-                if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+                if (isS3FormatArgument(fourth_arg))
                 {
                     if (checkAndGetLiteralArgument<String>(args[3], "format") == "auto")
                         args[3] = format_literal;
@@ -1248,7 +1293,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         else if (count == 5)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (isS3NoSignArgument(second_arg))
             {
                 if (checkAndGetLiteralArgument<String>(args[2], "format") == "auto")
                     args[2] = format_literal;
@@ -1258,7 +1303,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
             else
             {
                 auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/session_token");
-                if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+                if (isS3FormatArgument(fourth_arg))
                 {
                     if (checkAndGetLiteralArgument<String>(args[3], "format") == "auto")
                         args[3] = format_literal;
@@ -1279,12 +1324,13 @@ static void addStructureAndFormatToArgsIfNeededS3(
         /// s3(source, access_key_id, secret_access_key, session_token, format, compression_method)
         else if (count == 6)
         {
+            /// Without the structure, the fourth argument is always the session token, as `fromAST` reads it.
             auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/session_token");
-            if (fourth_arg == "auto" || FormatFactory::instance().exists(fourth_arg))
+            if (with_structure && isS3FormatArgument(fourth_arg))
             {
                 if (checkAndGetLiteralArgument<String>(args[3], "format") == "auto")
                     args[3] = format_literal;
-                if (with_structure && checkAndGetLiteralArgument<String>(args[4], "structure") == "auto")
+                if (checkAndGetLiteralArgument<String>(args[4], "structure") == "auto")
                     args[4] = structure_literal;
             }
             else

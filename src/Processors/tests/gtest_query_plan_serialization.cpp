@@ -4,7 +4,8 @@
 
 #include <Columns/ColumnString.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/QueryPlanSerializationCapabilities.h>
 #include <DataTypes/DataTypeString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -49,9 +50,9 @@ QueryPlan makeReadFromTablePlan(bool use_parallel_replicas, bool with_node_name_
         makeHeader(),
         "default.t",
         TableExpressionModifiers{},
+        /* row_level_filter_= */ nullptr,
         use_parallel_replicas,
-        nullptr,
-        nullptr,
+        /* prewhere_info_= */ nullptr,
         std::move(node_name_to_input_node_column)));
     return plan;
 }
@@ -59,7 +60,7 @@ QueryPlan makeReadFromTablePlan(bool use_parallel_replicas, bool with_node_name_
 String serializePlan(const QueryPlan & plan, size_t version)
 {
     WriteBufferFromOwnString out;
-    plan.serialize(out, version);
+    plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(version)});
     return out.str();
 }
 
@@ -78,10 +79,9 @@ TEST(QueryPlanSerialization, ReadFromTableVersionZeroKeepsLegacyParallelReplicas
 
     QueryPlan plan = makeReadFromTablePlan(true);
 
-    WriteBufferFromOwnString out;
-    plan.serialize(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    const auto serialized = serializePlan(plan, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    ReadBufferFromString in(out.str());
+    ReadBufferFromString in(serialized);
     auto plan_and_sets = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/ 0);
     ASSERT_TRUE(in.eof());
 
@@ -95,10 +95,9 @@ TEST(QueryPlanSerialization, ReadFromTableVersionZeroWithoutParallelReplicasHasN
 
     QueryPlan plan = makeReadFromTablePlan(false);
 
-    WriteBufferFromOwnString out;
-    plan.serialize(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    const auto serialized = serializePlan(plan, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    ReadBufferFromString in(out.str());
+    ReadBufferFromString in(serialized);
     auto plan_and_sets = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/ 0);
     ASSERT_TRUE(in.eof());
 

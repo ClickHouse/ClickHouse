@@ -9,6 +9,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Analyzer/IQueryTreeNode.h>
+#include <Databases/LoadingStrictnessLevel.h>
 
 #include <memory>
 #include <string>
@@ -64,6 +65,21 @@ public:
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
 
+    /** Return true if `function_name` is a special wrapper argument of this table function (for example, `body` of `url`).
+      * Its index must be returned by `skipAnalysisForArguments`, because the wrapper itself is not a regular function,
+      * but its first argument is still resolved in the enclosing scope, so that it can use `WITH` aliases and CTEs
+      * of the enclosing query. The first argument must resolve to a constant or to a non-correlated subquery.
+      */
+    virtual bool isWrapperWithResolvedFirstArgument(const String & /*function_name*/) const { return false; }
+
+    /** Called by the analyzer before `parseArguments` when the resolved first argument of a wrapper reported by
+      * `isWrapperWithResolvedFirstArgument` is a subquery. The AST passed to `parseArguments` is printed from the
+      * resolved query tree, and it does not keep everything the resolution did: positional arguments are already
+      * replaced by the expressions they refer to, and inlined `SQL SECURITY DEFINER` views lose the definer's context.
+      * So a table function that executes the subquery later has to keep and plan this resolved query tree instead.
+      */
+    virtual void setResolvedSubqueryOfWrapper(const String & /*function_name*/, const QueryTreeNodePtr & /*subquery*/) {}
+
     /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
     /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
@@ -72,6 +88,9 @@ public:
     /// itself (`CREATE TABLE ... AS f(...)` loaded back from metadata), see `isReplayedTableDefinition`.
     /// Such a definition has to load even if a newer version validates the arguments more strictly.
     void setReplayedDefinition(bool value) { arguments_from_stored_definition = value; }
+
+    /// Set before `execute`, see `isReplayedNewTableDefinition`.
+    void setReplaysNewDefinition(bool value) { replays_new_definition = value; }
 
     /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
     void setCreatesTable(bool value) { creates_table = value; }
@@ -142,9 +161,16 @@ public:
     /// query do not register anything.
     virtual String getUsedNamedCollectionName() const { return {}; }
 
+    /// The `ASTStorage` (`ENGINE = E(...)`) that creates the same table as `CREATE TABLE ... AS` this call, built from
+    /// the values `parseArguments` resolved; nullptr if there is none.
+    virtual ASTPtr getTableEngineDefinition() const { return nullptr; }
+
     /// The function sets the expression of `INSERT INTO FUNCTION ... PARTITION BY`.
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }
+
+    /// For `CREATE TABLE ... AS f(...)`: how the table definition is loaded. Set before `parseArguments`.
+    virtual void setLoadingStrictnessLevel(LoadingStrictnessLevel) {}
 
     /// Create storage according to the query.
     /// `check_create_temporary_table` is passed as false by database engines that resolve their
@@ -183,7 +209,7 @@ public:
 
     /// The URI of the function for permission checking. Can be an empty string if not applicable.
     /// For example, for url('https://foo.bar') the URI would be 'https://foo.bar'.
-    virtual std::string_view getFunctionURI() const { return {}; }
+    virtual String getFunctionURI() const { return {}; }
 
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
@@ -195,6 +221,10 @@ public:
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
 
+    /// The subject of an `AZURE` filter: `container_url`, from which the caller removed the query, and the blob path.
+    /// Empty when it may not be the accessed location, e.g. when `container_url` still has a query.
+    static String getAzureURIForAccessCheck(const String & container_url, const String & blob_path);
+
     /// Checks the source grant for `uri`; a location that no filter would see as accessed needs the whole-source grant.
     static void checkSourceAccessForURI(
         const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri);
@@ -205,6 +235,14 @@ protected:
     /// `cached_columns` come from the metadata of a table created `AS` this function, so `executeImpl` receives
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
+
+    /// Whether a stored definition is built now, when it is loaded, and nothing retries a failure.
+    /// Else `StorageTableFunctionProxy` builds it on first use, or the DDL queue retries it. Must match the branches of `execute`.
+    bool mayKeepFormatUnresolved(const ColumnsDescription & cached_columns, const ColumnsDescription & columns) const;
+
+    /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
+    /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
+    ContextPtr getContextToEvaluateArguments(const ContextPtr & context) const;
 
     /// Appends to `result` the indexes of the named arguments, whose keys name parameters of the table function
     /// (e.g. the overrides of a named collection) and so must not resolve to a column or alias: the trailing run of
@@ -220,12 +258,6 @@ protected:
 
     /// Check `access_type` on the name the function was given, before that name is resolved.
     void checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const;
-
-    /// Metadata of an `Alias` is its target's, so reading it also needs `access_type` on the target,
-    /// the way `DESCRIBE` of that name does. Takes the resolved storage so the check binds to the
-    /// object whose metadata is consumed.
-    void checkSourceStorageAccess(
-        const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const;
 
 private:
     virtual StoragePtr executeImpl(
@@ -247,6 +279,7 @@ private:
 
 protected:
     bool arguments_from_stored_definition = false;
+    bool replays_new_definition = false;
     bool creates_table = false;
 };
 
@@ -266,6 +299,8 @@ struct TableFunctionProperties
     /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
     /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
     std::optional<size_t> named_collection_argument = std::nullopt;
+    /// Whether the argument at `position` is a query run on every read, like the input queries of `executable`.
+    bool (*is_expression_argument_fn)(const ASTs & arguments, size_t position) = nullptr;
 };
 
 

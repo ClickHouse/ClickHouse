@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/resolveStorages.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -41,6 +42,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -56,6 +58,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int UNKNOWN_TABLE;
     extern const int CANNOT_PARSE_TEXT;
+    extern const int ILLEGAL_PREWHERE;
 }
 
 Identifier parseTableIdentifier(const std::string & str, const ContextPtr & context)
@@ -178,24 +181,17 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         }
         select_query_info.table_expression_modifiers = reading_from_table->getTableExpressionModifiers();
         select_query_info.prewhere_info = reading_from_table->getPrewhereInfo();
-        select_query_info.row_level_filter = reading_from_table->getRowLevelFilter();
         select_query_info.node_name_to_input_node_column = reading_from_table->getNodeNameToInputNodeColumn();
 
         /// The output header of the step no longer has the columns that were read only to evaluate
-        /// `PREWHERE` or the row-level filter (they are removed after filtering), but the rebuilt read
-        /// still has to read them, as the original `ReadFromMergeTree` did.
-        auto add_required_columns = [&](const ActionsDAG & actions)
-        {
-            for (const auto & name : actions.getRequiredColumnsNames())
+        /// `PREWHERE` (they are removed after filtering), but the rebuilt read still has to read them,
+        /// as the original `ReadFromMergeTree` did. The columns of the row-level filter are added below.
+        if (select_query_info.prewhere_info)
+            for (const auto & name : select_query_info.prewhere_info->prewhere_actions.getRequiredColumnsNames())
                 if (std::find(column_names.begin(), column_names.end(), name) == column_names.end())
                     column_names.push_back(name);
-        };
-        if (select_query_info.prewhere_info)
-            add_required_columns(select_query_info.prewhere_info->prewhere_actions);
         /// The planner does not check `SELECT` on the columns that only a row policy reads.
         columns_to_check = column_names;
-        if (select_query_info.row_level_filter)
-            add_required_columns(select_query_info.row_level_filter->actions);
     }
     else
     {
@@ -269,6 +265,24 @@ static QueryPlanResourceHolder replaceReadingFromTable(
     /// and re-analyzed below; the rest read the storage directly.
     const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
 
+    if (reading_from_table && reading_from_table->getRowLevelFilter())
+    {
+        const auto & row_level_filter = reading_from_table->getRowLevelFilter();
+        const auto required_columns = row_level_filter->actions.getRequiredColumnsNames();
+        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
+
+        checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
+
+        for (const auto & name : required_columns)
+            if (std::find(column_names.begin(), column_names.end(), name) == column_names.end())
+                column_names.push_back(name);
+
+        select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
+            row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column);
+    }
+
     ASTPtr query;
     if (read_via_interpreter)
     {
@@ -322,6 +336,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         {
             auto as_written_context = Context::createCopy(context);
             as_written_context->setAllowCompoundTableIdentifierQualification(false);
+            if (as_written_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                as_written_context->setSetting("enable_case_insensitive_syntax", false);
             analysis_context = std::move(as_written_context);
         }
 
@@ -347,6 +363,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
         /// A direct read bypasses the planner, which checks `SELECT` on the columns.
+        /// like the planner, skip the columns that only the row policy reads
         if (storage_id_to_check)
             checkAccessRights(storage, *storage_id_to_check, snapshot, columns_to_check ? *columns_to_check : column_names, context);
 

@@ -175,9 +175,9 @@ static void universalizePlanImpl(QueryPlan & plan)
             output_header,
             table_name,
             modifiers,
+            row_level_filter,
             use_parallel_replicas,
             prewhere_info,
-            row_level_filter,
             std::move(node_name_to_input_node_column));
     }
 }

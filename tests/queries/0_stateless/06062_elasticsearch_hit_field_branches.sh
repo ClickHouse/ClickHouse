@@ -32,15 +32,15 @@ from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 
 HITS = {
-    "well_formed": '{"_index":"a","_id":"1","_source":{"n":"x"},"sort":[1]}',
-    "two_index": '{"_index":"a","_index":"b","sort":[1]}',
-    "two_id": '{"_id":"1","_id":"2","sort":[1]}',
-    "two_source": '{"_source":{"n":"x"},"_source":{"n":"y"},"sort":[1]}',
-    "two_sort": '{"_id":"1","sort":[1],"sort":[2]},{"_id":"2","sort":[3]}',
-    "no_index": '{"_id":"1","sort":[1]}',
-    "no_id": '{"_index":"a","sort":[1]}',
-    "no_source": '{"_index":"a","_id":"1","sort":[1]}',
-    "unread_source": '{"_id":"7","_source":{"n":"x"},"sort":[1]}',
+    "well_formed": '{"_index":"a","_id":"1","_source":{"n":"x"},"sort":[1,1]}',
+    "two_index": '{"_index":"a","_index":"b","sort":[1,1]}',
+    "two_id": '{"_id":"1","_id":"2","sort":[1,1]}',
+    "two_source": '{"_source":{"n":"x"},"_source":{"n":"y"},"sort":[1,1]}',
+    "two_sort": '{"_id":"1","sort":[1,1],"sort":[2,2]},{"_id":"2","sort":[3,3]}',
+    "no_index": '{"_id":"1","sort":[1,1]}',
+    "no_id": '{"_index":"a","sort":[1,1]}',
+    "no_source": '{"_index":"a","_id":"1","sort":[1,1]}',
+    "unread_source": '{"_id":"7","_source":{"n":"x"},"sort":[1,1]}',
 }
 
 
@@ -64,6 +64,9 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.read(size + 2)
             if not size:
                 return
+
+    def do_GET(self):
+        self.reply('{"version":{"number":"8.19.3"}}')
 
     def do_POST(self):
         self.skip_body()

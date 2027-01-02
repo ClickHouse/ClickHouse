@@ -18,15 +18,15 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, parallel_replicas_plan_ba
 -- Without the local plan every read goes to a remote replica.
 SET parallel_replicas_local_plan = 0;
 
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value);
 
 SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%')
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000));
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000));
 
 -- Parallel replicas with a custom key.
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 
 -- With a `cluster` table function the replicas execute the whole query, so a custom key still splits it between them.
@@ -43,6 +43,10 @@ FROM cluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase(
 GROUP BY timeSeriesTagsToGroup([('a', toString(id))]) AS g
 ORDER BY toString(tags)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)', prefer_localhost_replica = 0;
+
+-- Given the tags themselves the functions don't use the tags collector, so the query uses parallel replicas.
+SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%') > 0
+FROM (EXPLAIN SELECT timeSeriesRemoveTag(map('a', toString(id)), 'a') FROM t_06168_ids);
 
 DROP TABLE t_06168_ids;
 DROP TABLE t_06168;
