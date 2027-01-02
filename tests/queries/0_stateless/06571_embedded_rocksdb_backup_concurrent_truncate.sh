@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, use-rocksdb
+# Tags: no-fasttest, use-rocksdb, no-random-detach
 # Tag no-fasttest: the EmbeddedRocksDB engine is not enabled in the fasttest build.
+# Tag no-random-detach: the queries polling `system.processes` detach the tables while the concurrent `BACKUP` collects them
 
 # A backup must contain an EmbeddedRocksDB table as it was when the backup collected it, even if the table is
 # truncated or changed before its data is read.
