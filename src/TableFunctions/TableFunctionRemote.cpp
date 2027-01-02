@@ -3,7 +3,11 @@
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/Distributed/DistributedSettings.h>
+#include <Core/Settings.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Cluster.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -14,10 +18,12 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -32,6 +38,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsUInt64 max_expanded_ast_elements;
+}
+
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
@@ -102,6 +113,11 @@ void forEachChild(const IAST & ast, Visit && visit)
 
 /// The table functions that read the table named by their first arguments: `f(db.table, ...)`, `f(table)` or
 /// `f(db, table, ...)`. Other table functions take strings that are not names of tables, e.g. the data of `values`.
+bool clusterHasLocalShard(const Cluster & cluster)
+{
+    return std::ranges::any_of(cluster.getShardsInfo(), [](const auto & shard) { return shard.isLocal(); });
+}
+
 bool readsTableNamedByArguments(const String & table_function_name)
 {
     static constexpr std::array<std::string_view, 6> names{
@@ -126,6 +142,10 @@ std::optional<StorageID> tryGetTableOfInOperator(const ASTFunction & function)
         "in", "notIn", "globalIn", "globalNotIn", "nullIn", "notNullIn", "globalNullIn", "globalNotNullIn"};
     if (std::ranges::find(names, function.name) == names.end() || !function.arguments || function.arguments->children.size() != 2)
         return {};
+
+    /// A table identifier, if the query has been qualified with the current database (see `qualifyTablesOfTarget`).
+    if (const auto * table_identifier = function.arguments->children[1]->as<ASTTableIdentifier>())
+        return table_identifier->getTableId();
 
     const auto * identifier = function.arguments->children[1]->as<ASTIdentifier>();
     if (!identifier)
@@ -157,7 +177,12 @@ void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_f
     /// in it: in an argument of another function (`loop`) or in a subquery (`view`). The target is analyzed as the user
     /// by `checkAccessToTargetFunction`, and a nested `remote` evaluates its arguments again each time it is analyzed.
     if (parsed.remote_table_function_ptr)
+    {
         evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context, /* is_table_function_position = */ true);
+        if (clusterHasLocalShard(*parsed.cluster))
+            qualifyTablesOfTarget(
+                parsed.remote_table_function_ptr, context, /* is_table_function_position = */ true, /* inside_qualified_query = */ false);
+    }
 }
 
 void TableFunctionRemote::evaluateArgumentsOfRemoteEngine(ASTFunction & engine, bool secure, const ContextPtr & context)
@@ -174,7 +199,12 @@ void TableFunctionRemote::evaluateArgumentsOfRemoteEngine(ASTFunction & engine, 
         getRemoteEngineHelpMessage(secure), /* dependent_table_id = */ nullptr, getRemoteEngineDescriptionCaller(secure));
 
     if (parsed.remote_table_function_ptr)
+    {
         evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context, /* is_table_function_position = */ true);
+        if (clusterHasLocalShard(*parsed.cluster))
+            qualifyTablesOfTarget(
+                parsed.remote_table_function_ptr, context, /* is_table_function_position = */ true, /* inside_qualified_query = */ false);
+    }
 }
 
 void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context, bool is_table_function_position)
@@ -186,6 +216,7 @@ void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast,
             /// The target itself, if it is a function that overrides it, and a nested function of the `remote` family,
             /// which evaluates the functions nested in its own target in its turn.
             table_function->evaluateArgumentsOfTableDefinition(*function, context);
+            evaluateNamesOfSourceTable(*function, context);
             if (!typeid_cast<const TableFunctionRemote *>(table_function.get()))
                 forEachArgumentOfTableFunction(*function, [&](const ASTPtr & argument, bool is_position)
                 {
@@ -196,6 +227,90 @@ void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast,
     }
 
     forEachChild(*ast, [&](const ASTPtr & child, bool is_position) { evaluateArgumentsOfNestedFunctions(child, context, is_position); });
+}
+
+void TableFunctionRemote::evaluateNamesOfSourceTable(ASTFunction & function, const ContextPtr & context)
+{
+    /// `loop` does it itself, and accepts a table function in place of the table.
+    if (function.name == "loop" || !readsTableNamedByArguments(function.name) || !function.arguments)
+        return;
+
+    auto & args = function.arguments->children;
+    if (args.size() < 2)
+        return;
+
+    args[0] = evaluateConstantExpressionForDatabaseName(args[0], context);
+    args[1] = evaluateConstantExpressionOrIdentifierAsLiteral(args[1], context);
+    /// The name of the projection or of the index.
+    if ((function.name == "mergeTreeProjection" || function.name == "mergeTreeTextIndex") && args.size() >= 3)
+        args[2] = evaluateConstantExpressionOrIdentifierAsLiteral(args[2], context);
+}
+
+void TableFunctionRemote::qualifyTablesOfTarget(
+    ASTPtr & ast, const ContextPtr & context, bool is_table_function_position, bool inside_qualified_query)
+{
+    const String current_database = context->getCurrentDatabase();
+
+    if (auto * function = ast->as<ASTFunction>(); function && is_table_function_position)
+    {
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
+        {
+            /// A nested function of the `remote` family qualifies the tables of its own target, if it has a local shard.
+            if (typeid_cast<const TableFunctionRemote *>(table_function.get()))
+                return;
+
+            if (function->arguments)
+            {
+                auto & args = function->arguments->children;
+                if (function->name == "merge" && args.size() == 1)
+                {
+                    /// merge('regexp') -> merge('database', 'regexp')
+                    args.insert(args.begin(), make_intrusive<ASTLiteral>(current_database));
+                }
+                else if (function->name == "loop" && args.size() == 1)
+                {
+                    /// loop(t) -> loop('database', 't')
+                    if (const auto * identifier = args[0]->as<ASTIdentifier>(); identifier && identifier->isShort())
+                    {
+                        String table_name = identifier->name();
+                        args[0] = make_intrusive<ASTLiteral>(current_database);
+                        args.push_back(make_intrusive<ASTLiteral>(table_name));
+                    }
+                }
+
+                for (auto & argument : args)
+                {
+                    if (!inside_qualified_query && (argument->as<ASTSubquery>() || argument->as<ASTSelectWithUnionQuery>()))
+                    {
+                        /// The query of `view`. A reference to a common table expression is not a table, so the common
+                        /// table expressions are expanded first, as for the query of a view (see `InterpreterCreateQuery`).
+                        ApplyWithSubqueryVisitor::visit(argument, context->getSettingsRef()[Setting::max_expanded_ast_elements].value);
+                        AddDefaultDatabaseVisitor visitor(context, current_database);
+                        visitor.visit(argument);
+                        /// The visitor does not qualify `loop(t)`.
+                        qualifyTablesOfTarget(argument, context, /* is_table_function_position = */ false, /* inside_qualified_query = */ true);
+                        continue;
+                    }
+
+                    /// A table function as an argument, also as the value of a named argument (`database = f(...)`).
+                    auto * named_argument = argument->as<ASTFunction>();
+                    if (named_argument && named_argument->name == "equals" && named_argument->arguments
+                        && named_argument->arguments->children.size() == 2)
+                        qualifyTablesOfTarget(
+                            named_argument->arguments->children[1], context, /* is_table_function_position = */ true, inside_qualified_query);
+                    else
+                        qualifyTablesOfTarget(argument, context, /* is_table_function_position = */ true, inside_qualified_query);
+                }
+            }
+            return;
+        }
+    }
+
+    const auto * table_expression = ast->as<ASTTableExpression>();
+    for (auto & child : ast->children)
+        qualifyTablesOfTarget(
+            child, context, /* is_table_function_position = */ table_expression && child.get() == table_expression->table_function.get(),
+            inside_qualified_query);
 }
 
 void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const
@@ -271,13 +386,18 @@ void TableFunctionRemote::throwIfRowPolicyFiltersTableOrItsSources(
         auto row_policy_filter = context->getRowPolicyFilter(
             table_id.database_name, table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
         if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-            throwRowPolicyFiltersTable(table_id, function_name);
+            throwRowPolicyFiltersTable(table_id, function_name, context);
         return;
     }
 
     /// Also the policies of the tables that an `Alias` reads, see `IStorage::getUnderlyingStorages`.
     if (getEffectiveRowPolicyFilter(*storage, table_id, context))
-        throwRowPolicyFiltersTable(table_id, function_name);
+        throwRowPolicyFiltersTable(table_id, function_name, context);
+
+    /// The tables that an `Alias` reads are followed in their turn, e.g. an `Alias` of a view.
+    for (const auto & underlying : storage->getUnderlyingStorages())
+        if (underlying)
+            throwIfRowPolicyFiltersTableOrItsSources(underlying->getStorageID(), function_name, context, visited);
 
     /// The tables that the table reads are read with the credentials of the function as well.
     const String engine = storage->getName();
@@ -312,8 +432,16 @@ void TableFunctionRemote::throwIfRowPolicyFiltersTablesOfMerge(
                     StorageID(iterator->databaseName(), iterator->name()), function_name, context, visited);
 }
 
-void TableFunctionRemote::throwRowPolicyFiltersTable(const StorageID & table_id, const String & function_name)
+void TableFunctionRemote::throwRowPolicyFiltersTable(const StorageID & table_id, const String & function_name, const ContextPtr & context)
 {
+    /// E.g. `merge` matches the tables whatever the user may see, and the names of the others must not be disclosed.
+    if (!context->getAccess()->isGranted(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot create a table with the table function `{}` because a row policy applies to a table that it reads. "
+            "A query to the table can read with the credentials of the function the rows that the policy hides",
+            function_name);
+
     throw Exception(
         ErrorCodes::ACCESS_DENIED,
         "Cannot create a table over {} with the table function `{}` because a row policy applies to it. "
@@ -340,7 +468,7 @@ void TableFunctionRemote::throwIfRowPolicyRestrictsUser(const String & function_
 bool TableFunctionRemote::hasLocalShard() const
 {
     chassert(cluster);
-    return std::ranges::any_of(cluster->getShardsInfo(), [](const auto & shard) { return shard.isLocal(); });
+    return clusterHasLocalShard(*cluster);
 }
 
 void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context)
