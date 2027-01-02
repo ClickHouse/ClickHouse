@@ -854,10 +854,11 @@ def test_rest_catalog_table_on_a_native_gcs_disk(started_cluster):
         )
 
         # The key pair stands in for credentials, which the disk supplies instead.
+        # With `snapshot_loading_mode = 'refs'` a query reads the metadata file from the bucket.
         node.query(
             "CREATE DATABASE gcs_catalog ENGINE = DataLakeCatalog("
             f"'http://localhost:{REST_CATALOG_PORT}/v1', 'unused-key', 'unused-secret') "
-            "SETTINGS catalog_type = 'rest', warehouse = 'warehouse', disk = 'gcs_catalog_disk'"
+            "SETTINGS catalog_type = 'rest', warehouse = 'warehouse', disk = 'gcs_catalog_disk', snapshot_loading_mode = 'refs'"
         )
 
         assert (

@@ -80,7 +80,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def reply(self, code, payload=b"", headers=None):
-        self.send_response(code)
+        # Without the `Date` header. If it differs from the clock of ClickHouse (the `clock offset` CI job shifts only the latter),
+        # the AWS SDK repeats a refused request with the same credentials, and the test counts the requests.
+        self.send_response_only(code)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(payload)))

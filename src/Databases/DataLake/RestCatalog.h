@@ -214,7 +214,7 @@ protected:
 
     Poco::URI::QueryParameters createParentNamespaceParams(const std::string & base_namespace) const;
 
-    /// ClickHouse reads snapshots from the metadata file, so the load-table response needs only the referenced ones.
+    /// In the `refs` mode ClickHouse reads snapshots from the metadata file, so the response needs only the referenced ones.
     Poco::URI::QueryParameters getLoadTableParams(const Config & config) const;
 
     using StopCondition = std::function<bool(const std::string & namespace_name)>;
