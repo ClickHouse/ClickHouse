@@ -244,13 +244,14 @@ public:
     /// whose steps follow in the same array.
     JSONBuilder::ItemPtr explainPlanSteps(const ExplainPlanOptions & options) const;
 
+    /// `parent_settings` is set for a plan drawn below a step of another plan. Only the pretty form uses it.
     void explainPlan(
         WriteBuffer & buffer,
         const ExplainPlanOptions & options,
         size_t offset = 0,
         size_t max_description_length = 0,
         const PrettyNamesPerPlan * precomputed_pretty_names = nullptr,
-        const std::string & parent_tree_prefix = "",
+        ExplainFormatSettings * parent_settings = nullptr,
         bool is_last_child_plan = true,
         AnalyzeStepsStats * steps_to_stats = nullptr) const;
 

@@ -404,7 +404,9 @@ By default, `explain_query_plan_default = 'pretty'`, so `actions`, `compact`, an
 
 Prior to ClickHouse 26.7 the defaults for `actions`, `compact`, and `pretty` were `0`. You can still get that output by setting `explain_query_plan_default = 'legacy'` (globally or in per-query `SETTINGS`), or by setting `compatibility` to any version older than `26.7`.
 
-The `json` and `distributed` options do not enable the `pretty` defaults (`actions`, `compact`, and `pretty`), even when `explain_query_plan_default = 'pretty'`. To include action details in their output, set `actions = 1` manually.
+The `json` option does not enable the `pretty` defaults (`actions`, `compact`, and `pretty`), even when `explain_query_plan_default = 'pretty'`. To include action details in its output, set `actions = 1` manually.
+
+Since version 27.1, `distributed = 1` uses the `pretty` defaults too.
 </Note>
 
 Example:
@@ -709,7 +711,13 @@ Expression ((Project names + Projection))
 With `distributed` = 1, the output includes not only the local query plan but also the query plans that will be executed on remote nodes. This is useful for analyzing and debugging distributed queries.
 
 <Note>
-`distributed` is rendered only in the legacy (non-`pretty`) form, because the `pretty` output does not integrate the remote shard plans into the plan tree. For this reason, enabling `distributed` automatically disables the `pretty` defaults (`actions`, `compact`, and `pretty`), regardless of `explain_query_plan_default`. You can still set `actions=1` manually. The `distributed` option is also not supported together with `json`.
+Since version 27.1, the plans of the remote nodes are drawn as branches of the plan tree. In earlier versions, `distributed = 1` printed the plan with indentation by default.
+
+An `Output:` line above such a branch shows the columns that the remote plan returns, if they differ from the columns of the step.
+
+To get the old form, set `explain_query_plan_default = 'legacy'`.
+
+The `distributed` option is not supported together with `json`.
 </Note>
 
 Example with distributed table:
@@ -718,16 +726,19 @@ Example with distributed table:
 EXPLAIN distributed=1 SELECT * FROM remote('127.0.0.{1,2}', numbers(2)) WHERE number = 1;
 ```
 
-```sql
+```text
+Output: number
+
 Union
-  Expression ((Project names + (Projection + (Change column names to column identifiers + (Project names + Projection)))))
-    Filter ((WHERE + Change column names to column identifiers))
-      ReadFromSystemNumbers
-  Expression ((Project names + (Projection + Change column names to column identifiers)))
-    ReadFromRemote (Read from remote replica)
-      Expression ((Project names + Projection))
-        Filter ((WHERE + Change column names to column identifiers))
-          ReadFromSystemNumbers
+├──Filter ((WHERE + Change column names to column identifiers))
+│  │  Filter column: number = 1
+│  └──ReadFromSystemNumbers
+│        Output: number
+└──ReadFromRemote (Read from remote replica)
+   └──Filter ((WHERE + Change column names to column identifiers))
+      │  Filter column: number = 1
+      └──ReadFromSystemNumbers
+            Output: number
 ```
 
 Example with parallel replicas:
@@ -735,21 +746,36 @@ Example with parallel replicas:
 ```sql
 SET enable_parallel_replicas = 2, max_parallel_replicas = 2, cluster_for_parallel_replicas = 'default';
 
-EXPLAIN distributed=1 SELECT sum(number) FROM test_table GROUP BY number % 4;
+EXPLAIN distributed=1, description=0 SELECT sum(number) FROM test_table GROUP BY number % 4;
 ```
 
-```sql
-Expression ((Project names + Projection))
-  MergingAggregated
-    Union
-      Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
-          ReadFromMergeTree (default.test_table)
-      ReadFromRemoteParallelReplicas
-        BlocksMarshalling
-          Aggregating
-            Expression ((Before GROUP BY + Change column names to column identifiers))
-              ReadFromMergeTree (default.test_table)
+```text
+Output: sum(number)
+
+MergingAggregated
+│  Keys: number MOD 4
+│  Aggregates: sum(number)
+│  Mode: memory-efficient
+└──Union
+   ├──Aggregating
+   │  │  Keys: number MOD 4
+   │  │  Aggregates: sum(number)
+   │  │  Skip merging: 0
+   │  └──ReadFromMergeTree
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: number
+   └──ReadFromParallelReplicas
+      │  Output: number MOD 4, sum(number)
+      └──BlocksMarshalling
+         └──Aggregating
+            │  Keys: number MOD 4
+            │  Aggregates: sum(number)
+            │  Skip merging: 0
+            └──ReadFromMergeTree
+                  Read type: Default
+                  Parts: 1 | Granules: 1
+                  Output: number
 ```
 
 In both examples, the query plan shows the complete execution flow including local and remote steps.

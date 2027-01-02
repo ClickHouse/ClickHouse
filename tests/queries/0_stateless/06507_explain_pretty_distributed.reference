@@ -1,0 +1,212 @@
+-- local and remote shard
+Output: number
+
+Union
+├──ReadFromSystemNumbers
+│     Output: number
+└──ReadFromRemote (Read from remote replica)
+   └──ReadFromSystemNumbers
+         Output: number
+-- the remote read is the root
+Output: k, count()
+
+ReadFromRemote (Read from remote replica)
+│  Output: number, count()
+└──Aggregating
+   │  Keys: number
+   │  Aggregates: count()
+   │  Skip merging: 0
+   └──ReadFromSystemNumbers
+         Output: number
+-- two remote shards
+Output: number, count()
+
+MergingAggregated
+│  Keys: number
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──ReadFromRemote (Read from remote replica)
+   ├──BlocksMarshalling
+   │  └──Aggregating
+   │     │  Keys: number
+   │     │  Aggregates: count()
+   │     │  Skip merging: 0
+   │     └──ReadFromSystemNumbers
+   │           Output: number
+   └──BlocksMarshalling
+      └──Aggregating
+         │  Keys: number
+         │  Aggregates: count()
+         │  Skip merging: 0
+         └──ReadFromSystemNumbers
+               Output: number
+-- two remote shards, the plan is sent instead of the query
+Output: number, count()
+
+MergingAggregated
+│  Keys: number
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──ReadFromRemote (Read from remote replica)
+   ├──Aggregating
+   │  │  Keys: number
+   │  │  Aggregates: count()
+   │  │  Skip merging: 0
+   │  └──ReadFromTableFunction
+   └──Aggregating
+      │  Keys: number
+      │  Aggregates: count()
+      │  Skip merging: 0
+      └──ReadFromTableFunction
+-- remote over remote
+Output: number
+
+ReadFromRemote
+├──ReadFromRemote
+│  ├──ReadFromSystemNumbers
+│  │     Output: number
+│  └──ReadFromSystemNumbers
+│        Output: number
+└──ReadFromRemote
+   ├──ReadFromSystemNumbers
+   │     Output: number
+   └──ReadFromSystemNumbers
+         Output: number
+-- details of the remote step
+Output: number
+
+ReadFromRemote (Read from remote replica)
+│  Header: number UInt64
+├──ReadFromSystemNumbers
+│     Header: number UInt64
+│     Output: number
+└──ReadFromSystemNumbers
+      Header: number UInt64
+      Output: number
+-- several replicas of one shard
+Output: sum(k)
+
+Expression
+└──Aggregating
+   └──Expression
+      └──ReadFromRemote
+         ├──Expression
+         │  └──ReadFromMergeTree
+         ├──Expression
+         │  └──ReadFromMergeTree
+         └──Expression
+            └──ReadFromMergeTree
+-- parallel replicas, the plan is sent
+Output: k, count()
+
+MergingAggregated
+│  Keys: k
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──Union
+   ├──Aggregating
+   │  │  Keys: k
+   │  │  Aggregates: count()
+   │  │  Skip merging: 0
+   │  └──ReadFromMergeTree
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: k
+   └──ReadFromParallelReplicas
+      └──BlocksMarshalling
+         └──Aggregating
+            │  Keys: k
+            │  Aggregates: count()
+            │  Skip merging: 0
+            └──ReadFromMergeTree
+                  Read type: Default
+                  Parts: 1 | Granules: 1
+                  Output: k
+-- parallel replicas, the query is sent
+Output: k, count()
+
+MergingAggregated
+│  Keys: k
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──Union
+   ├──Aggregating
+   │  │  Keys: k
+   │  │  Aggregates: count()
+   │  │  Skip merging: 0
+   │  └──ReadFromMergeTree
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: k
+   └──ReadFromRemoteParallelReplicas
+      ├──BlocksMarshalling
+      │  └──Aggregating
+      │     │  Keys: k
+      │     │  Aggregates: count()
+      │     │  Skip merging: 0
+      │     └──ReadFromMergeTree
+      │           Read type: Default
+      │           Parts: 1 | Granules: 1
+      │           Output: k
+      └──BlocksMarshalling
+         └──Aggregating
+            │  Keys: k
+            │  Aggregates: count()
+            │  Skip merging: 0
+            └──ReadFromMergeTree
+                  Read type: Default
+                  Parts: 1 | Granules: 1
+                  Output: k
+-- plans of the tables below a root step
+Output: id
+
+ReadFromMerge
+│  Output: id
+│  Output: materialize(id)
+├──ReadFromMemoryStorage
+│     Output: materialize(id)
+└──ReadFromMemoryStorage
+      Output: materialize(id)
+-- an expression on the remote shards
+Output: multiply(number, 2)
+
+ReadFromRemote (Read from remote replica)
+│  Output: number * 2
+├──ReadFromSystemNumbers
+│     Output: number
+└──ReadFromSystemNumbers
+      Output: number
+-- an expression on the remote shards, the plan is sent instead of the query
+Output: multiply(number, 2)
+
+ReadFromRemote (Read from remote replica)
+│  Output: number * 2
+├──ReadFromTableFunction
+└──ReadFromTableFunction
+-- different expressions in the tables of merge
+Output: k
+
+Sorting (Sorting for ORDER BY)
+│  Sort description: k ASC
+└──ReadFromMerge
+   │  Output: k
+   │  Output: materialize(id + 1)
+   ├──ReadFromMemoryStorage
+   │     Output: id
+   │  Output: materialize(id * 2)
+   └──ReadFromMemoryStorage
+         Output: id
+-- the same expression and name in a view and in the query
+Output: id + 1
+
+ReadFromSealedView (default.v_sealed)
+│  Output: id + 1
+└──ReadFromMemoryStorage
+      Output: id + 1
+-- the old form
+Union
+  Expression
+    ReadFromSystemNumbers
+  ReadFromRemote
+    Expression
+      ReadFromSystemNumbers

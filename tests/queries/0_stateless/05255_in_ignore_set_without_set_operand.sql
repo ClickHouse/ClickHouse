@@ -114,7 +114,7 @@ SELECT countIf(explain ILIKE '%Filter column: greater(%') > 1 FROM (
     EXPLAIN actions = 1, distributed = 1
     SELECT count() FROM (SELECT * FROM remote('127.0.0.1', currentDatabase(), t_in_ignore_set)) WHERE x > 7
 )
-SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
+SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0, explain_query_plan_default = 'legacy';
 
 -- Declining the whole predicate whenever it contains an `IgnoreSet` call would pass every arm above
 -- while silently stopping pushdown for such filters. When only that conjunct is dropped, the
@@ -125,7 +125,7 @@ SELECT countIf(explain ILIKE '%Filter column: and(greater(%') > 1 FROM (
     SELECT count() FROM (SELECT * FROM remote('127.0.0.1', currentDatabase(), t_in_ignore_set))
     WHERE x > 7 AND inIgnoreSet(x, (1, 2))
 )
-SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
+SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0, explain_query_plan_default = 'legacy';
 
 -- A plan shipped to a shard is serialized, and the receiver rebuilds each function node from the
 -- children it actually has, rejecting a node whose stored result type disagrees. Every read at

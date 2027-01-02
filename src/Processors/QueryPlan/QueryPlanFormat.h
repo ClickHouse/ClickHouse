@@ -73,6 +73,10 @@ struct ExplainFormatSettings
     WriteBuffer & out;
     std::string header_prefix;
     std::string detail_prefix;
+    /// The tree prefix of the plans drawn below the current step. Set only in the pretty form.
+    std::string child_plan_prefix = {};
+    /// The last `Output:` line of the plans below the current step. Starts with the columns of the step itself.
+    std::string child_plan_output = {};
     size_t offset = 0;
     const size_t base_indent = 2;
     const char indent_char = ' ';
@@ -95,6 +99,9 @@ namespace QueryPlanFormat
 
     String trimColumnIdentifier(std::string_view name);
     void formatOutputColumns(const PrettyColumnNameMap & pretty_names, WriteBuffer & out, const IQueryPlanStep & step, const String & prefix);
+    /// Prints the `Output:` line of a plan drawn below a step of another plan, unless it repeats `child_plan_output`.
+    /// The compact form does not draw `Expression` steps, so this line is the only place for what they calculate.
+    void formatChildPlanOutput(ExplainFormatSettings & parent_settings, const String & output);
     /// Input column lists of a join as metric groups, appended to its EXPLAIN ANALYZE report.
     VectorWithMemoryTracking<MetricGroup> collectJoinInputColumns(const JoinStep & step);
     /// The same input column lists rendered as text for EXPLAIN PLAN, in the format of the report groups.

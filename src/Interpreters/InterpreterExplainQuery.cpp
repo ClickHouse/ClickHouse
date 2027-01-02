@@ -1232,7 +1232,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             if (ast_settings)
                 for (const auto & change : ast_settings->as<ASTSetQuery &>().changes)
                 {
-                    if (change.name != "json" && change.name != "distributed")
+                    if (change.name != "json")
                         continue;
                     if (change.value.getType() == Field::Types::UInt64 && change.value.safeGet<UInt64>() != 0)
                         pretty_version = false;
@@ -1670,7 +1670,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             0,
             query_context->getSettingsRef()[Setting::query_plan_max_step_description_length],
             &precomputed_pretty_names,
-            "",
+            nullptr,
             false,
             &steps_to_stats);
         }

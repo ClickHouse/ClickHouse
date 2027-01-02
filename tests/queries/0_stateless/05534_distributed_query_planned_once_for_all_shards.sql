@@ -35,7 +35,8 @@ SELECT countIf(explain LIKE '%Filter column: greater(%') FROM
 (
     EXPLAIN actions = 1, distributed = 1
     SELECT * FROM (SELECT number AS key FROM remote('127.0.0.{2..5}', numbers(10))) WHERE key > 1
-);
+)
+SETTINGS explain_query_plan_default = 'legacy';
 
 SELECT 'grouping';
 SELECT key, grouping(key) AS g, count() FROM dist GROUP BY GROUPING SETS ((key), ()) ORDER BY g, key;

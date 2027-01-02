@@ -159,6 +159,15 @@ namespace QueryPlanFormat
         out << '\n';
     }
 
+    void formatChildPlanOutput(ExplainFormatSettings & parent_settings, const String & output)
+    {
+        if (!parent_settings.compact || output == parent_settings.child_plan_output)
+            return;
+
+        parent_settings.out << parent_settings.child_plan_prefix << "│  " << output;
+        parent_settings.child_plan_output = output;
+    }
+
     static PrettyColumnName formatFilterPretty(
         const ActionsDAG & dag,
         const String & column_name,

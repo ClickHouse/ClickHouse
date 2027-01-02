@@ -1227,16 +1227,72 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
     }
 }
 
+using ExplainTexts = VectorWithMemoryTracking<ColumnPtr>;
+
+/// One text per plan: a server returns its plan in one block, and several replicas of a shard can answer in one pipe.
+static ExplainTexts readExplainTexts(Pipes pipes)
+{
+    ExplainTexts texts;
+    for (auto & pipe : pipes)
+    {
+        QueryPipeline pipeline(std::move(pipe));
+        PullingPipelineExecutor executor(pipeline);
+
+        Chunk chunk;
+        while (executor.pull(chunk))
+        {
+            if (chunk.hasColumns() && chunk.hasRows())
+                texts.push_back(chunk.getColumns().front());
+        }
+    }
+    return texts;
+}
+
+static void formatExplainTextsPretty(IQueryPlanStep::FormatSettings & settings, const ExplainTexts & texts)
+{
+    for (size_t i = 0; i < texts.size(); ++i)
+    {
+        const auto & lines = *texts[i];
+        const bool is_last = i + 1 == texts.size();
+
+        /// The `Output:` header, which an empty line separates from the steps.
+        size_t first_row = 0;
+        if (lines.getDataAt(0).starts_with("Output: "))
+        {
+            String output;
+            size_t row = 0;
+            for (; row < lines.size() && !lines.getDataAt(row).empty(); ++row)
+                output.append(lines.getDataAt(row)).append("\n");
+            if (row < lines.size())
+            {
+                QueryPlanFormat::formatChildPlanOutput(settings, output);
+                first_row = row + 1;
+            }
+        }
+
+        for (size_t row = first_row; row < lines.size(); ++row)
+        {
+            settings.out << settings.child_plan_prefix;
+            if (row == first_row)
+                settings.out << (is_last ? "└──" : "├──");
+            else
+                settings.out << (is_last ? "   " : "│  ");
+            settings.out << lines.getDataAt(row) << '\n';
+        }
+    }
+}
+
 void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
     auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
     ClusterProxy::SelectStreamFactory::Shards used_shards;
+    VectorWithMemoryTracking<const QueryPlan *> plans;
 
     for (const auto & shard : shards)
     {
         if (shard.query_plan)
         {
-            shard.query_plan->explainPlan(settings.out, options, settings.offset / std::max<size_t>(settings.base_indent, 1) + 1);
+            plans.push_back(shard.query_plan.get());
         }
         else
         {
@@ -1246,7 +1302,25 @@ void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const Ex
         }
     }
 
-    formatExplain(settings, addPipes(used_shards, header, /*tracker=*/nullptr));
+    /// Read before anything is printed: whether a plan is the last child depends on the plans after it.
+    ExplainTexts texts;
+    if (settings.pretty)
+        texts = readExplainTexts(addPipes(used_shards, header, /*tracker=*/nullptr));
+
+    for (size_t i = 0; i < plans.size(); ++i)
+        plans[i]->explainPlan(
+            settings.out,
+            options,
+            settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
+            /*max_description_length=*/ 0,
+            /*precomputed_pretty_names=*/ nullptr,
+            &settings,
+            /*is_last_child_plan=*/ i + 1 == plans.size() && texts.empty());
+
+    if (settings.pretty)
+        formatExplainTextsPretty(settings, texts);
+    else
+        formatExplain(settings, addPipes(used_shards, header, /*tracker=*/nullptr));
 }
 
 void ReadFromRemote::describeDistributedPipeline(FormatSettings & settings, bool distributed)
@@ -1491,12 +1565,21 @@ void ReadFromParallelRemoteReplicasStep::describeDistributedPlan(FormatSettings 
 
     if (query_plan)
     {
-        query_plan->explainPlan(settings.out, options, settings.offset / std::max<size_t>(settings.base_indent, 1) + 1);
+        query_plan->explainPlan(
+            settings.out,
+            options,
+            settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
+            /*max_description_length=*/ 0,
+            /*precomputed_pretty_names=*/ nullptr,
+            &settings);
     }
     else
     {
-        auto explain_query = makeExplain(options, query_ast);
-        formatExplain(settings, addPipes(explain_query, header));
+        auto pipes = addPipes(makeExplain(options, query_ast), header);
+        if (settings.pretty)
+            formatExplainTextsPretty(settings, readExplainTexts(std::move(pipes)));
+        else
+            formatExplain(settings, std::move(pipes));
     }
 }
 

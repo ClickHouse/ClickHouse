@@ -380,7 +380,13 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
 
 void ReadFromParallelReplicasStep::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
-    query_plan->explainPlan(settings.out, options, settings.offset / std::max<size_t>(settings.base_indent, 1) + 1);
+    query_plan->explainPlan(
+        settings.out,
+        options,
+        settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
+        /*max_description_length=*/ 0,
+        /*precomputed_pretty_names=*/ nullptr,
+        &settings);
 }
 
 void ReadFromParallelReplicasStep::describeDistributedPipeline(FormatSettings &, bool)

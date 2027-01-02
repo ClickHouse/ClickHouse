@@ -528,6 +528,8 @@ def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_
         "parallel_replicas_local_plan": 1,
         "parallel_replicas_plan_based": parallel_replicas_plan_based,
         "query_plan_max_limit_for_top_k_optimization": 1000,
+        # `_remote_replicas_subplan` finds the nested plan by its indentation.
+        "explain_query_plan_default": "legacy",
     }
     for serialize in (0, 1):
         for opt in (0, 1):
