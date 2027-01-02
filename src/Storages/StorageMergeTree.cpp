@@ -4748,6 +4748,8 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(MutableDataPartsVect
         sleepForMilliseconds(200);
     } while (true);
 
+    transaction.setUndoRenamesOnRollback();
+
     /// `covered_parts` above is only the precommit selection: `commit` reacquires the parts lock and
     /// recomputes the covered set, so it is the only authoritative answer to "what was removed".
     /// Everything below -- and the clone to `detached/` made by the callers -- must use that answer,
@@ -5690,6 +5692,8 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
 
         Transaction dest_transaction(*dest_table_storage, txn.get());
         Transaction src_transaction(*this, txn.get());
+        dest_transaction.setUndoRenamesOnRollback();
+        src_transaction.setUndoRenamesOnRollback();
 
         DataPartsVector moved_out_parts;
         bool src_empty_parts_renaming = false;
