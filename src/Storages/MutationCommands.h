@@ -125,6 +125,10 @@ struct MutationCommand
     /// We need just clear column, not drop from metadata.
     bool clear = false;
 
+    /// For MODIFY COLUMN to a type with `Bool` that keeps the representation: the type to convert the stored values from.
+    /// It has `UInt8` in place of every `Bool`. Readers skip that conversion, so the mutation has to do it.
+    DataTypePtr convert_from_type = {};
+
     /// Column rename_to
     String rename_to = {};
 

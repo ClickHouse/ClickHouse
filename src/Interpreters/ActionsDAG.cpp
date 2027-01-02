@@ -3206,7 +3206,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
         }
 
         /// Add CAST function to convert into result type if needed.
-        if (!res_elem.type->equals(*dst_node->result_type))
+        if (!isIdentityConversion(*dst_node->result_type, *res_elem.type))
         {
             auto string_type = make_intrusive<DataTypeString>();
             auto type_name = res_elem.type->getName();

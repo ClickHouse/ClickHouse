@@ -26,6 +26,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Utils.h>
 #include <Disks/SingleDiskVolume.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -738,6 +739,9 @@ static NameSet collectIndicesRebuiltByMutation(
 
             if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 type_changed_columns.insert(command.column_name);
+
+            if (command.convert_from_type)
+                updated_columns.insert(command.column_name);
         }
 
         if (command.type == MutationCommand::Type::DROP_COLUMN && command.clear)
@@ -965,6 +969,22 @@ static void splitAndModifyMutationCommands(
         if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch)
             columns_read_for_patch.insert(command.column_name);
 
+    auto add_modify_column = [&](const MutationCommand & command, const String & name_in_part)
+    {
+        auto & added = for_interpreter.emplace_back(command);
+        const auto part_column = part_columns.tryGetPhysical(name_in_part);
+        const auto table_column = table_columns.tryGetPhysical(command.column_name);
+        if (command.read_for_patch || !part_column || !table_column || !part_column->type->equals(*table_column->type))
+            return;
+
+        /// The type in the part does not tell whether the values are converted: a merge that ran before this mutation
+        /// has written them as they were under the new type.
+        auto from_type = replaceBoolWithUInt8(table_column->type);
+        if (convertsToBool(*from_type, *table_column->type)
+            && !part->storage.findBoolThatOrdersRows(*metadata_snapshot, command.column_name))
+            added.convert_from_type = std::move(from_type);
+    };
+
     if (haveMutationsOfDynamicColumns(part, commands, table_columns) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
         || part->getDataPartStorage().getType() != future_storage_type)
@@ -1034,7 +1054,7 @@ static void splitAndModifyMutationCommands(
                     || part->getSerializationInfos().isMissingColumn(name_in_part);
                 if (has_column || command.read_for_patch)
                 {
-                    for_interpreter.push_back(command);
+                    add_modify_column(command, name_in_part);
                     mutated_columns.insert(command.column_name);
                 }
             }
@@ -1420,7 +1440,7 @@ static void splitAndModifyMutationCommands(
                     || part->getSerializationInfos().isMissingColumn(name_in_part)
                     || command.read_for_patch)
                 {
-                    for_interpreter.push_back(command);
+                    add_modify_column(command, name_in_part);
                     for_file_renames.push_back(command);
                 }
             }
@@ -2502,6 +2522,12 @@ static NameToNameVector collectFilesForRenames(
         }
     }
 
+    /// The streams of a renamed column are moved or removed by its RENAME_COLUMN entry.
+    NameSet renamed_columns;
+    for (const auto & command : commands_for_renames)
+        if (command.type == MutationCommand::Type::RENAME_COLUMN)
+            renamed_columns.insert(command.column_name);
+
     const auto new_part_column_names = new_part->getColumns().getNameSet();
 
     /// Remove old data
@@ -2638,8 +2664,14 @@ static NameToNameVector collectFilesForRenames(
                 /// Remove files for streams that exist in source_part,
                 /// but were removed in new_part by MODIFY COLUMN or MATERIALIZE COLUMN from
                 /// type with higher number of streams (e.g. LowCardinality -> String).
-                auto old_streams = getStreamCounts(source_part, source_part->checksums, source_part->getColumns().getNames());
-                auto new_streams = getStreamCounts(new_part, source_part->checksums, source_part->getColumns().getNames());
+                Names columns_to_check;
+                for (const auto & name : source_part->getColumns().getNames())
+                    if (!renamed_columns.contains(name))
+                        columns_to_check.push_back(name);
+
+                auto old_streams = getStreamCounts(source_part, source_part->checksums, columns_to_check);
+                /// A renamed Nested field keeps the shared offsets stream under the same name.
+                auto new_streams = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
 
                 for (const auto & [old_stream, _] : old_streams)
                 {
@@ -5184,7 +5216,7 @@ static bool canSkipConversionToNullable(const MergeTreeDataPartPtr & part, const
     if (!to_nullable)
         return false;
 
-    if (!part_column->type->equals(*to_nullable->getNestedType()))
+    if (!isIdentityConversion(*part_column->type, *to_nullable->getNestedType()))
         return false;
 
     auto serialization = part->getSerialization(command.column_name);

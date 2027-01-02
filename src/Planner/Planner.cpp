@@ -763,9 +763,10 @@ static bool shouldReadFromQueryCacheForSubquery(
     return !mayBeInDistributedPlan(settings, select_query_options, query_context);
 }
 
-static void renameColumnsByPosition(QueryPlan & plan, const Block & header, const std::function<String(size_t)> & name_of)
+/// Keeps the types of the plan: they can differ from those of the union header in what `IDataType::equals` ignores.
+static void renameColumnsByPosition(QueryPlan & plan, const std::function<String(size_t)> & name_of)
 {
-    auto columns = header.getColumnsWithTypeAndName();
+    auto columns = plan.getCurrentHeader()->getColumnsWithTypeAndName();
     for (size_t i = 0; i < columns.size(); ++i)
     {
         columns[i].name = name_of(i);
@@ -790,7 +791,7 @@ static QueryPlan buildIntersectOrExceptDistinctAsJoin(
 
     /// The join addresses columns by name, and both arms have the names of the union header, possibly repeated.
     for (size_t arm = 0; arm < 2; ++arm)
-        renameColumnsByPosition(*query_plans[arm], header, [arm](size_t i) { return fmt::format("__set_operation_{}_{}", arm, i); });
+        renameColumnsByPosition(*query_plans[arm], [arm](size_t i) { return fmt::format("__set_operation_{}_{}", arm, i); });
 
     const auto & left_header = query_plans[0]->getCurrentHeader();
     const auto & right_header = query_plans[1]->getCurrentHeader();
@@ -835,7 +836,7 @@ static QueryPlan buildIntersectOrExceptDistinctAsJoin(
     QueryPlan result;
     result.unitePlans(std::move(join_step), std::move(query_plans));
     /// Back to the names that the set-operation step would output.
-    renameColumnsByPosition(result, header, [&header](size_t i) { return header.getByPosition(i).name; });
+    renameColumnsByPosition(result, [&header](size_t i) { return header.getByPosition(i).name; });
     return result;
 }
 

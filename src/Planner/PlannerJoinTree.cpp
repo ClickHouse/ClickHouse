@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/Utils.h>
 
 #include <Functions/FunctionFactory.h>
 
@@ -1914,7 +1915,7 @@ void pushOrderByIntoView(
             auto it = std::ranges::find(view_columns, col.getColumnName(), &NameAndTypePair::name);
             if (it == view_columns.end())
                 return;
-            if (!col.getColumnType()->equals(*it->type))
+            if (!isIdentityConversion(*it->type, *col.getColumnType()))
                 return;
 
             const auto & output_column = view_query->getProjection().getNodes()[it - view_columns.begin()];
@@ -2894,7 +2895,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                     continue;
                                 }
                                 auto it = inner_types.find(name);
-                                if (it == inner_types.end() || !view_columns.get(name).type->equals(*it->second))
+                                if (it == inner_types.end() || !isIdentityConversion(*it->second, *view_columns.get(name).type))
                                 {
                                     column_checks_passed = false;
                                     break;

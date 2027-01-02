@@ -1372,6 +1372,10 @@ public:
     /// If something is wrong, throws an exception.
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
+    /// Returns the key or version column that has a `Bool` and is the column `column_name` or its subcolumn. A mutation must not make
+    /// such a `Bool` 0 or 1: it does not sort the rows again, and an old part can have other bytes in it.
+    std::optional<String> findBoolThatOrdersRows(const StorageInMemoryMetadata & metadata, const String & column_name) const;
+
     /// the half of checkAlterIsPossible that depends only on metadata and settings, without the
     /// transient guards. lets a caller ask whether a command is eligible at all
     void checkAlterEligibility(const AlterCommands & commands, ContextPtr context, bool check_unfinished_mutation_reads = false) const;

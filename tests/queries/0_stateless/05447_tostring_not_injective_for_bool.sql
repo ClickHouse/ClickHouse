@@ -1,5 +1,5 @@
 -- `toString` renders every non-zero byte of a `Bool` as `true`, so it is not injective for it.
--- A `Bool` or a `SimpleAggregateFunction(f, Bool)` holds other bytes after `INSERT SELECT` of a `UInt8`.
+-- A `Bool` or a `SimpleAggregateFunction(f, Bool)` can hold other bytes, e.g. in the parts of older versions: here `reinterpret` makes them.
 
 DROP TABLE IF EXISTS t_saf;
 DROP TABLE IF EXISTS t_saf_max;
@@ -14,7 +14,7 @@ DROP TABLE IF EXISTS t_ctl;
 
 CREATE TABLE t_saf (k UInt8, b SimpleAggregateFunction(anyLast, Bool))
 ENGINE = AggregatingMergeTree ORDER BY (toString(b), k) SETTINGS index_granularity = 1;
-INSERT INTO t_saf SELECT number + 1, [toUInt8(2), 1, 0][number + 1] FROM numbers(3);
+INSERT INTO t_saf SELECT number + 1, reinterpret([toUInt8(2), 1, 0][number + 1], 'Bool') FROM numbers(3);
 
 SELECT 'saf bytes', arraySort(groupArray(reinterpretAsUInt8(b))) FROM t_saf;
 SELECT 'saf not in', (SELECT count() FROM t_saf WHERE b NOT IN (1)), (SELECT countIf(b NOT IN (1)) FROM t_saf);
@@ -41,7 +41,7 @@ INSERT INTO t_saf_part VALUES (1), (0);
 SELECT 'saf partition key not in', count() FROM t_saf_part WHERE b NOT IN (2);
 
 CREATE TABLE t_bool (k UInt8, b Bool) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_bool SELECT number, [toUInt8(2), 1, 0][number + 1] FROM numbers(3);
+INSERT INTO t_bool SELECT number, reinterpret([toUInt8(2), 1, 0][number + 1], 'Bool') FROM numbers(3);
 SELECT 'bool bytes', arraySort(groupArray(reinterpretAsUInt8(b))) FROM t_bool;
 SELECT 'bool group by', count() FROM (SELECT 1 FROM t_bool GROUP BY toString(b)) SETTINGS optimize_injective_functions_in_group_by = 1;
 SELECT 'bool uniq', uniqExact(toString(b)) FROM t_bool SETTINGS optimize_injective_functions_inside_uniq = 1;
@@ -51,18 +51,18 @@ INSERT INTO t_bool_key VALUES (true), (false);
 SELECT 'bool key not in', count() FROM t_bool_key WHERE b NOT IN (2);
 
 CREATE TABLE t_saf_nullable (k UInt8, b SimpleAggregateFunction(anyLast, Nullable(Bool))) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_saf_nullable SELECT number, [toNullable(toUInt8(2)), 1, 0][number + 1] FROM numbers(3);
+INSERT INTO t_saf_nullable SELECT number, toNullable(reinterpret([toUInt8(2), 1, 0][number + 1], 'Bool')) FROM numbers(3);
 SELECT 'saf nullable bytes', arraySort(groupArray(reinterpretAsUInt8(assumeNotNull(b)))) FROM t_saf_nullable;
 SELECT 'saf nullable group by', count() FROM (SELECT 1 FROM t_saf_nullable GROUP BY toString(b)) SETTINGS optimize_injective_functions_in_group_by = 1;
 
 CREATE TABLE t_saf_array (k UInt8, b SimpleAggregateFunction(anyLast, Array(Bool))) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_saf_array SELECT number, [[toUInt8(2)], [toUInt8(1)], [toUInt8(0)]][number + 1] FROM numbers(3);
+INSERT INTO t_saf_array SELECT number, [reinterpret([toUInt8(2), 1, 0][number + 1], 'Bool')] FROM numbers(3);
 SELECT 'saf array bytes', arraySort(groupArray(arrayMap(x -> reinterpretAsUInt8(x), b))) FROM t_saf_array;
 SELECT 'saf array group by', count() FROM (SELECT 1 FROM t_saf_array GROUP BY toString(b)) SETTINGS optimize_injective_functions_in_group_by = 1;
 
 CREATE TABLE t_array_saf (k UInt8, a Array(SimpleAggregateFunction(anyLast, Bool)))
 ENGINE = MergeTree ORDER BY (toString(a), k) SETTINGS index_granularity = 1;
-INSERT INTO t_array_saf SELECT number + 1, [[toUInt8(2)], [toUInt8(1)], [toUInt8(0)]][number + 1] FROM numbers(3);
+INSERT INTO t_array_saf SELECT number + 1, [reinterpret([toUInt8(2), 1, 0][number + 1], 'Bool')] FROM numbers(3);
 SELECT 'array saf bytes', arraySort(groupArray(arrayMap(x -> reinterpretAsUInt8(x), a))) FROM t_array_saf;
 SELECT 'array saf not in', count() FROM t_array_saf WHERE a NOT IN ([1]);
 

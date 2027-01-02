@@ -7,6 +7,8 @@
 namespace DB
 {
 
+class Block;
+
 /** Returns true if from_type can be safely cast to to_type.
   *
   * "Safely" means every value of from_type is representable in to_type, including NULL: a target that
@@ -41,6 +43,21 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
   * From type FixedString(3) to type String returns true.
   */
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
+
+/// Whether `to` has `Bool` (or `SimpleAggregateFunction(f, Bool)` with `f` returning `Bool`) where `from` has another type, so
+/// that the conversion maps nonzero to 1. This holds at any nesting level (`Array(UInt8)` to `Array(Bool)`) except inside a
+/// `JSON` typed path, a `Variant` alternative or an `AggregateFunction` state.
+bool convertsToBool(const IDataType & from, const IDataType & to);
+
+/// `type` with `UInt8` in place of every `Bool` that `convertsToBool` counts.
+DataTypePtr replaceBoolWithUInt8(const DataTypePtr & type);
+
+/// Whether a conversion from `from` to `to` can be skipped: `from.equals(to)`, which compares only the representation
+/// that `Bool` shares with `UInt8`, and not `convertsToBool(from, to)`.
+bool isIdentityConversion(const IDataType & from, const IDataType & to);
+
+/// The same for headers: `blocksHaveEqualStructure(from, to)` and an identity conversion at every position.
+bool isIdentityConversion(const Block & from, const Block & to);
 
 /** Returns the number type of the column that stores values of `type`,
   * or nullptr if that column is not a column of integers or floats.
