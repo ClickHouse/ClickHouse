@@ -67,6 +67,11 @@ bool tryEstimateWithStatistics(
     if (profile.selectivity_uses_default)
         return false;
 
+    /// Statistics that miss some of the selected rows say nothing about the rest.
+    for (const auto & [_, column_stats] : profile.column_stats)
+        if (column_stats.range_provenance.has(PartialStatisticsCoverage))
+            return false;
+
     const auto total_rows = estimator->getTotalRows();
     if (total_rows == 0)
         return false;
