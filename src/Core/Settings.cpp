@@ -8033,11 +8033,11 @@ The setting has no effect on tables in a catalog that writes the metadata files 
 )", 0, \
         {"26.12", std::numeric_limits<UInt64>::max(), 100, "New setting. Writes into Iceberg tables bound the `metadata-log`, which previously grew with every commit."}) \
     DECLARE(UInt64, iceberg_data_file_size_lower_threshold_compaction, 384_MiB, R"(
-Data files smaller than this are selected for compaction.
+Compaction compares this threshold with the total size of a run. The files written by one compaction merge form
+one run. Each file written by an insert forms its own run. In a sorted table, the files of a run cover consecutive
+ranges of the sort key.
 
-More precisely, it applies to sorted runs: the files written by the pieces of one compaction merge, which cover
-consecutive ranges of the sort key. A file not written by compaction is a run of one file. The runs of a partition smaller
-than this are merged with each other within the limits of a merge (`iceberg_compaction_max_bytes_to_merge`,
+Runs of a partition smaller than the threshold are merged with each other within the limits of a merge (`iceberg_compaction_max_bytes_to_merge`,
 `iceberg_compaction_max_rows_to_merge` and `iceberg_max_number_datafiles_to_compact`). The bigger runs of a table with a
 sort order are merged with each other by the merge selector of `MergeTree`, which merges the runs of similar size, so that
 the number of runs grows logarithmically with the amount of data. In a table without a sort order the bigger runs are not
@@ -8050,8 +8050,9 @@ see https://iceberg.apache.org/docs/1.5.2/configuration/.
         {"26.9", 10 * 1024 * 1024, 384 * 1024 * 1024, "Aligned with how the Iceberg `rewrite_data_files` procedure derives `min-file-size-bytes`: 0.75 of the target file size (512 MiB). Compaction now selects files below 384 MiB instead of below 10 MiB."}, \
         {"26.5", 10_MiB, 10_MiB, "New setting"}) \
     DECLARE(UInt64, iceberg_max_number_datafiles_to_compact, 100, R"(
-Max number of data files merged by one compaction merge of an Iceberg table, the same as `max_parts_to_merge_at_once` for `MergeTree`.
-A merge reads all its input files at once, so its memory grows with the number of inputs.
+Max number of input runs in one compaction merge of an Iceberg table, like `max_parts_to_merge_at_once` for `MergeTree`.
+Each merge writes one run and reads at most one file per input run at a time. Merging engines such as `ReplacingIceberg`
+and merges that apply position deletes count individual files.
 )", 0, \
         {"26.11", 1000, 100, "The same as `max_parts_to_merge_at_once` for `MergeTree`: a merge reads all its inputs at once, and the selection of merges keeps the candidate ranges of every partition."}, \
         {"26.5", 1000, 1000, "New setting"}) \
@@ -8061,9 +8062,8 @@ The same as `max_bytes_to_merge_at_max_space_in_pool` for `MergeTree`: when the 
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, the limit is lowered down to `max_bytes_to_merge_at_min_space_in_pool`
 (both from the `merge_tree` section of the config).
 The files of a partition that do not fit are merged by the next merges. Does not apply to a merge that applies position delete files.
-In a table with a sort order, it also limits the total size of the sorted runs merged together; such a merge is split into pieces by
-ranges of the sort key, of about twice `iceberg_data_file_size_lower_threshold_compaction` each, which write one file each, run in
-parallel and commit independently.
+In a table with a sort order, it also limits the total size of the sorted runs merged together. A merge writes as many files of
+`iceberg_compaction_max_bytes_in_data_file` as its data needs.
 )", 0, \
         {"26.11", 150_GiB, 150_GiB, "New setting. Limits the total size of the files of a compaction merge, the same way as `max_bytes_to_merge_at_max_space_in_pool` does for `MergeTree`."}) \
     DECLARE(UInt64, iceberg_compaction_max_rows_to_merge, std::numeric_limits<UInt64>::max(), R"(
@@ -8071,6 +8071,30 @@ Max total number of rows of the data files merged by one compaction merge of an 
 The files of a partition that do not fit are merged by the next merges. Does not apply to a merge that applies position delete files.
 )", 0, \
         {"26.11", std::numeric_limits<UInt64>::max(), std::numeric_limits<UInt64>::max(), "New setting. Restores the limit on the total number of rows of the files of a compaction merge, which was decided by `iceberg_compaction_max_rows_in_data_file` before."}) \
+    DECLARE(UInt64, iceberg_compaction_max_bytes_in_data_file, 512_MiB, R"(
+Max bytes of a data file written by a compaction merge of an Iceberg table. A merge writes as many output files as
+it needs to keep each of them within this size, instead of one file holding the whole output.
+
+The limit is compared against the size of the file written so far, that is, the compressed size, the same measure as
+`file_size_in_bytes` in the manifest and as `iceberg_data_file_size_lower_threshold_compaction`. A file can exceed it by
+what the writer still buffers, such as an incomplete Parquet row group and the ones being encoded. A vertical merge
+estimates the number of rows per group from the input sizes and can start a new file only between groups.
+
+With or without a sort key, each ordinary data merge replaces at least two input runs with one output run.
+Even if all of its files are smaller than `iceberg_data_file_size_lower_threshold_compaction`, a run cannot be
+merged again on its own. Merging engines such as `ReplacingIceberg` select individual files and always write
+one file per merge. A merge that applies position deletes consumes the delete files.
+
+The value is taken when the table loads its metadata, together with the other `iceberg_compaction_*` settings, so a later
+`OPTIMIZE` keeps the value of the query that loaded it. `ALTER TABLE ... MODIFY SETTING` reloads the metadata and applies at once.
+
+The default mirrors the documented default of the Iceberg table property `write.target-file-size-bytes` (512 MiB),
+see https://iceberg.apache.org/docs/1.5.2/configuration/.
+)", 0, \
+        {"27.1", std::numeric_limits<UInt64>::max(), 512 * 1024 * 1024, "Iceberg compaction uses the setting again to limit the size of each output file."}, \
+        {"26.11", 512 * 1024 * 1024, std::numeric_limits<UInt64>::max(), "The setting had no effect: a compaction merge of Iceberg data files wrote one output file, without a limit on its size."}, \
+        {"26.9", std::numeric_limits<UInt64>::max(), 512 * 1024 * 1024, "New setting for the max bytes of an iceberg data file produced by compaction, separate from the insert-time limit. The default is aligned with the documented default of the Iceberg table property `write.target-file-size-bytes` (512 MiB), see https://iceberg.apache.org/docs/1.5.2/configuration/. Previously compaction merged all eligible files of a partition into a single output file."}, \
+        {"26.7", std::numeric_limits<UInt64>::max(), std::numeric_limits<UInt64>::max(), "New setting for the max bytes of an iceberg data file produced by compaction, separate from the insert-time limit."}) \
     DECLARE(Bool, use_iceberg_metadata_files_cache, true, R"(
 If turned on, iceberg table function and iceberg storage may utilize the iceberg metadata files cache.
 
@@ -13427,8 +13451,6 @@ grouping lanes on the device as there are readers, up to eight.
     /** Obsolete settings which are kept around for compatibility reasons. They have no effect anymore. */ \
     MAKE_OBSOLETE(M, UInt64, iceberg_compaction_max_rows_in_data_file, std::numeric_limits<UInt64>::max(), \
         {"26.11", std::numeric_limits<UInt64>::max(), std::numeric_limits<UInt64>::max(), "Obsolete: a compaction merge of Iceberg data files writes one output file, without a limit on its size."}) \
-    MAKE_OBSOLETE(M, UInt64, iceberg_compaction_max_bytes_in_data_file, 512_MiB, \
-        {"26.11", 512 * 1024 * 1024, 512 * 1024 * 1024, "Obsolete: a compaction merge of Iceberg data files writes one output file, without a limit on its size."}) \
     MAKE_OBSOLETE(M, UInt64, iceberg_data_file_size_upper_threshold_compaction, 512_MiB * 9 / 5, \
         {"26.11", 512ULL * 1024 * 1024 * 9 / 5, 512ULL * 1024 * 1024 * 9 / 5, "Obsolete: compaction no longer splits big data files, because a compaction merge writes one output file without a limit on its size."}) \
     MAKE_OBSOLETE(M, UInt64, iceberg_compaction_commit_batch_size, 100, \

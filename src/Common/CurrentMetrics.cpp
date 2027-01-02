@@ -540,6 +540,7 @@
     M(SharedMergeTreeMinPartitions, "The minimum number of partitions registered in Keeper across all SharedMergeTree tables") \
     M(SharedMergeTreeMaxPartitions, "The maximum number of partitions registered in Keeper across all SharedMergeTree tables") \
     M(SharedMergeTreePartsUpdateLeaderLocksHeld, "Parts update leader locks held or being acquired by this replica, one per SharedMergeTree table where it is the leader") \
+    M(SharedMergeTreePartsUpdateElectionTables, "SharedMergeTree tables of this replica which take part in the parts update leader election, including the tables of the system database") \
     M(CacheWarmerBytesInProgress, "Total size of remote file segments waiting to be asynchronously loaded into filesystem cache.") \
     M(DistrCacheOpenedConnections, "Number of open connections to Distributed Cache") \
     M(DistrCacheSharedLimitCount, "Number of opened connections according to DistributedCache::ConnectionPool::SharedLimit") \

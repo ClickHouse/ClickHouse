@@ -2197,7 +2197,7 @@ Maximum number of replicas within one availability zone that may concurrently ho
 )", 0, \
         {"25.1", 2, 2, "Cloud sync"}) \
     DECLARE(Float, shared_merge_tree_parts_update_leader_tables_budget_factor, 2.0, R"(
-A replica does not take new parts update leader locks once it holds `factor * attached SharedMergeTree tables * shared_merge_tree_max_parts_update_leaders_per_az / active replicas in its AZ` of them. 0 disables the limit. Only available in ClickHouse Cloud.
+A replica does not take new parts update leader locks once it holds `factor * its SharedMergeTree tables * shared_merge_tree_max_parts_update_leaders_per_az / active replicas in its AZ` of them. The tables of the `system` database are counted as well. 0 disables the limit. Only available in ClickHouse Cloud.
 )", 0, \
         {"26.11", 0, 2.0, "New setting"}) \
     DECLARE(UInt64, shared_merge_tree_leader_update_period_seconds, 30, R"(

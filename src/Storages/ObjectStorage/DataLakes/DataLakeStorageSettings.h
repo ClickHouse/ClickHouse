@@ -171,11 +171,16 @@ only once it has run for two thirds of this time, so the queries shorter than th
 travel queries write their lease before they start reading. Set to 0 to make every query write its lease before it starts reading.
 )", DATABASE_AND_TABLE_SETTING) \
     DECLARE(UInt64, iceberg_max_number_datafiles_to_compact, 1000, R"(
-Per-table counterpart of the query-level setting of the same name: max number of data files merged by one compaction merge.
+Per-table counterpart of the query-level setting of the same name: max number of input runs in one compaction merge.
 Stored in the table definition, so it survives a server restart. Falls back to the query-level setting when not set explicitly.
 )", DATABASE_AND_TABLE_SETTING) \
     DECLARE(UInt64, iceberg_data_file_size_lower_threshold_compaction, 384_MiB, R"(
-Per-table counterpart of the query-level setting of the same name: data files smaller than this are selected for compaction.
+Per-table counterpart of the query-level setting of the same name: runs smaller than this are selected for compaction.
+Stored in the table definition, so it survives a server restart. Falls back to the query-level setting when not set explicitly.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(UInt64, iceberg_compaction_max_bytes_in_data_file, 512_MiB, R"(
+Target size in bytes of a data file produced by compaction. With or without a sort key, an ordinary data merge
+replaces at least two runs with one. Splitting that run into files cannot trigger another merge on its own.
 Stored in the table definition, so it survives a server restart. Falls back to the query-level setting when not set explicitly.
 )", DATABASE_AND_TABLE_SETTING) \
     DECLARE(UInt64, iceberg_compaction_max_bytes_to_merge, 150_GiB, R"(
@@ -223,7 +228,7 @@ A vertical merge writes the output file one Parquet row group at a time, and eac
 encoded into the output file as soon as it is gathered, so the merge keeps in memory one column of one row group instead of a block of every
 input. The size of a row group is `iceberg_compaction_parquet_row_group_size_bytes`, estimated from the uncompressed sizes of the column
 chunks in the Parquet footers of the input files, and at most `output_format_parquet_row_group_size` and
-`iceberg_compaction_vertical_merge_range_rows` rows.
+`iceberg_compaction_vertical_merge_range_rows` rows. `iceberg_compaction_vertical_merge_range_bytes` limits its size in memory.
 
 The merged sorting key and the sources of the rows for the whole merge are written to temporary storage. If their estimated size exceeds the
 remaining `max_temporary_data_on_disk_size` of the server or the unreserved space of the temporary volume, the merge is horizontal.
@@ -244,8 +249,18 @@ algorithm, see `iceberg_compaction_vertical_merge`.
 The maximal number of input rows in one output row group of a vertical compaction merge of this Iceberg table, including the rows that the
 merge removes in the `Replacing` and `Collapsing` modes, see `iceberg_compaction_vertical_merge`. Every gathered column of a row group reads the
 inputs again from the page of the first row of the row group, so smaller row groups read and decompress more. A row group keeps in memory
-the numbers of the input rows it reads, 8 bytes per row, and the sources of its rows, 1 byte per row. The row group derived from
-`iceberg_compaction_parquet_row_group_size_bytes` is not smaller than `merge_max_block_size` rows.
+the numbers of the input rows it reads, 8 bytes per row, and the sources of its rows, 1 byte per row. The byte limits
+`iceberg_compaction_parquet_row_group_size_bytes` and `iceberg_compaction_max_bytes_in_data_file` can lower the estimated
+row group size to `merge_max_block_size` rows.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(UInt64, iceberg_compaction_vertical_merge_range_bytes, 256_MiB, R"(
+The maximal estimated size in memory of one output row group of a vertical compaction merge of this Iceberg table: of its merged columns and
+the largest of its gathered columns, see `iceberg_compaction_vertical_merge`. A dictionary-encoded column can take much more memory than its
+size in the Parquet file, which `iceberg_compaction_parquet_row_group_size_bytes` limits. A lower value reduces the memory of a merge, but
+makes the row groups of such tables smaller. It can lower the row group size to `merge_max_block_size` rows. 0 means no limit.
+
+The estimate is the average over the input files, so a row group of larger values can exceed it. The size of strings is known only if the
+input files have the Parquet size statistics, as the files written by ClickHouse do, otherwise their encoded size is used.
 )", DATABASE_AND_TABLE_SETTING) \
     DECLARE(DatabaseDataLakeCatalogType, storage_catalog_type, DatabaseDataLakeCatalogType::NONE, "Catalog type", 0) \
     DECLARE(SecretString, storage_catalog_credential, "", "", 0)             \
@@ -268,7 +283,6 @@ the numbers of the input rows it reads, 8 bytes per row, and the sources of its 
     MAKE_OBSOLETE(M, Bool, delta_lake_read_schema_same_as_table_schema, false) \
     MAKE_OBSOLETE(M, Bool, allow_dynamic_metadata_for_data_lakes, true) \
     MAKE_OBSOLETE(M, UInt64, iceberg_compaction_max_rows_in_data_file, std::numeric_limits<UInt64>::max()) \
-    MAKE_OBSOLETE(M, UInt64, iceberg_compaction_max_bytes_in_data_file, 512_MiB) \
     MAKE_OBSOLETE(M, UInt64, iceberg_data_file_size_upper_threshold_compaction, 512_MiB * 9 / 5) \
     MAKE_OBSOLETE(M, UInt64, iceberg_compaction_commit_batch_size, 100)
 // clang-format on
