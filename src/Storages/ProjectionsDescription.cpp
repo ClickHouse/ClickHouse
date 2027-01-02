@@ -24,6 +24,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
@@ -52,6 +53,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <algorithm>
 #include <ranges>
@@ -66,6 +68,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_PROJECTION;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
@@ -141,6 +144,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.name = name;
     other.type = type;
     other.required_columns = required_columns;
+    other.stored_expressions = stored_expressions;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
     other.metadata = metadata;
@@ -355,6 +359,12 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     if (projection_definition->name.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name {} cannot contain a NUL byte", backQuote(projection_definition->name));
 
+    /// The maximum length of a file name (255) minus the longest affixes: `delete_tmp_<name>_<block number>.tmp_proj`.
+    static constexpr size_t max_name_length = 214;
+    if (mode == LoadingStrictnessLevel::CREATE && projection_definition->name.size() > max_name_length)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The max length of projection name is {}, current length is {}",
+            max_name_length, projection_definition->name.size());
+
     ProjectionDescription result;
     result.definition_ast = projection_definition->clone();
     result.name = projection_definition->name;
@@ -536,6 +546,10 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
 
+    /// A stored definition is not checked, so that the table still loads.
+    if (check_settings_of_query)
+        validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
+
     {
         ConvertToASTOptions ast_options;
         ast_options.fully_qualified_identifiers = false;
@@ -557,6 +571,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     if (is_aggregate || result.where_clause_ast)
     {
         result.sample_block = is_aggregate ? planner.getHeaderOfAggregateProjection() : planner.getHeaderOfNormalProjection();
+        result.stored_expressions = planner.getStoredExpressionNames();
 
         /// table columns first, as before
         if (!is_aggregate)
@@ -669,6 +684,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
+    setPartColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     /// `partition_key` is the parent's, and a read through this projection materializes the parent's
     /// partition values, so the produced key is derived from the parent's columns.

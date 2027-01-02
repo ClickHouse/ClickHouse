@@ -42,9 +42,11 @@ def started_cluster():
 ROWS_PER_FILE = 10
 
 
-def setup_consuming_table(started_cluster, node, table):
+def setup_consuming_table(started_cluster, node, table, additional_settings={}):
     files_path = f"{table}_data"
-    create_table(started_cluster, node, table, "unordered", files_path)
+    create_table(
+        started_cluster, node, table, "unordered", files_path, additional_settings=additional_settings
+    )
     create_mv(node, table, f"{table}_dst")
     return files_path
 
@@ -66,6 +68,12 @@ def assert_dst_count_stable(node, table, expected, seconds=5):
     while time.time() < deadline:
         assert int(node.query(f"SELECT count() FROM {table}_dst")) == expected
         time.sleep(1)
+
+
+def wait_consumption_paused(node, table):
+    """`PAUSE` lets a running cycle finish, and that cycle also takes files uploaded after the command.
+    A cycle that finds the table paused logs this line, and the cycles of one table do not overlap."""
+    node.wait_for_log_line(f"{table}.*Background consumption is stopped")
 
 
 PAUSE_AFTER_COMMIT_FAILPOINT = "object_storage_queue_pause_after_commit"
@@ -189,15 +197,18 @@ def test_azure_queue_system_stop_start(started_cluster):
 def test_system_pause_start_consuming(started_cluster):
     node = started_cluster.instances["instance"]
     table = f"s3queue_pause_{generate_random_string()}"
-    files_path = setup_consuming_table(started_cluster, node, table)
+    # Without the backoff, the poll that observes the pause comes in about a second instead of 31.
+    files_path = setup_consuming_table(started_cluster, node, table, {"polling_backoff_ms": 0})
 
     generate_random_files(started_cluster, files_path, count=5, start_ind=0)
     wait_dst_count(node, table, 5 * ROWS_PER_FILE)
 
     # PAUSE stops further activity: files added meanwhile are not processed.
     node.query(f"SYSTEM PAUSE {table}")
+    wait_consumption_paused(node, table)
     generate_random_files(started_cluster, files_path, count=5, start_ind=5)
-    assert_dst_count_stable(node, table, 5 * ROWS_PER_FILE)
+    # Longer than the 5 s between the polls of a paused table.
+    assert_dst_count_stable(node, table, 5 * ROWS_PER_FILE, seconds=8)
 
     node.query(f"SYSTEM START {table}")
     wait_dst_count(node, table, 10 * ROWS_PER_FILE)
@@ -614,15 +625,18 @@ def test_system_stop_all_background(started_cluster):
 def test_system_pause_all_background(started_cluster):
     node = started_cluster.instances["instance"]
     table = f"s3queue_pauseall_{generate_random_string()}"
-    files_path = setup_consuming_table(started_cluster, node, table)
+    # Without the backoff, the poll that observes the pause comes in about a second instead of 31.
+    files_path = setup_consuming_table(started_cluster, node, table, {"polling_backoff_ms": 0})
 
     generate_random_files(started_cluster, files_path, count=5, start_ind=0)
     wait_dst_count(node, table, 5 * ROWS_PER_FILE)
 
     # PAUSE ALL BACKGROUND halts polling for every streaming table.
     node.query("SYSTEM PAUSE ALL BACKGROUND")
+    wait_consumption_paused(node, table)
     generate_random_files(started_cluster, files_path, count=5, start_ind=5)
-    assert_dst_count_stable(node, table, 5 * ROWS_PER_FILE)
+    # Longer than the 5 s between the polls of a paused table.
+    assert_dst_count_stable(node, table, 5 * ROWS_PER_FILE, seconds=8)
 
     node.query("SYSTEM START ALL BACKGROUND")
     wait_dst_count(node, table, 10 * ROWS_PER_FILE)

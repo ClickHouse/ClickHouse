@@ -3000,6 +3000,14 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset, bo
                     new_it->second->reserve(size);
                 }
 
+                /// A dynamic path has exactly one value per row.
+                if (new_it->second->size() != i)
+                    throw Exception(
+                        native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
+                        "Path {} is present more than once in shared data at the row {}",
+                        path,
+                        i);
+
                 deserializeValueFromSharedData(shared_data_values, j, *new_it->second);
             }
             /// Situation when both values in dynamic path and shared data are non-NULL should not be possible

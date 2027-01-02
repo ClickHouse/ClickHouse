@@ -91,14 +91,15 @@ def test_no_ttl_merges_in_busy_pool(started_cluster):
     node1.query("DROP TABLE IF EXISTS test_ttl SYNC")
     node1.query("SYSTEM START TTL MERGES")
     node1.query(
-        "CREATE TABLE test_ttl (d DateTime, key UInt64, data UInt64) ENGINE = MergeTree() ORDER BY tuple() PARTITION BY key TTL d + INTERVAL 1 MONTH SETTINGS merge_with_ttl_timeout = 0, number_of_free_entries_in_pool_to_execute_mutation = 0"
+        "CREATE TABLE test_ttl (d DateTime, key UInt64, data UInt64) ENGINE = MergeTree() ORDER BY tuple() PARTITION BY key TTL d + INTERVAL 1 DAY SETTINGS merge_with_ttl_timeout = 0, number_of_free_entries_in_pool_to_execute_mutation = 0"
     )
 
     node1.query("SYSTEM STOP TTL MERGES")
 
+    # A day, not a month: near a month end, subtracting a month and adding it back can shift the date.
     for i in range(1, 7):
         node1.query(
-            f"INSERT INTO test_ttl SELECT now() - INTERVAL 1 MONTH + number - 1, {i}, number FROM numbers(5)"
+            f"INSERT INTO test_ttl SELECT now() - INTERVAL 1 DAY + number - 1, {i}, number FROM numbers(5)"
         )
 
     node1.query("ALTER TABLE test_ttl UPDATE data = data + 1 WHERE sleepEachRow(1) = 0")
