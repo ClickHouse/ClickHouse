@@ -302,6 +302,8 @@ public:
         std::vector<std::tuple<String, String, String>> old_detached_by_table;
     };
     PreparedDatabaseRename prepareDatabaseRenameDependencies(const String & from_database_name, const String & to_database_name);
+    /// The same for `EXCHANGE DATABASES`: the entries of the two databases swap their database names.
+    PreparedDatabaseRename prepareDatabaseExchangeDependencies(const String & first_database_name, const String & second_database_name);
     /// Does not allocate and does not throw.
     void commitDatabaseRenameDependencies(PreparedDatabaseRename & prepared) noexcept;
 
@@ -328,6 +330,10 @@ protected:
     std::vector<std::tuple<String, String, String>> findDetachedDependenciesByTable(
         const String & database_name, const String * table_name) const;
     void eraseDetachedDependenciesByTable(const String & database_name, const String * table_name);
+
+    /// Adds the entries recorded under `from_database_name` to `prepared`, renamed to `to_database_name`. The caller holds `mutex`.
+    void appendDatabaseRenameDependencies(
+        PreparedDatabaseRename & prepared, const String & from_database_name, const String & to_database_name);
 
     /// Replaces each entry found with the new value paired with it, see the implementation for why it does not throw.
     void replacePreparedDependencies(

@@ -598,7 +598,24 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery & rename,
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*other_db, new_name, getContext(), /*is_drop_database*/ false);
 
-        db->exchangeDatabase(getContext(), *other_db);
+        /// The metadata of both databases - the engine's own `CREATE DATABASE` and that of the attached and
+        /// detached tables - is exchanged along with the names, so the named-collection dependencies recorded
+        /// under each name must swap too, for the same reasons as for `RENAME DATABASE` below. Otherwise a
+        /// `DROP DATABASE` of one of the names later removes the entries of the metadata the other one now holds.
+        auto prepared_dependencies = NamedCollectionFactory::instance().prepareDatabaseExchangeDependencies(old_name, new_name);
+
+        try
+        {
+            db->exchangeDatabase(getContext(), *other_db);
+        }
+        catch (...)
+        {
+            /// As for `renameDatabase`, the dependencies follow the identities once they are published.
+            if (db->getDatabaseName() == new_name)
+                NamedCollectionFactory::instance().commitDatabaseRenameDependencies(prepared_dependencies);
+            throw;
+        }
+        NamedCollectionFactory::instance().commitDatabaseRenameDependencies(prepared_dependencies);
         return {};
     }
 

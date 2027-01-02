@@ -1138,7 +1138,28 @@ NamedCollectionFactory::PreparedDatabaseRename NamedCollectionFactory::prepareDa
     std::lock_guard lock(mutex);
 
     PreparedDatabaseRename prepared;
+    appendDatabaseRenameDependencies(prepared, from_database_name, to_database_name);
+    prepared.found.reserve(prepared.active.size());
+    return prepared;
+}
 
+NamedCollectionFactory::PreparedDatabaseRename NamedCollectionFactory::prepareDatabaseExchangeDependencies(
+    const String & first_database_name, const String & second_database_name)
+{
+    std::lock_guard lock(mutex);
+
+    /// Both directions are collected from the entries as they are now, before either is applied, so
+    /// that the commit swaps them: the entries moved to the second name are not taken for its own ones.
+    PreparedDatabaseRename prepared;
+    appendDatabaseRenameDependencies(prepared, first_database_name, second_database_name);
+    appendDatabaseRenameDependencies(prepared, second_database_name, first_database_name);
+    prepared.found.reserve(prepared.active.size());
+    return prepared;
+}
+
+void NamedCollectionFactory::appendDatabaseRenameDependencies(
+    PreparedDatabaseRename & prepared, const String & from_database_name, const String & to_database_name)
+{
     const auto & name_idx = dependencies.get<TableName>();
     for (const auto & dependency : name_idx)
     {
@@ -1154,7 +1175,6 @@ NamedCollectionFactory::PreparedDatabaseRename NamedCollectionFactory::prepareDa
             prepared.active.back().second.table_id.database_name = to_database_name;
         }
     }
-    prepared.found.reserve(prepared.active.size());
 
     /// (database name, table name, collection name), as in `detached_dependencies_by_table`.
     const auto renamed = findDetachedDependenciesByTable(from_database_name, nullptr);
@@ -1167,8 +1187,8 @@ NamedCollectionFactory::PreparedDatabaseRename NamedCollectionFactory::prepareDa
         });
     }
 
-    prepared.old_detached_by_collection.reserve(renamed.size());
-    prepared.old_detached_by_table.reserve(renamed.size());
+    prepared.old_detached_by_collection.reserve(prepared.old_detached_by_collection.size() + renamed.size());
+    prepared.old_detached_by_table.reserve(prepared.old_detached_by_table.size() + renamed.size());
     for (const auto & [database_name, table_name, collection_name] : renamed)
     {
         prepared.renamed_detached.by_collection.emplace(collection_name, to_database_name, table_name);
@@ -1176,8 +1196,6 @@ NamedCollectionFactory::PreparedDatabaseRename NamedCollectionFactory::prepareDa
         prepared.old_detached_by_collection.emplace_back(collection_name, database_name, table_name);
         prepared.old_detached_by_table.emplace_back(database_name, table_name, collection_name);
     }
-
-    return prepared;
 }
 
 void NamedCollectionFactory::commitDatabaseRenameDependencies(PreparedDatabaseRename & prepared) noexcept
@@ -1191,13 +1209,16 @@ void NamedCollectionFactory::commitDatabaseRenameDependencies(PreparedDatabaseRe
     /// here, excludes the table-level DDL that could add or remove the entries of the database meanwhile.
     replacePreparedDependencies(prepared.active, prepared.found);
 
-    /// `merge` moves the nodes without allocating, see `commitDetachedDependencies`.
-    detached_dependencies.merge(prepared.renamed_detached.by_collection);
-    detached_dependencies_by_table.merge(prepared.renamed_detached.by_table);
+    /// The old entries are erased before the renamed ones are moved in: for an `EXCHANGE`, the old keys of
+    /// one direction can be equal to the renamed keys of the other one (two detached tables with the same
+    /// name using the same collection), and these must survive.
     for (const auto & key : prepared.old_detached_by_collection)
         detached_dependencies.erase(key);
     for (const auto & key : prepared.old_detached_by_table)
         detached_dependencies_by_table.erase(key);
+    /// `merge` moves the nodes without allocating, see `commitDetachedDependencies`.
+    detached_dependencies.merge(prepared.renamed_detached.by_collection);
+    detached_dependencies_by_table.merge(prepared.renamed_detached.by_table);
 }
 
 bool NamedCollectionFactory::insertDetachedDependency(const String & collection_name, const String & database_name, const String & table_name)
