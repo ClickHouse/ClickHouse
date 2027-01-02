@@ -150,6 +150,7 @@ void SortCursorImpl::reset(const Columns & columns, UInt64 num_rows, IColumnPerm
     pos = 0;
     rows = num_rows;
     permutation = perm;
+    sort_prefix_limit = std::numeric_limits<size_t>::max();
 }
 
 SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const PositionalSortDescription & sort_description)
