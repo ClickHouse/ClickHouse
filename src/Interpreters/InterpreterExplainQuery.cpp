@@ -1153,6 +1153,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
         use_history = settings.use_history;
         result->ai_context = planning_context;
         planning_context->setQueryContext(planning_context);
+        planning_context->setSetting("use_query_condition_cache", false);
         planning_context->setAIUsageEstimator(std::make_shared<AIUsageEstimator>(settings.bytes_per_token, settings.output_tokens));
     }
     else

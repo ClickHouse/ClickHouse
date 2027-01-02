@@ -355,6 +355,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     {
         if (sql_security_type == SQLSecurityType::NONE || new_context->getUserID() != context->getUserID())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot expose inputs of a view running under different privileges");
+        new_context->setSetting("use_query_condition_cache", false);
         new_context->setAIUsageEstimator(std::move(estimator));
     }
 

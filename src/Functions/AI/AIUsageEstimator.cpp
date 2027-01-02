@@ -188,12 +188,10 @@ void AIUsageEstimator::add(const IFunctionAI & function, const FunctionBaseAI::A
     prefix.update(call.inputs_per_request);
 
     RequestGroup * request_group;
-    bool dependent;
     OutputLength length;
     {
         std::lock_guard lock(mutex);
         request_group = &groups[cache_key];
-        dependent = dependent_functions.contains(&function);
         length = output;
     }
 
@@ -251,7 +249,7 @@ void AIUsageEstimator::add(const IFunctionAI & function, const FunctionBaseAI::A
         counter.call.output_price = collection.price_per_million_output_tokens;
         counter.function = name;
     }
-    counter.depends_on_ai_result |= dependent;
+    counter.functions.insert(&function);
 
     counter.all.inputs += all.inputs;
     counter.all.requests += all.requests;
@@ -389,8 +387,10 @@ void AIUsageEstimator::insertEstimates(const Settings & settings, MutableColumns
         const Counter * counter;
         UInt64 rate;
         Totals sent;
-        bool uncertain;
+        bool dependent;
         Field completion;
+
+        bool uncertain() const { return dependent || (counter->call.result_cache && rate > 1); }
     };
     auto completion = [&](const Call & call, const Totals & totals) -> Field
     {
@@ -419,14 +419,16 @@ void AIUsageEstimator::insertEstimates(const Settings & settings, MutableColumns
             sent.requests = std::min(sent.requests, counter.all.requests);
             sent.input_tokens = std::min(sent.input_tokens, counter.all.input_tokens);
             sent.output_tokens = std::min(sent.output_tokens, counter.all.output_tokens);
-            const bool uncertain = counter.depends_on_ai_result || (call.result_cache && rate > 1);
+            bool dependent = false;
+            for (const auto * fn : counter.functions)
+                dependent |= dependent_functions.contains(fn);
             const auto tokens = completion(call, sent);
-            estimates.push_back({&counter, rate, sent, uncertain, tokens});
+            estimates.push_back({&counter, rate, sent, dependent, tokens});
             requests += sent.requests;
             input_tokens += sent.input_tokens;
             if (!tokens.isNull())
                 output_tokens += tokens.safeGet<UInt64>();
-            unknown_usage |= uncertain;
+            unknown_usage |= estimates.back().uncertain();
             unknown_output |= tokens.isNull();
         }
     }
@@ -450,7 +452,7 @@ void AIUsageEstimator::insertEstimates(const Settings & settings, MutableColumns
     const Field quota = unknown ? Field() : Field(static_cast<UInt8>(exceeds));
     std::ranges::sort(estimates, {}, [](const Estimate & e)
     {
-        return std::tie(e.counter->function, e.counter->call.model, e.counter->depends_on_ai_result);
+        return std::tie(e.counter->function, e.counter->call.model, e.dependent);
     });
     for (const auto & estimate : estimates)
     {
@@ -458,7 +460,7 @@ void AIUsageEstimator::insertEstimates(const Settings & settings, MutableColumns
         const auto & call = counter.call;
         const auto & sent = estimate.sent;
         const auto scenario_cost = cost(call, sent, estimate.completion);
-        const bool uncertain = estimate.uncertain || exceeds || unknown;
+        const bool uncertain = estimate.uncertain() || exceeds || unknown;
         const UInt64 unique = std::min(counter.unique_inputs, counter.all.inputs);
         const bool known_size = call.dimensions || counter.cached_inputs || (call.wave_size && (call.response_bytes || output.tokens));
 
@@ -471,10 +473,10 @@ void AIUsageEstimator::insertEstimates(const Settings & settings, MutableColumns
         insert("input_tokens", sent.input_tokens);
         insert("output_tokens", estimate.completion);
         insert("cost", uncertain ? Field() : scenario_cost);
-        insert("cost_without_reuse", counter.depends_on_ai_result ? Field() : cost(call, counter.all, completion(call, counter.all)));
+        insert("cost_without_reuse", estimate.dependent ? Field() : cost(call, counter.all, completion(call, counter.all)));
         insert("requests_without_reuse", counter.all.requests);
         insert("sample_rate", estimate.rate);
-        insert("depends_on_ai_result", static_cast<UInt8>(counter.depends_on_ai_result));
+        insert("depends_on_ai_result", static_cast<UInt8>(estimate.dependent));
         insert("estimated_eviction_misses", call.result_cache && known_size && estimate.rate == 1 ? Field(counter.evictions) : Field());
         insert("scenario_cost", uncertain ? scenario_cost : Field());
         insert("output_tokens_source", String(call.response_bytes ? (call.wave_size ? "response_size" : "embedding")

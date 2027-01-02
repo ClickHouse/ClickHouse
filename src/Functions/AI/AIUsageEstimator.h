@@ -89,7 +89,8 @@ private:
         UInt64 unique_inputs = 0;
         UInt64 cached_inputs = 0;
         UInt64 evictions = 0;
-        bool depends_on_ai_result = false;
+        /// A scalar subquery can contribute to this row before dependency analysis runs.
+        UnorderedSetWithMemoryTracking<const IFunctionAI *> functions;
 
         /// Only keys first seen in a different report row need a second set.
         HashSet<UInt128, UInt128TrivialHash, Grower> shared_inputs;

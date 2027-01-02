@@ -3562,6 +3562,7 @@ def test_explain_ai_dependencies(started_cluster):
     predicate = f"aiFilter(toString(number), 'is spam', {params})"
     embed = f"aiEmbed({{}}, '{unique_model()}', map('credentials', 'ai_embed'))"
     scalar = f"(SELECT {generate} FROM numbers(1))"
+    translated = f"aiTranslate('hello', 'German', {params})"
     other = ["aiClassify\t1", "aiGenerate\t0"]
     classify = f"aiClassify(toString(number), ['a', 'b'], {params})"
     for sql, expected in (
@@ -3569,6 +3570,7 @@ def test_explain_ai_dependencies(started_cluster):
         (f"SELECT {generate} FROM numbers(6) WHERE NOT {predicate}", ["aiFilter\t0", "aiGenerate\t1"]),
         (f"SELECT {embed.format(generate)} FROM numbers(6)", ["aiEmbed\t1", "aiGenerate\t0"]),
         (f"SELECT {embed.format(scalar)}", ["aiEmbed\t1", "aiGenerate\t0"]),
+        (f"SELECT (SELECT aiGenerate({translated}, {params}))", ["aiGenerate\t1", "aiTranslate\t0"]),
         (f"SELECT {classify} FROM (SELECT number FROM numbers(1000) LIMIT 1 BY {generate})", other),
         (f"SELECT {classify} FROM (SELECT DISTINCT number % 2 AS number, {generate} FROM numbers(10))", other),
         (f"SELECT {classify} FROM (SELECT number, {generate} FROM numbers(10) UNION DISTINCT SELECT 0, 'x')", other),
@@ -3598,6 +3600,11 @@ def test_explain_ai_cost(ai_prices):
     assert estimate() == ["1", "8", "\\N", "\\N"]
     instance.query("ALTER NAMED COLLECTION ai_prices SET price_per_million_input_tokens=1, price_per_million_output_tokens=2")
     assert estimate() == ["1", "8", "0.000017", "0.000136"]
+    assert int(run_with_cache(sql, "explain_ai_price_history", {"use_ai_call_result_cache": 0})["output_tokens"]) == 40
+    expected = explain_ai(sql, "output_tokens, cost, history_samples", "use_history=1")
+    assert expected == ["5", "0.000011", "1"]
+    row = json.loads(instance.query(f"EXPLAIN AI use_history=1 {sql} FORMAT JSONEachRow", settings=CACHE_ON))
+    assert (int(row["output_tokens"]), row["cost"], int(row["history_samples"])) == (5, 0.000011, 1)
     assert estimate(sql.replace("'ai_prices'", "'ai_prices', 'model', 'other'"))[2:] == ["\\N", "\\N"]
     settings = {"use_ai_call_result_cache": 0, "ai_function_max_api_calls_per_query": 1}
     cols = "cost, scenario_cost, would_exceed_quota"
@@ -3657,13 +3664,20 @@ def test_explain_ai_execution_boundaries(started_cluster):
         instance.query("GRANT AI FUNCTIONS ON *.* TO ai_other")
         instance.query("GRANT NAMED COLLECTION ON ai_mock TO ai_other")
         for mode in ("SQL SECURITY NONE", "DEFINER = ai_other SQL SECURITY DEFINER"):
-            instance.query(f"CREATE VIEW ai_unsafe {mode} AS {sql}")
-            assert "NOT_IMPLEMENTED" in instance.query_and_get_error("EXPLAIN AI SELECT * FROM ai_unsafe")
-            instance.query("DROP VIEW ai_unsafe")
+            instance.query(f"CREATE VIEW ai_view {mode} AS {sql}")
+            assert "NOT_IMPLEMENTED" in instance.query_and_get_error("EXPLAIN AI SELECT * FROM ai_view")
+            instance.query("DROP VIEW ai_view")
+        for mode in ("SQL SECURITY DEFINER", "SQL SECURITY INVOKER"):
+            instance.query(f"CREATE VIEW ai_view {mode} AS {sql}")
+            qid = unique_query_id("explain_ai_view")
+            result = instance.query("SELECT requests FROM (EXPLAIN AI SELECT * FROM ai_view)", query_id=qid)
+            assert result.strip() == "3"
+            assert int(get_profile_events(qid)["api_calls"]) == 0
+            instance.query("DROP VIEW ai_view")
         remote = sql.replace("numbers(3)", "remote('127.0.0.1:9000', system.numbers) LIMIT 3")
         assert "NOT_IMPLEMENTED" in instance.query_and_get_error(f"EXPLAIN AI {remote}", settings={"prefer_localhost_replica": 0})
     finally:
-        instance.query("DROP VIEW IF EXISTS ai_unsafe")
+        instance.query("DROP VIEW IF EXISTS ai_view")
         instance.query("DROP USER ai_other")
 
 
@@ -3698,6 +3712,32 @@ def test_explain_ai_merge_tree(started_cluster):
         assert int(get_profile_events(qid)["api_calls"]) == 0
     finally:
         instance.query("DROP TABLE explain_messages")
+
+
+def test_explain_ai_query_caches(started_cluster):
+    instance.query("CREATE TABLE ai_cache_rows (s String) ENGINE = MergeTree ORDER BY tuple()")
+    try:
+        instance.query("INSERT INTO ai_cache_rows VALUES ('x')")
+        params = "map('credentials', 'ai_embed', 'dimensions', '4')"
+        embed = f"aiEmbed(s, '{unique_model()}', {params})[2]"
+        similarity = f"aiSimilarity(s, 'xx', '{unique_model()}', {params})"
+        settings = {"use_query_condition_cache": 1, "optimize_move_to_prewhere": 0, "use_ai_call_result_cache": 0}
+        for predicate in (f"{embed} != 0", f"{similarity} > 0.8"):
+            sql = f"SELECT count() FROM ai_cache_rows WHERE {predicate}"
+            nested = f"SELECT ({sql} SETTINGS use_query_condition_cache=1)"
+            for select in (sql, nested):
+                assert explain_ai(select, "requests", settings=settings) == ["1"]
+            qid = unique_query_id("after_explain_ai")
+            assert instance.query(sql, settings=settings, query_id=qid).strip() == "1"
+            assert int(get_profile_events(qid)["api_calls"]) == 1
+
+        # A cached subquery result must not hide its calls from the estimator.
+        sql = f"SELECT sum(e) FROM (SELECT {embed} AS e FROM ai_cache_rows SETTINGS use_query_cache=1)"
+        settings = {"query_cache_nondeterministic_function_handling": "save", "use_ai_call_result_cache": 0}
+        instance.query(sql, settings=settings)
+        assert explain_ai(sql, "requests", settings=settings) == ["1"]
+    finally:
+        instance.query("DROP TABLE ai_cache_rows")
 
 
 def test_result_cache_key_covers_the_request(started_cluster):

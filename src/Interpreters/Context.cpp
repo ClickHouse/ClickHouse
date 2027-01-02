@@ -4630,6 +4630,9 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
     }
 
     disableQueryConditionCacheIfSaltChanged(*this, outer_query_condition_cache_salt, outer_uses_query_condition_cache);
+    /// A nested SETTINGS clause must not enable caching of predicates evaluated on AI stand-ins.
+    if (getAIUsageEstimator())
+        setSetting("use_query_condition_cache", false);
     return effective;
 }
 
@@ -6996,7 +6999,7 @@ void Context::setCanUseQueryResultCache(bool can_use_query_result_cache_)
 
 bool Context::getCanUseQueryResultCache() const
 {
-    return can_use_query_result_cache;
+    return can_use_query_result_cache && !getAIUsageEstimator();
 }
 
 void Context::setAsynchronousMetrics(AsynchronousMetrics * asynchronous_metrics_)
