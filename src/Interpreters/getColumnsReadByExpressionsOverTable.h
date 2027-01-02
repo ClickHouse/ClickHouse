@@ -16,6 +16,7 @@ namespace DB
 ///    right side of `IN` with the database, and `db.x` is the column `x` of a table named `db`, or the subcolumn `x` of a
 ///    column `db`, when there is no such table;
 ///  - an alias of the expression with the name of a column counts as that column (`prefer_column_name_to_alias`);
+///  - an `ALIAS` column counts together with the columns that its expression reads;
 ///  - the names in `columns_to_skip`, and their subcolumns, are left out.
 ///
 /// Note: `metadata` is null when this host does not have the table, or must not rely on its copy of it (`ON CLUSTER`:

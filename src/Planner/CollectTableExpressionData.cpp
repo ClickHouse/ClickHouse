@@ -75,7 +75,8 @@ public:
             if (select_added_columns)
             {
                 auto & index_hint_table_expression_data = planner_context->getOrCreateTableExpressionData(column_node->getColumnSource());
-                index_hint_table_expression_data.markColumnForAccessCheck(column_node->getColumnName());
+                for (const auto & column_name : collectReferencedColumnNames(node, column_node->getColumnSource()))
+                    index_hint_table_expression_data.markColumnForAccessCheck(column_name);
             }
             return;
         }
@@ -105,6 +106,12 @@ public:
 
         if (isAliasColumn(node))
         {
+            if (select_added_columns)
+            {
+                for (const auto & column_name : collectReferencedColumnNames(column_node->getExpression(), column_source_node))
+                    table_expression_data.markColumnForAccessCheck(column_name);
+            }
+
             /// Column is an ALIAS column with expression
             bool column_already_exists = table_expression_data.hasColumn(column_node->getColumnName());
             if (!column_already_exists)
@@ -121,7 +128,7 @@ public:
                     /// and cannot affect subqueries or other table expressions.
                     node = column_node->getExpression();
                     /// The visitor above has registered the expression's source columns as read but not selected, and the
-                    /// children walk that follows must not select them either: a grant on the ALIAS name is sufficient.
+                    /// children walk that follows must not select them either; their grants are checked as marked above.
                     inlined_alias_expressions.insert(node.get());
                     return;
                 }
@@ -289,7 +296,6 @@ private:
     /// Flag `select_added_columns` indicates if we should mark column as explicitly selected.
     /// For example, for table with columns (a Int32, b ALIAS a+1) and query SELECT b FROM table
     /// Column `b` is selected explicitly by user, but not `a` (that is also read though).
-    /// Distinguishing such columns is important for checking access rights for ALIAS columns.
     bool select_added_columns = true;
 
     /// True if we are traversing arguments of function "indexHint".

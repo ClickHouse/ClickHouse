@@ -9,7 +9,7 @@ ACCESS_DENIED
 -- 05 filter over alias of a denied column
 ACCESS_DENIED
 -- 06 filter over alias with alias grant
-1
+ACCESS_DENIED
 -- 07 filter over denied column with PREWHERE
 ACCESS_DENIED
 -- 08 filter over granted column

@@ -321,6 +321,7 @@ private:
         const StorageSnapshotPtr & storage_snapshot,
         const Names & required_column_names,
         Names & column_names_as_aliases,
+        Names & alias_source_column_names,
         bool & is_smallest_column_requested,
         Aliases & aliases,
         bool cast_drifted_columns,

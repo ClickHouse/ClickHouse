@@ -7,12 +7,15 @@
 #      query actually reads from the view, not every column the view body mentions;
 #      matches readImpl, which forwards the outer column list into its inner
 #      interpreter and lets the analyzer drop unreferenced columns.
+#   3. SQL SECURITY INVOKER: an ALIAS column of the distributed table also requires the
+#      grants on the columns its expression reads, with and without the pushdown.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
 user="user04257_${CLICKHOUSE_DATABASE}_$RANDOM"
+user_alias="user04257_alias_${CLICKHOUSE_DATABASE}_$RANDOM"
 db="${CLICKHOUSE_DATABASE}"
 
 ${CLICKHOUSE_CLIENT} --query "
@@ -132,11 +135,61 @@ ${CLICKHOUSE_CLIENT} \
         FROM (EXPLAIN SELECT id FROM ${db}.v04257_none);
     "
 
+# -------------------------------------------------------------------
+# Scenario 4: SQL SECURITY INVOKER over an ALIAS column of the
+# distributed table. The user holds SELECT on the whole local table,
+# so the shards cannot deny, and only the coordinator's checks on the
+# distributed table can: reading the ALIAS column needs SELECT(str).
+# -------------------------------------------------------------------
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE ${db}.t04257_alias_local (id UInt32, str String, sub_str String ALIAS substring(str, 1, 3))
+        ENGINE = MergeTree ORDER BY id;
+    INSERT INTO ${db}.t04257_alias_local (id, str) VALUES (1, '0123456');
+    CREATE TABLE ${db}.t04257_alias_dist AS ${db}.t04257_alias_local
+        ENGINE = Distributed(test_shard_localhost, currentDatabase(), t04257_alias_local);
+    CREATE VIEW ${db}.v04257_alias SQL SECURITY INVOKER
+        AS SELECT sub_str FROM ${db}.t04257_alias_dist;
+
+    CREATE USER ${user_alias};
+    GRANT SELECT ON ${db}.v04257_alias TO ${user_alias};
+    GRANT SELECT(sub_str) ON ${db}.t04257_alias_dist TO ${user_alias};
+    GRANT SELECT ON ${db}.t04257_alias_local TO ${user_alias};
+"
+
+read_alias_view()
+{
+    ${CLICKHOUSE_CLIENT} \
+        --user "${user_alias}" \
+        --query "
+            SET enable_parallel_replicas = 0;
+            SET prefer_localhost_replica = 0;
+            SET serialize_query_plan = 0;
+            SET optimize_trivial_view_pushdown_to_distributed = $1;
+            SELECT sub_str FROM ${db}.v04257_alias;
+        " 2>&1 | grep -o "Not enough privileges\|^[0-9]*$" | head -1
+}
+
+echo "=== INVOKER: ALIAS column without the grant on its source column ==="
+read_alias_view 1
+read_alias_view 0
+
+${CLICKHOUSE_CLIENT} --query "
+    GRANT SELECT(str) ON ${db}.t04257_alias_dist TO ${user_alias};
+"
+
+echo "=== INVOKER: ALIAS column with the grant on its source column ==="
+read_alias_view 1
+read_alias_view 0
+
 ${CLICKHOUSE_CLIENT} --query "
     DROP VIEW  IF EXISTS ${db}.v04257_invoker;
     DROP VIEW  IF EXISTS ${db}.v04257_invoker_subset;
     DROP VIEW  IF EXISTS ${db}.v04257_none;
+    DROP VIEW  IF EXISTS ${db}.v04257_alias;
     DROP TABLE IF EXISTS ${db}.t04257_dist;
     DROP TABLE IF EXISTS ${db}.t04257_local;
+    DROP TABLE IF EXISTS ${db}.t04257_alias_dist;
+    DROP TABLE IF EXISTS ${db}.t04257_alias_local;
     DROP USER  IF EXISTS ${user};
+    DROP USER  IF EXISTS ${user_alias};
 "

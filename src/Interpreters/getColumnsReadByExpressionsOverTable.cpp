@@ -360,6 +360,25 @@ bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context, bool
     });
 }
 
+/// Appends to `names` the columns that the expressions of the `ALIAS` columns among them read, transitively.
+static void addColumnsReadByAliasColumns(
+    Names & names, const StorageID & table_id, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+{
+    const auto & columns = metadata.getColumns();
+    NameSet visited_aliases;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        const auto column_default = columns.getDefault(names[i]);
+        if (!column_default || column_default->kind != ColumnDefaultKind::Alias || !visited_aliases.insert(names[i]).second)
+            continue;
+
+        if (mayReadAnyColumn({column_default->expression}, context))
+            names.append_range(columns.getAll().getNames());
+        else
+            names.append_range(filterColumnNamesWithMetadata(collectNames({column_default->expression}, table_id), table_id, metadata));
+    }
+}
+
 Names getColumnsReadByExpressionsOverTable(
     const ASTs & expressions,
     const StorageID & table_id,
@@ -371,6 +390,9 @@ Names getColumnsReadByExpressionsOverTable(
     Names names = metadata
         ? filterColumnNamesWithMetadata(collected, table_id, *metadata)
         : filterColumnNamesWithoutMetadata(collected, table_id, context);
+
+    if (metadata)
+        addColumnsReadByAliasColumns(names, table_id, *metadata, context);
 
     std::erase_if(names, [&](const String & name) { return isColumnOrSubcolumnOf(name, columns_to_skip); });
 
