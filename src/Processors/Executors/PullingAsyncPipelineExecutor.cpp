@@ -62,12 +62,12 @@ struct PullingAsyncPipelineExecutor::Data
     }
 };
 
-PullingAsyncPipelineExecutor::PullingAsyncPipelineExecutor(QueryPipeline & pipeline_) : pipeline(pipeline_)
+PullingAsyncPipelineExecutor::PullingAsyncPipelineExecutor(QueryPipeline & pipeline_, bool buffer_small_chunks) : pipeline(pipeline_)
 {
     if (!pipeline.pulling())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Pipeline for PullingAsyncPipelineExecutor must be pulling");
 
-    lazy_format = std::make_shared<LazyOutputFormat>(pipeline.output->getSharedHeader());
+    lazy_format = std::make_shared<LazyOutputFormat>(pipeline.output->getSharedHeader(), buffer_small_chunks);
     pipeline.complete(lazy_format);
 }
 
@@ -148,7 +148,15 @@ bool PullingAsyncPipelineExecutor::pull(Chunk & chunk, uint64_t milliseconds)
         });
     }
 
-    data->rethrowExceptionIfHas();
+    /// If many chunks can wait, those produced before an exception are returned first. `has_exception` is set after the last
+    /// chunk is in the queue, so it is checked before the queue.
+    auto rethrow_exception_if_has = [&](bool has_chunk)
+    {
+        if (data->has_exception && !(lazy_format->buffersSmallChunks() && (has_chunk || lazy_format->hasQueuedChunks())))
+            data->rethrowExceptionIfHas();
+    };
+
+    rethrow_exception_if_has(false);
 
     /// Throws when the time limit is exceeded with `timeout_overflow_mode = 'throw'`. With 'break' the partial result
     /// is returned as a success: the execution is cancelled with `CancelledByTimeout`, so the pipeline finishes on
@@ -181,7 +189,7 @@ bool PullingAsyncPipelineExecutor::pull(Chunk & chunk, uint64_t milliseconds)
     if (cancel_callback)
         cancel_callback();
 
-    data->rethrowExceptionIfHas();
+    rethrow_exception_if_has(static_cast<bool>(chunk));
     return true;
 }
 
