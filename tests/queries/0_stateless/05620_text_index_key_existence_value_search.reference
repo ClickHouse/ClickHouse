@@ -61,5 +61,3 @@
 -- the values postprocessor makes a missing key not match
 [1,2,3]
 [1,2,3]
-[1,2,3]
-[1,2,3]

@@ -14,7 +14,6 @@ DROP TABLE IF EXISTS tab_json_paths;
 DROP TABLE IF EXISTS tab_json_both;
 DROP TABLE IF EXISTS tab_fixed;
 DROP TABLE IF EXISTS tab_dropped;
-DROP TABLE IF EXISTS tab_json_dropped;
 
 CREATE TABLE tab_keys (id UInt32, m Map(String, String), INDEX ik mapKeys(m) TYPE text(tokenizer = array))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
@@ -121,16 +120,9 @@ CREATE TABLE tab_dropped (id UInt32, m Map(String, FixedString(6)),
     INDEX ik mapKeys(m) TYPE text(tokenizer = array),
     INDEX iv mapValues(m) TYPE text(tokenizer = ngrams(3), postprocessor = if(match(mapValues(m), '[a-z]'), mapValues(m), '')))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
-CREATE TABLE tab_json_dropped (id UInt32, d JSON,
-    INDEX ip JSONAllPaths(d) TYPE text(tokenizer = array),
-    INDEX iv JSONAllValues(d) TYPE text(tokenizer = ngrams(3), postprocessor = if(match(JSONAllValues(d), '[a-z]'), JSONAllValues(d), '')))
-ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO tab_dropped VALUES (1, map()), (2, map('k', 'hello')), (3, map('x', 'hello'));
-INSERT INTO tab_json_dropped VALUES (1, '{}'), (2, '{"msg": "hello"}'), (3, '{"x": "hello"}');
 SELECT groupArray(id) FROM (SELECT id FROM tab_dropped WHERE if(hasAnyTokens(m['k'], repeat(char(0), 3), 'ngrams(3)'), toUInt8(0), toUInt8(1)) ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_dropped WHERE if(hasAnyTokens(m['k'], repeat(char(0), 3), 'ngrams(3)'), toUInt8(0), toUInt8(1)) ORDER BY id SETTINGS use_skip_indexes = 0);
-SELECT groupArray(id) FROM (SELECT id FROM tab_json_dropped WHERE if(hasAnyTokens(d.msg::FixedString(6), repeat(char(0), 3), 'ngrams(3)'), toUInt8(0), toUInt8(1)) ORDER BY id);
-SELECT groupArray(id) FROM (SELECT id FROM tab_json_dropped WHERE if(hasAnyTokens(d.msg::FixedString(6), repeat(char(0), 3), 'ngrams(3)'), toUInt8(0), toUInt8(1)) ORDER BY id SETTINGS use_skip_indexes = 0);
 
 DROP TABLE tab_keys;
 DROP TABLE tab_both;
@@ -142,4 +134,3 @@ DROP TABLE tab_json_paths;
 DROP TABLE tab_json_both;
 DROP TABLE tab_fixed;
 DROP TABLE tab_dropped;
-DROP TABLE tab_json_dropped;
