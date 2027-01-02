@@ -1277,7 +1277,9 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
 
     if (query_node.isGroupByWithRollup())
     {
-        auto rollup_step = std::make_unique<RollupStep>(std::move(description), std::move(aggregation_settings));
+        /// A plan that can be split between nodes may aggregate on each of them and leave the merge to this step.
+        const bool input_keys_are_unique = !planner_context->mayBeSerializedForRemoteExecution();
+        auto rollup_step = std::make_unique<RollupStep>(std::move(description), std::move(aggregation_settings), input_keys_are_unique);
         query_plan.addStep(std::move(rollup_step));
     }
     else if (query_node.isGroupByWithCube())

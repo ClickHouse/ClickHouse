@@ -23,6 +23,8 @@ protected:
 
     MutableColumnPtr getColumnWithDefaults(size_t key, size_t n) const;
 
+    void makeKeysNullableIfNeeded(Columns & columns) const;
+
     /// Changes the states in a chunk of the input layout to the values.
     void finalize(Chunk & chunk) const;
 
@@ -49,13 +51,15 @@ protected:
 class RollupTransform final : public GroupByModifierTransform
 {
 public:
-    RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_);
+    RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_, bool input_keys_are_unique);
     String getName() const override { return "RollupTransform"; }
 
 protected:
     Chunk generate() override;
 
 private:
+    const bool input_merge_is_redundant;
+
     size_t last_removed_key = 0;
     size_t set_counter = 0;
 };

@@ -10,7 +10,9 @@ namespace DB
 class RollupStep : public ITransformingStep
 {
 public:
-    RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_);
+    /// `input_keys_are_unique_` promises that each group key is in one row of the input. A step below that
+    /// aggregates on several nodes breaks it: this step then merges the partial states of a key.
+    RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_, bool input_keys_are_unique_ = false);
 
     [[nodiscard]] String getName() const override { return "Rollup"; }
 
@@ -33,6 +35,7 @@ private:
 
     AggregationDescription description;
     AggregationSettings aggregation_settings;
+    bool input_keys_are_unique;
 };
 
 }
