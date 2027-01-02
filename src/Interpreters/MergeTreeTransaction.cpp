@@ -972,6 +972,7 @@ void MergeTreeTransaction::afterFinalize()
     /// `DataPartPtr` don't outlive the transaction, like the containers above.
     locked_parts.clear();
     finalized = true;
+    finalized.notify_all();
 }
 
 void MergeTreeTransaction::onException()

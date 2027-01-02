@@ -59,11 +59,14 @@ private:
 namespace
 {
 
-/// Idempotent, and a no-op once the transaction has left RUNNING.
+/// Rolls back a running transaction. Returns once the rollback has finished, also when another thread runs it.
 void rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept
 {
     if (txn && txn->getState() == MergeTreeTransaction::RUNNING)
         TransactionManager::instance().rollbackTransaction(txn);
+    if (txn && txn->getState() == MergeTreeTransaction::ROLLED_BACK)
+        /// Until then the rows of a merge's source parts are in no active part.
+        txn->waitFinalized();
 }
 
 /// The commit's Keeper reply was lost. The transaction log's updating thread resolves the transaction once
