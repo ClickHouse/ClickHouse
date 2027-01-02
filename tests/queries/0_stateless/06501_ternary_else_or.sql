@@ -1,0 +1,5 @@
+SELECT 1 ? 0 : 0 OR 1;
+SELECT 0 ? 0 : 0 OR 1;
+SELECT 0 ? 0 : NOT 1 OR 1;
+SELECT 1 ? 0 : 1 AND 0 OR 1 OR 0;
+SELECT (1 ? 0 : 0) OR 1;
