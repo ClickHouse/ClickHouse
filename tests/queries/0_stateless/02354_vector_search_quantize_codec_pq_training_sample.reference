@@ -1,0 +1,15 @@
+insert	1	1
+insert_strided	1	1
+merge_inherit	34512	1	1
+merge_below_sample	10512	1	0
+merge_sample_horizontal	1	1	1
+merge_sample_vertical	1	1	1	1
+merge_sample_equal_parts	1	1	1
+merge_algorithm	pq_inherit	Vertical
+merge_algorithm	pq_merge_horizontal	Horizontal
+merge_algorithm	pq_merge_vertical	Vertical
+mutate	1	1	1
+mutate_rename	1755	1
+mutate_update_cleared	1	[2,2,2,2]
+mutate_update_cleared_throwing_default	0	[2,2,2,2]
+merge_default	60000	1	1

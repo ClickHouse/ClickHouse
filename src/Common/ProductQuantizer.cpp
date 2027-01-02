@@ -186,12 +186,13 @@ std::string ProductQuantizer::validateParams(size_t dimensions, size_t m, size_t
     return {};
 }
 
-std::vector<float> ProductQuantizer::trainCodebook(const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed)
+VectorWithMemoryTracking<float> ProductQuantizer::trainCodebook(
+    const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed, const std::function<void()> & check_cancelled)
 {
     const size_t d_sub = dimensions / m;
     const size_t k = numCentroids(nbits);
 
-    std::vector<float> codebook(m * k * d_sub, 0.0f);
+    VectorWithMemoryTracking<float> codebook(m * k * d_sub, 0.0f);
     if (n == 0)
         return codebook;
 
@@ -202,6 +203,9 @@ std::vector<float> ProductQuantizer::trainCodebook(const float * vectors, size_t
     std::vector<double> sums(k * d_sub);
     std::vector<size_t> counts(k);
     std::vector<size_t> assign(n);
+
+    /// About 2^20 centroid coordinates are compared between two cancellation checks.
+    const size_t vectors_between_checks = std::max<size_t>(1, (size_t{1} << 20) / (k * d_sub));
 
     for (size_t mm = 0; mm < m; ++mm)
     {
@@ -218,7 +222,11 @@ std::vector<float> ProductQuantizer::trainCodebook(const float * vectors, size_t
         {
             /// Assignment step in scalar double (off the hot path; keeps the codebook bit-faithful to the original).
             for (size_t i = 0; i < n; ++i)
+            {
+                if (check_cancelled && i % vectors_between_checks == 0)
+                    check_cancelled();
                 assign[i] = nearestCentroidScalar(centroids.data(), k, d_sub, vectors + i * dimensions + off);
+            }
 
             /// Update step: mean of assigned sub-vectors.
             std::fill(sums.begin(), sums.end(), 0.0);

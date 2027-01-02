@@ -12,6 +12,8 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/StreamBaseManifest.h>
 #include <Common/StringValueFilter.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -168,6 +170,10 @@ private:
     MergeTreeReaderSettings() = default;
 };
 
+/// Codebooks of `Quantized('product', ...)` columns by column name, that a merge or a mutation passes to the part it writes.
+using ProductQuantizationCodebooks = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<float>>;
+using ProductQuantizationCodebooksPtr = std::shared_ptr<const ProductQuantizationCodebooks>;
+
 struct MergeTreeWriterSettings
 {
     MergeTreeWriterSettings() = default;
@@ -256,6 +262,8 @@ struct MergeTreeWriterSettings
     /// A patch or a projection part keeps only the generic and encryption codecs declared for the values of a column.
     bool only_generic_codecs = false;
     bool is_patch_part = false;
+    /// A column not in it (or null) trains its codebook on the first block it writes.
+    ProductQuantizationCodebooksPtr product_quantization_codebooks;
 };
 
 /// Write settings for a part produced by a merge or a mutation.
