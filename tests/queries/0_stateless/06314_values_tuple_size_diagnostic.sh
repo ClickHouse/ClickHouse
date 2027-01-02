@@ -20,3 +20,11 @@ check_tuple_size "INSERT INTO FUNCTION null('v Array(Tuple(UInt8, Tuple(UInt8, U
     --input_format_values_deduce_templates_of_expressions=0
 check_tuple_size "INSERT INTO FUNCTION null('v Map(String, Tuple(UInt8, Tuple(UInt8, UInt8)))') VALUES (map('a', (NULL, (1, 2, 3)), 'b', (-1, (1, 2, 3))))" \
     --input_format_values_deduce_templates_of_expressions=0
+
+# The same for a tuple inside Nullable.
+check_tuple_size "INSERT INTO FUNCTION null('v Array(Tuple(UInt8, Nullable(Tuple(UInt8, UInt8))))') VALUES ([(NULL, (1, 2, 3)), (-1, (1, 2, 3))])" \
+    --input_format_values_deduce_templates_of_expressions=0
+check_tuple_size "INSERT INTO FUNCTION null('v Map(String, Tuple(UInt8, Nullable(Tuple(UInt8, UInt8))))') VALUES (map('a', (NULL, (1, 2, 3)), 'b', (-1, (1, 2, 3))))" \
+    --input_format_values_deduce_templates_of_expressions=0
+check_tuple_size "INSERT INTO FUNCTION null('v Array(Tuple(UInt8, Array(Nullable(Tuple(UInt8, UInt8)))))') VALUES ([(NULL, [(1, 2, 3)]), (-1, [(1, 2, 3)])])" \
+    --input_format_values_deduce_templates_of_expressions=0
