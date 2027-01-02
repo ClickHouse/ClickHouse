@@ -222,6 +222,11 @@ UseProjectionsResult optimizeUseNormalProjections(
                 query.dag = ActionsDAG::merge(std::move(rename_dag), *std::move(query.dag));
             else
                 query.dag = std::move(rename_dag);
+
+            /// A column `_part_offset` computed in `PREWHERE` would hide the row positions in the projection part, which a
+            /// lazy read finds by that name, so the filter reads `_parent_part_offset` directly.
+            if (query.filter_node)
+                query.dag->removeAliasesForFilter(*query.filter_node);
         }
 
         if (query.dag)
