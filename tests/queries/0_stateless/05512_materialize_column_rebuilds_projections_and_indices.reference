@@ -43,3 +43,8 @@ projection storing the column with an input missing from the part
 105
 0
 1
+projection storing an expression over the column with an input missing from the part
+106
+106
+0
+1

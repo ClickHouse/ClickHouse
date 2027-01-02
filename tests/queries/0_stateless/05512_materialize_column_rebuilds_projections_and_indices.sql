@@ -218,3 +218,19 @@ SELECT m FROM t_materialize_column_projection_stored_column WHERE b = 95 SETTING
 SELECT count() FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_materialize_column_projection_stored_column' AND active;
 CHECK TABLE t_materialize_column_projection_stored_column SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_materialize_column_projection_stored_column;
+
+-- So is such a projection that stores an expression over the rewritten column.
+SELECT 'projection storing an expression over the column with an input missing from the part';
+DROP TABLE IF EXISTS t_materialize_column_projection_stored_expression;
+CREATE TABLE t_materialize_column_projection_stored_expression (a UInt64, b UInt64, m UInt64 MATERIALIZED a, PROJECTION p (SELECT *, m + 1 AS v ORDER BY b))
+ENGINE = MergeTree ORDER BY a
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, index_granularity = 1;
+INSERT INTO t_materialize_column_projection_stored_expression (a, b) SELECT number, 100 - number FROM numbers(10);
+ALTER TABLE t_materialize_column_projection_stored_expression ADD COLUMN e UInt64 DEFAULT 600;
+ALTER TABLE t_materialize_column_projection_stored_expression MODIFY COLUMN m UInt64 MATERIALIZED a + 100;
+ALTER TABLE t_materialize_column_projection_stored_expression MATERIALIZE COLUMN m;
+SELECT m + 1 FROM t_materialize_column_projection_stored_expression WHERE b = 95 SETTINGS optimize_use_projections = 0;
+SELECT m + 1 FROM t_materialize_column_projection_stored_expression WHERE b = 95 SETTINGS optimize_use_projections = 1, optimize_read_in_order = 0;
+SELECT count() FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_materialize_column_projection_stored_expression' AND active;
+CHECK TABLE t_materialize_column_projection_stored_expression SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_materialize_column_projection_stored_expression;

@@ -2357,14 +2357,30 @@ void MutationsInterpreter::prepare(bool dry_run)
             continue;
         }
 
-        /// A projection that is not rebuilt must not keep the old values of a column it stores, so it is left out of the part.
+        /// A projection that is not rebuilt must not keep anything computed from the old values of a rewritten column,
+        /// so it is left out of the part: if it stores the column itself, or if any expression of its query
+        /// (an output such as `m + 1 AS v`, `WHERE`, `ORDER BY`, `GROUP BY`, an aggregate) refers to the column.
+        /// The columns which `SELECT *` expands to are stored as is, so checking the stored columns covers them.
         if (projections_kept_on_materialize.contains(projection.name))
         {
             const auto & projection_parts = source.getMergeTreeDataPart()->getProjectionParts();
             auto projection_part = projection_parts.find(projection.name);
+
+            std::function<bool(const ASTPtr &)> refers_to_materialized = [&](const ASTPtr & ast)
+            {
+                if (!ast)
+                    return false;
+                if (const auto * identifier = ast->as<ASTIdentifier>())
+                    return materialize_column_names.contains(name_in_storage(identifier->name()));
+                return std::ranges::any_of(ast->children, refers_to_materialized);
+            };
+
             if (projection_part == projection_parts.end()
                 || std::ranges::any_of(projection_part->second->getColumns(), [&](const NameAndTypePair & column)
-                    { return materialize_column_names.contains(column.getNameInStorage()); }))
+                    { return materialize_column_names.contains(name_in_storage(column.name)); })
+                || refers_to_materialized(projection.definition_ast)
+                || refers_to_materialized(projection.query_ast)
+                || refers_to_materialized(projection.where_clause_ast))
             {
                 dropped_projections.insert(projection.name);
                 continue;
