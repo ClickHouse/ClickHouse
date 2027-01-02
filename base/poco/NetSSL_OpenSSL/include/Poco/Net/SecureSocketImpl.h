@@ -237,6 +237,11 @@ namespace Net
         /// Has no effect once the SSL handshake has been initiated (i.e. once
         /// any I/O has happened). If never called, `BIO_s_socket()` is used.
 
+        std::unique_lock<std::recursive_mutex> lockSSL() const;
+        /// Acquires the lock guarding SSL operations, so that an external user of `ssl()` does
+        /// not access the `SSL` object concurrently with `sendBytes`, `receiveBytes` and others.
+        /// The lock is recursive, so the methods of this class may be called while holding it.
+
 
     protected:
         int completeHandshakeImpl(bool verifyPeer);
@@ -361,6 +366,12 @@ namespace Net
     inline SSL * SecureSocketImpl::ssl() const
     {
         return _pSSL;
+    }
+
+
+    inline std::unique_lock<std::recursive_mutex> SecureSocketImpl::lockSSL() const
+    {
+        return std::unique_lock<std::recursive_mutex>(_mutex);
     }
 
 

@@ -5,6 +5,8 @@
 # New entries need a concrete reason (what is bound at startup / why it cannot be re-applied).
 # Checked by check_server_settings_reloadability.py (Style stage).
 
+admission_queue_alive_check_interval_ms	Read from the server settings snapshot taken at startup (`Context::getServerSettings`), which configuration reload does not update.
+enable_query_admission_queue	Applied to the `ProcessList` once at startup; switching the admission mode at runtime while queries are already queued or registered under the other mode is not supported.
 path	Data root directory; all storages, the catalog and disks are initialized from it at startup, so changing it at runtime is equivalent to re-creating the instance.
 seccomp	The seccomp filter is installed once early at startup (TSYNC covers existing threads); the kernel does not allow removing or relaxing an installed filter afterwards.
 filesystem_isolation	The filesystem is isolated once at startup before any thread is created and cannot be changed afterwards.
