@@ -1,0 +1,9 @@
+Merge, row policy	11	50
+Merge, PREWHERE	11	50
+materialized view, row policy	11	50
+refreshable materialized view, row policy	11	50
+table AS merge(), row policy	11	50
+Buffer over a materialized view, row policy	11	50
+Merge, new snapshot	11	50
+Merge, old snapshot	10	45
+lazy Merge, row policy	11	50

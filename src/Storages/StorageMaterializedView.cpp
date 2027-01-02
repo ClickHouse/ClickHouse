@@ -44,6 +44,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/adaptFiltersToSnapshot.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -651,6 +652,8 @@ void StorageMaterializedView::readImpl(
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
+    /// The target may have changed its column types since the planner allowed these filters, e.g. in the refresh above.
+    adaptFiltersToSnapshot(src_table_query_info, target_storage_snapshot, context);
 
     /// `context` has a query context of its own only for a `DEFINER` / `NONE` view.
     if (local_context->hasQueryContext() && context->hasQueryContext()

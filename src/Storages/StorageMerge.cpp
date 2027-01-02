@@ -105,6 +105,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/adaptFiltersToSnapshot.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -1872,17 +1873,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             /// Filter DAGs can be modified by optimizations, so each child must own its own copy:
             /// otherwise optimizing one child's plan invalidates the sibling headers that were
-            /// derived from the shared object.
-            if (modified_query_info.prewhere_info)
-                modified_query_info.prewhere_info = std::make_shared<PrewhereInfo>(modified_query_info.prewhere_info->clone());
-            if (modified_query_info.row_level_filter)
-            {
-                auto row_level_filter_copy = std::make_shared<FilterDAGInfo>();
-                row_level_filter_copy->actions = modified_query_info.row_level_filter->actions.clone();
-                row_level_filter_copy->column_name = modified_query_info.row_level_filter->column_name;
-                row_level_filter_copy->do_remove_column = modified_query_info.row_level_filter->do_remove_column;
-                modified_query_info.row_level_filter = std::move(row_level_filter_copy);
-            }
+            /// derived from the shared object. The child may also have changed its column types
+            /// since the planner allowed these filters, e.g. in the refresh of a data lake table.
+            adaptFiltersToSnapshot(modified_query_info, nested_storage_snapshot, modified_context);
 
             /// The columns read for the `ALIAS` columns of the child are the inputs of their expressions, and the columns
             /// that the query reads from the `Merge` table that the child resolves (see `getModifiedQueryInfo`).
