@@ -95,6 +95,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int UNSUPPORTED_METHOD;
     extern const int SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace Setting
@@ -2108,6 +2109,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// sits in a statically unreachable branch of `if`.
                 if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                     throw;
+                /// The aliases that were being resolved stay marked as such, and the next use of one would read a column of the same name.
+                if (e.code() == ErrorCodes::TOO_DEEP_RECURSION)
+                    throw;
                 apply_constant_if_optimization = true;
             }
 
@@ -2244,6 +2248,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// See the `if` special case above: SEMI/ANTI JOIN access violations
                         /// must not be swallowed by dead-branch folding.
                         if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
+                            throw;
+                        if (e.code() == ErrorCodes::TOO_DEEP_RECURSION)
                             throw;
                         apply_constant_multi_if_optimization = true;
                     }
