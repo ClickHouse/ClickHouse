@@ -1,0 +1,9 @@
+subquery in additional_table_filters
+references other tables
+SQL function with joinGet in additional_table_filters
+references another table
+subquery in a row policy added after the view is created
+references other tables
+0
+a subquery that does not read a table
+2
