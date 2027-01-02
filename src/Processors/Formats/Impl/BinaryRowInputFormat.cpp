@@ -5,6 +5,7 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Core/Defines.h>
 #include <Core/Field.h>
@@ -21,14 +22,7 @@ namespace ErrorCodes
 /// Bound number of columns in header so user cannot reserve() arbitrarily large amount of memory
 static constexpr auto TOO_MANY_COLUMNS_MESSAGE = "Suspiciously many columns in RowBinary header: {}";
 
-/// A new serialization of the type of a skipped column, also stored in `cached` if the type has no subtypes and no dynamic subcolumns.
-[[nodiscard]] static NO_INLINE SerializationPtr createSkipSerialization(const IDataType & type, SerializationPtr & cached)
-{
-    auto serialization = type.getDefaultSerialization();
-    if (!type.haveSubtypes() && !type.hasDynamicSubcolumnsData())
-        cached = serialization;
-    return serialization;
-}
+static constexpr size_t MAX_BYTES_READ_INTO_SKIPPED_COLUMN = 16 * 1024;
 
 template <bool with_defaults>
 BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, const IRowInputFormat::Params & params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
@@ -84,6 +78,9 @@ template <bool with_defaults>
 BinaryFormatReader<with_defaults>::BinaryFormatReader(ReadBuffer & in_, const FormatSettings & format_settings_) : FormatWithNamesAndTypesReader(in_, format_settings_)
 {
     format_settings.binary.read_nonzero_bool_as_true = true;
+    skip_format_settings = format_settings;
+    /// Without the limit a skipped `JSON` creates a column for every path.
+    skip_format_settings.json.max_dynamic_subcolumns_in_json_type_parsing = 0;
 }
 
 template <bool with_defaults>
@@ -103,6 +100,7 @@ template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readNames()
 {
     read_serializations.clear();
+    skipped_columns.clear();
     readVarUInt(read_columns, *in);
     if (read_columns > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, TOO_MANY_COLUMNS_MESSAGE, read_columns);
@@ -114,6 +112,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
 {
     read_data_types.clear();
     read_serializations.clear();
+    skipped_columns.clear();
     read_data_types.reserve(read_columns);
     VectorWithMemoryTracking<String> type_names;
     if (format_settings.binary.decode_types_in_binary_format)
@@ -133,6 +132,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
     }
 
     read_serializations.assign(read_data_types.size(), nullptr);
+    skipped_columns.resize(read_data_types.size());
     return type_names;
 }
 
@@ -208,12 +208,45 @@ void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
             return;
     }
 
-    Field field;
-    auto & serialization = read_serializations[file_column];
-    if (serialization)
+    if (const auto & serialization = read_serializations[file_column])
+    {
+        Field field;
         serialization->deserializeBinary(field, *in, format_settings);
+    }
     else
-        createSkipSerialization(*read_data_types[file_column], serialization)->deserializeBinary(field, *in, format_settings);
+        skipFieldWithNewSerialization(file_column);
+}
+
+template <bool with_defaults>
+NO_INLINE void BinaryFormatReader<with_defaults>::skipFieldWithNewSerialization(size_t file_column)
+{
+    const auto & type = read_data_types[file_column];
+    auto serialization = type->getDefaultSerialization();
+
+    const auto value_type = removeLowCardinalityAndNullable(type);
+    if (!value_type->haveSubtypes() && !value_type->hasDynamicSubcolumnsData() && !WhichDataType(value_type).isAggregateFunction())
+    {
+        Field field;
+        serialization->deserializeBinary(field, *in, format_settings);
+        if (!type->haveSubtypes())
+            read_serializations[file_column] = std::move(serialization);
+        return;
+    }
+
+    /// The binary form of a `Field` does not exist for `Variant`, and is not the form of a column for `AggregateFunction`.
+    auto & [column, bytes_read] = skipped_columns[file_column];
+    if (!column)
+        column = type->createColumn();
+
+    const size_t start = in->count();
+    serialization->deserializeBinary(*column, *in, skip_format_settings);
+    bytes_read += in->count() - start;
+
+    /// `popBack` does not free buffers and dictionaries, so the column cannot be reused forever.
+    if (bytes_read > MAX_BYTES_READ_INTO_SKIPPED_COLUMN)
+        skipped_columns[file_column] = {};
+    else
+        column->popBack(1);
 }
 
 BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
