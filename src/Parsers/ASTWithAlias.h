@@ -45,8 +45,14 @@ public:
     void appendColumnNameWithoutAlias(WriteBuffer & ostr) const final;
     String getAliasOrColumnName() const override { return alias.empty() ? getColumnName() : alias; }
     String tryGetAlias() const override { return alias; }
-    bool hasAlias() const override { return !tryGetAlias().empty() || parametrised_alias; }
+    /// Only the alias fields: the CTE name that `ASTSubquery::tryGetAlias` falls back to is not an alias.
+    bool hasAlias() const override { return !alias.empty() || parametrised_alias; }
     void setAlias(const String & to) override { alias = to; }
+
+    /// Replace the alias of this node with the alias of `other`, plain or parametrised, if `other` has one.
+    /// A rewrite that replaces a node uses it, so that a parametrised alias is not lost before it is substituted.
+    void copyAliasesFrom(const ASTWithAlias & other);
+    void copyAliasesFrom(const IAST & other);
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 

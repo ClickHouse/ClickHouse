@@ -468,7 +468,9 @@ private:
             /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
             /// However, just for safety, let's store the old node for a little longer.
             ASTPtr old_ast = ast;
-            ast = make_intrusive<ASTLiteral>(database_name);
+            auto literal = make_intrusive<ASTLiteral>(database_name);
+            literal->copyAliasesFrom(*function);
+            ast = literal;
             parent.updatePointerToChild(old_ast.get(), ast);
             return;
         }
@@ -494,8 +496,7 @@ private:
             return;
 
         auto qualified_identifier = make_intrusive<ASTTableIdentifier>(database_name, identifier.name());
-        if (!identifier.alias.empty())
-            qualified_identifier->setAlias(identifier.alias);
+        qualified_identifier->copyAliasesFrom(identifier);
         /// Qualifying only adds the database, so an explicit `UUID '...'` clause still applies.
         qualified_identifier->uuid = identifier.uuid;
         qualified_identifier->has_uuid = identifier.has_uuid;
@@ -527,7 +528,9 @@ private:
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            auto qualified_identifier = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            qualified_identifier->copyAliasesFrom(*identifier);
+                            child->children[i] = qualified_identifier;
                         }
                         else if (auto * literal = child->children[i]->as<ASTLiteral>())
                         {
@@ -555,7 +558,10 @@ private:
                             /// If identifier is broken then we can do nothing and get an exception
                             auto maybe_table_identifier = identifier->createTable();
                             if (maybe_table_identifier)
+                            {
+                                maybe_table_identifier->copyAliasesFrom(*identifier);
                                 child->children[i] = maybe_table_identifier;
+                            }
                         }
 
                         /// Second argument of the "in" function (or similar) may be a table name or a subselect.
@@ -669,7 +675,9 @@ private:
             /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
             /// However, just for safety, let's store the old node for a little longer.
             ASTPtr old_node = node;
-            node = make_intrusive<ASTLiteral>(database_name);
+            auto literal = make_intrusive<ASTLiteral>(database_name);
+            literal->copyAliasesFrom(function);
+            node = literal;
 
             if (parent)
             {

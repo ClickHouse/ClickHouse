@@ -167,7 +167,7 @@ void ASTPartition::formatImpl(WriteBuffer & ostr, const FormatSettings & setting
     {
         /// `PARTITION 1 AS x` and `PARTITION (1) AS x` do not parse, `PARTITION (1 AS x)` does.
         auto value_frame = frame;
-        if (!value->tryGetAlias().empty())
+        if (value->hasAlias())
             value_frame.need_parens = true;
         value->format(ostr, settings, state, value_frame);
     }

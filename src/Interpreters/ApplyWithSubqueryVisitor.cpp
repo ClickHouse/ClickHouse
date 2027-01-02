@@ -290,7 +290,7 @@ void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & da
             auto subquery_it = data.subqueries.find(table_id.table_name);
             if (subquery_it != data.subqueries.end() && subquery_it->second.ast)
             {
-                auto old_alias = table.database_and_table_name->tryGetAlias();
+                auto old_table_name = table.database_and_table_name;
                 /// The table name is still part of the query here, as `replace` expects: it may count the query
                 /// for the first time and then refund the table name, which must not be refunded if it was never counted.
                 auto new_subquery = data.budget->replace(table.database_and_table_name, subquery_it->second.ast);
@@ -300,8 +300,7 @@ void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & da
                 auto & subquery = table.subquery->as<ASTSubquery &>();
                 subquery.cte_name = table_id.table_name;
                 subquery.recursive_with = subquery_it->second.recursive_with;
-                if (!old_alias.empty())
-                    table.subquery->setAlias(old_alias);
+                subquery.copyAliasesFrom(*old_table_name);
                 table.children.emplace_back(table.subquery);
             }
         }
@@ -327,23 +326,22 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                     /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
                     if (!subquery_it->second.ast)
                         return;
-                    auto old_alias = func.arguments->children[1]->tryGetAlias();
+                    auto old_argument = func.arguments->children[1];
                     func.arguments->children[1] = data.budget->replace(func.arguments->children[1], subquery_it->second.ast);
                     auto & subquery = func.arguments->children[1]->as<ASTSubquery &>();
                     subquery.cte_name = name;
                     subquery.recursive_with = subquery_it->second.recursive_with;
-                    if (!old_alias.empty())
-                        func.arguments->children[1]->setAlias(old_alias);
+                    subquery.copyAliasesFrom(*old_argument);
                 }
                 else
                 {
                     auto literal_it = data.literals.find(name);
                     if (literal_it != data.literals.end())
                     {
-                        auto old_alias = func.arguments->children[1]->tryGetAlias();
+                        auto old_argument = func.arguments->children[1];
                         func.arguments->children[1] = data.budget->replace(func.arguments->children[1], literal_it->second);
-                        if (!old_alias.empty())
-                            func.arguments->children[1]->setAlias(old_alias);
+                        if (auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(func.arguments->children[1].get()))
+                            argument_with_alias->copyAliasesFrom(*old_argument);
                     }
                 }
             }
@@ -360,10 +358,12 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
             auto literal_it = data.literals.find(name);
             if (literal_it != data.literals.end())
             {
-                auto old_alias = dict_name_arg->tryGetAlias();
+                auto old_argument = dict_name_arg;
                 dict_name_arg = data.budget->replace(dict_name_arg, literal_it->second);
                 /// Always reset the alias name, otherwise the aliases will not match after AddDefaultDatabaseVisitor
-                dict_name_arg->setAlias(old_alias);
+                dict_name_arg->setAlias(old_argument->tryGetAlias());
+                if (auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(dict_name_arg.get()))
+                    argument_with_alias->copyAliasesFrom(*old_argument);
             }
         }
     }

@@ -124,7 +124,7 @@ void ASTProjectionSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettin
         ASTPtr order_by;
         if (auto * func = orderBy()->as<ASTFunction>(); func && func->name == "tuple" && func->arguments
             && func->arguments->children.size() > 1
-            && std::ranges::none_of(func->arguments->children, [](const ASTPtr & argument) { return !argument->tryGetAlias().empty(); }))
+            && std::ranges::none_of(func->arguments->children, [](const ASTPtr & argument) { return argument->hasAlias(); }))
             order_by = func->arguments;
         else
         {

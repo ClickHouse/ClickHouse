@@ -2,6 +2,7 @@
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Core/Field.h>
+#include <Common/Exception.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/checkStackSize.h>
 
@@ -10,6 +11,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
+
 void JSONObjectWriter::writeAlias(const ASTWithAlias & node)
 {
     if (!node.alias.empty())
@@ -17,7 +23,13 @@ void JSONObjectWriter::writeAlias(const ASTWithAlias & node)
     if (node.preferAliasToColumnName())
         writeBool("prefer_alias_to_column_name", true);
     if (node.parametrised_alias)
+    {
+        /// `JSONObjectReader::readAlias` rejects such a name, so it is not written either.
+        if (ASTQueryParameter::nameCanOpenHeredoc(node.parametrised_alias->name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "An alias parameter whose name starts like a heredoc ($tag$) cannot be represented as AST JSON");
         writeChild("parametrised_alias", node.parametrised_alias.get());
+    }
 }
 
 
