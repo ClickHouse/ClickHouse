@@ -14,6 +14,17 @@ COPY 1
 --- COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER on)
 data: '"a","b"\n"x",1\n'
 COPY 1
+--- COPY copy_header TO STDOUT WITH (FORMAT 'csv', HEADER true)
+data: '"a","b"\n"x",1\n'
+COPY 1
+--- COPY copy_header TO STDOUT WITH (FORMAT 'binary')
+error: PostgreSQL binary COPY format is not supported; use the text or CSV format
+--- COPY copy_header TO STDOUT WITH (FORMAT 'JSONEachRow')
+error: PostgreSQL COPY with the "JSONEachRow" format is not supported
+--- COPY copy_header TO STDOUT WITH (FORMAT csv, FORMAT 'text')
+error: PostgreSQL COPY with malformed option syntax is not supported
+--- COPY copy_header TO STDOUT WITH (FORMAT, HEADER)
+error: PostgreSQL COPY with a FORMAT without a name is not supported
 --- COPY copy_header TO STDOUT WITH (HEADER csv)
 error: PostgreSQL COPY with an option with a missing or unexpected value is not supported
 --- COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER DELIMITER ',')
