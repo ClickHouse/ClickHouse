@@ -990,9 +990,14 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     /// source part that contributes rows represents the column with the same frozen type. If a
     /// source part has a physical column, no marker, a dropped marker, or a marker of another type,
     /// the merge must read each part with its own missing-column semantics and write the column.
+    /// The same holds if the column now has another type than the marker: a merge computes keys,
+    /// aggregates and TTL of an expired column from the default of the current type.
+    const auto & table_columns = global_ctx->metadata_snapshot->getColumns();
     for (const auto & [name, state] : missing_column_states)
     {
-        if (state.has_different_types || state.parts_with_marker != non_empty_parts)
+        const auto column = table_columns.tryGetPhysical(name);
+        if (state.has_different_types || state.parts_with_marker != non_empty_parts
+            || (column && column->type->getName() != state.marker.type_name))
             missing_columns_to_materialize.insert(name);
     }
 
@@ -1313,8 +1318,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         SerializationInfoByName::MissingColumns merged_missing;
         for (const auto & [name, state] : missing_column_states)
         {
-            if (!missing_columns_to_materialize.contains(name) && !final_columns.contains(name))
+            if (missing_columns_to_materialize.contains(name))
+                continue;
+
+            if (!final_columns.contains(name))
                 merged_missing.push_back(state.marker);
+            else if (expired_columns.contains(name))
+                global_ctx->gathered_data.expired_missing_columns.push_back(state.marker);
         }
 
         if (!merged_missing.empty())

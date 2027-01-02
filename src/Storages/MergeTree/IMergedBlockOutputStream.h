@@ -31,6 +31,8 @@ public:
         MergeTreeData::DataPart::Checksums checksums;
         ColumnsSubstreams columns_substreams;
         ColumnsStatistics statistics;
+        /// Markers of the omitted columns that the merge writes. The part gets a marker only if it drops the column at the end.
+        SerializationInfoByName::MissingColumns expired_missing_columns;
     };
 
     virtual void write(const Block & block) = 0;
