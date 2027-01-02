@@ -46,10 +46,11 @@ const constexpr uint64_t allow_bool = (UINT64_C(1) << 0), allow_unsigned_int = (
                          allow_low_cardinality = (UINT64_C(1) << 17), allow_array = (UINT64_C(1) << 18), allow_map = (UINT64_C(1) << 19),
                          allow_tuple = (UINT64_C(1) << 20), allow_variant = (UINT64_C(1) << 21), allow_nested = (UINT64_C(1) << 22),
                          allow_ipv4 = (UINT64_C(1) << 23), allow_ipv6 = (UINT64_C(1) << 24), allow_geo = (UINT64_C(1) << 25),
-                         allow_fixed_strings = (UINT64_C(1) << 26), allow_time = (UINT64_C(1) << 27), allow_time64 = (UINT64_C(1) << 28),
-                         allow_int16 = (UINT64_C(1) << 29), allow_float64 = (UINT64_C(1) << 30), allow_bfloat16 = (UINT64_C(1) << 31),
-                         allow_qbit = (UINT64_C(1) << 32), allow_aggregate = (UINT64_C(1) << 33),
-                         allow_simple_aggregate = (UINT64_C(1) << 34);
+                         set_any_datetime_precision = (UINT64_C(1) << 26), set_no_decimal_limit = (UINT64_C(1) << 27),
+                         allow_fixed_strings = (UINT64_C(1) << 28), allow_time = (UINT64_C(1) << 29), allow_time64 = (UINT64_C(1) << 30),
+                         allow_int16 = (UINT64_C(1) << 31), allow_float64 = (UINT64_C(1) << 32), allow_bfloat16 = (UINT64_C(1) << 33),
+                         allow_qbit = (UINT64_C(1) << 34), allow_aggregate = (UINT64_C(1) << 35),
+                         allow_simple_aggregate = (UINT64_C(1) << 36);
 
 const constexpr uint64_t allow_replacing_mergetree
     = (UINT64_C(1) << 0),
@@ -70,10 +71,7 @@ const constexpr uint64_t allow_replacing_mergetree
     allow_replicated = (UINT64_C(1) << 40), allow_shared = (UINT64_C(1) << 41), allow_datalakecatalog = (UINT64_C(1) << 42),
     allow_arrowflight = (UINT64_C(1) << 43), allow_alias = (UINT64_C(1) << 44), allow_kafka = (UINT64_C(1) << 45),
     allow_backup = (UINT64_C(1) << 46), allow_paimon = (UINT64_C(1) << 47), allow_paimonS3 = (UINT64_C(1) << 48),
-    allow_paimonAzure = (UINT64_C(1) << 49), allow_paimonLocal = (UINT64_C(1) << 50), allow_remote = (UINT64_C(1) << 51),
-    allow_cluster_database = (UINT64_C(1) << 52), allow_remote_database = (UINT64_C(1) << 53),
-    allow_overlay_database = (UINT64_C(1) << 54), allow_time_series = (UINT64_C(1) << 55),
-    allow_filelog = (UINT64_C(1) << 56), allow_nats = (UINT64_C(1) << 57), allow_rabbitmq = (UINT64_C(1) << 58);
+    allow_paimonAzure = (UINT64_C(1) << 49), allow_paimonLocal = (UINT64_C(1) << 50), allow_remote = (UINT64_C(1) << 51);
 
 extern const DB::Strings compressionMethods;
 extern const DB::Strings codecs;
@@ -274,16 +272,12 @@ struct DiskInfo
     bool is_cached = false; /// true when cache_path != '' in system.disks
 };
 
-/// Escape a string for embedding inside a ClickHouse SQL literal or quoted name by doubling `escape_char`
-/// and the backslash, which the ClickHouse lexer reads as an escape. Other dialects take `escape_backslash = false`.
-String escapeSQLString(const String & s, char escape_char = '\'', bool escape_backslash = true);
+/// Escape a string for embedding inside a single-quoted SQL literal (doubles single quotes).
+String escapeSQLString(const String & s, char escape_char = '\'');
 
 /// Percent-encode a string for use as a URL query parameter value.
 /// Spaces are encoded as '+'; all other non-unreserved characters as %XX.
 String urlEncodeQueryParam(const String & s);
-
-class RandomGenerator;
-struct SQLBase;
 
 class FuzzConfig
 {
@@ -296,20 +290,18 @@ public:
 
     LoggerPtr log;
     std::ofstream outf;
-    std::ofstream restore_plan_log;
-    uint64_t restore_plan_index = 0;
     DB::Strings collations;
     /// Formats loaded from `system.formats`. The defaults are used until the server is queried.
     DB::Strings in_formats = {"CSV", "TabSeparated", "Values", "JSONEachRow", "Native"};
     DB::Strings out_formats = {"CSV", "TabSeparated", "Values", "JSONEachRow", "Native", "Null"};
     DB::Strings in_out_formats = {"CSV", "TabSeparated", "Values", "JSONEachRow", "Native"};
     DB::Strings storage_policies;
-    DB::Strings volumes;
     DB::Strings timezones;
     DB::Strings keeper_disks;
     std::vector<DiskInfo> disks;
     DB::Strings clusters;
     DB::Strings caches;
+    DB::Strings function_implementations;
     DB::Strings failpoints;
     DB::Strings remote_servers;
     DB::Strings remote_secure_servers;
@@ -319,7 +311,6 @@ public:
     DB::Strings hot_settings;
     DB::Strings disallowed_settings;
     DB::Strings hot_table_settings;
-    DB::Strings hot_formats;
     DB::Strings tokenizers;
 
     std::vector<CHFunction> det_funcs;
@@ -339,8 +330,6 @@ public:
     std::optional<ServerCredentials> http_server;
     std::optional<ServerCredentials> azurite_server;
     std::optional<ServerCredentials> kafka_server;
-    std::optional<ServerCredentials> nats_server;
-    std::optional<ServerCredentials> rabbitmq_server;
     std::optional<ServerCredentials> dolor_server;
 
     std::unordered_map<String, PerformanceMetric> metrics;
@@ -370,19 +359,13 @@ public:
     bool enable_overflow_settings = false;
     bool random_limited_values = false;
     bool set_smt_disk = true;
-    bool has_distributed_cache = false;
     bool allow_query_oracles = true;
-    bool emit_restore_plans = false;
     bool allow_health_check = true;
     bool enable_compatibility_settings = false;
     bool enable_memory_settings = false;
     bool enable_sync_settings = false;
     bool enable_backups = true;
     bool enable_renames = true;
-    bool enable_failpoints = true;
-    bool enable_http_client = false;
-    /// With a dolor connection, also create the lake and `File` tables Spark writes, not only the streaming ones
-    bool dolor_spark_tables = true;
     bool allow_nasty_identifiers = false;
 
     uint64_t seed = 0;
@@ -402,8 +385,7 @@ public:
     uint32_t max_views = 5;
     uint32_t max_dictionaries = 5;
     uint32_t max_policies = 8;
-    uint32_t max_hypothetical_indexes = 4;
-    uint32_t max_hypothetical_projections = 4;
+    uint32_t max_hypotheticals = 8;
     uint32_t max_columns = 5;
     uint32_t time_to_run = 0;
     uint32_t port = 9000;
@@ -433,13 +415,7 @@ public:
 
     FuzzConfig(DB::ClientBase * c, const String & path);
 
-    void logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject);
     bool processServerQuery(bool outlog, const String & query);
-    static const std::vector<std::pair<String, String>> helper_query_settings;
-    /// `query` into the out file, with the session settings that break helper queries reset and `settings` appended
-    String helperQuery(const String & query, const String & format = "TabSeparated", const String & settings = "") const;
-    /// The client's session values of `helper_query_settings` that differ from the defaults, which the helper query hides
-    std::vector<std::pair<String, String>> changedHelperQuerySettings() const;
 
 private:
     template <typename T, typename ParseFunc>
@@ -451,13 +427,6 @@ private:
         loadServerSettings(out, desc, query, [](const String & s) -> T { return s; });
     }
 
-    /// Runs `query` into `fuzzer_out_file` and returns the lines of the result, without `\r`, up to the first empty one.
-    /// Nothing when the query fails
-    std::optional<DB::Strings> queryLines(const String & query, bool outlog, const String & format = "TabSeparated");
-
-    /// The first line of the result of `query`, empty when it fails
-    String queryFirstLine(const String & query, bool outlog, const String & format = "TabSeparated");
-
     uint32_t tableCountSystemRows(const String & system_table, const String & database, const String & table);
 
     String tableGetRandomSystemName(uint64_t rand_val, const String & system_table, const String & database, const String & table);
@@ -465,7 +434,7 @@ private:
     void loadFunctions();
 
 public:
-    void loadServerConfigurations(RandomGenerator & rg);
+    void loadServerConfigurations();
 
     String getConnectionHostAndPort(bool secure) const;
 
@@ -486,28 +455,19 @@ public:
 
     void loadSystemTables(std::vector<SystemTable> & tables);
 
+    bool hasMutations();
+
     String getRandomMutation(uint64_t rand_val);
 
     String getRandomIcebergHistoryValue(const String & property);
 
     String getRandomFileSystemCacheValue();
 
-    static String getRandomFuzzedPartName(uint64_t rand_val);
-
-    static String getRandomFuzzedPartitionValue(uint64_t rand_val);
-
-    static String getRandomFuzzedPartitionId(uint64_t rand_val);
-
     bool tableHasPartitions(bool detached, const String & database, const String & table);
-
-    /// Whether the system table has a row with these column values, true when the check itself fails
-    bool systemTableHasRow(const String & table, const std::vector<std::pair<String, String>> & filters);
 
     String tableGetRandomPartitionOrPart(uint64_t rand_val, bool detached, bool partition, const String & database, const String & table);
 
     String tableGetRandomPartitionValue(uint64_t rand_val, const String & database, const String & table);
-
-    String tableGetRandomKeyValue(const String & database, const String & table, const String & key);
 
     uint32_t tableCountIndexes(const String & database, const String & table);
 
@@ -521,17 +481,9 @@ public:
 
     String tableGetRandomConstraint(uint64_t rand_val, const String & database, const String & table);
 
-    String getRandomDistributedCacheServer(uint64_t rand_val);
-
-    /// Half of the times one of the hot formats in `formats`, if any
-    String pickFormat(RandomGenerator & rg, const DB::Strings & formats) const;
-
     void comparePerformanceResults(const String & oracle_name, PerformanceResult & server, PerformanceResult & peer) const;
 
     void validateClickHouseHealth();
-
-    /// Run `CHECK <target>`, e.g. `ALL TABLES` or `TABLE d.t`, and throw on a corrupted part
-    void checkTablesIntegrity(const String & target);
 };
 
 }

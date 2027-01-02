@@ -2,9 +2,7 @@
 #include <Access/Credentials.h>
 #include <Access/ExternalAuthenticators.h>
 #include <Common/Base64.h>
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/OpenSSLHelpers.h>
 #include <Server/HTTPHandler.h>
 #include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTMLForm.h>
@@ -13,13 +11,13 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/Session.h>
 
-#include <Poco/Base64.h>
-#include <Poco/Exception.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 
 #include <optional>
 
-#include <Common/Crypto/X509Certificate.h>
+#if USE_SSL
+#    include <Common/Crypto/X509Certificate.h>
+#endif
 
 
 namespace DB
@@ -30,6 +28,7 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace ServerSetting
@@ -154,7 +153,8 @@ bool authenticateUserByHTTP(
     /// authentication methods, regardless of the query parameters (see below).
     bool has_http_credentials = has_authorization_header && !has_credentials_in_query_params;
 
-    std::string spnego_token;
+    std::string spnego_challenge;
+#if USE_SSL
     X509Certificate::Subjects certificate_subjects;
 
     /// Capture the TLS client certificate (if the client presented one) regardless of the selected
@@ -167,16 +167,15 @@ bool authenticateUserByHTTP(
         peer_certificate = request.peerCertificate();
         session.setClientCertificate(*peer_certificate);
     }
+#endif
 
     /// Client info and its effective address must be ready before the early empty-user
     /// rejection below, so its session-log record has the same address as regular HTTP
     /// authentication failures.
     session.setHTTPClientInfo(request);
-    session.setTLSServerNameIndication(request.getTLSServerNameIndication());
-    session.setTLSConnectionParameters(request.getTLSConnectionParameters());
     const auto & client_info = session.getClientInfo();
     auto forwarded_address = client_info.getLastForwardedFor();
-    const bool use_forwarded_address = global_context->getAuthUseForwardedAddress();
+    const bool use_forwarded_address = global_context->getConfigRef().getBool("auth_use_forwarded_address", false);
     if (use_forwarded_address && !client_info.forwarded_for.empty() && !forwarded_address)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
@@ -193,6 +192,7 @@ bool authenticateUserByHTTP(
     }
     if (has_ssl_certificate_auth)
     {
+#if USE_SSL
         /// It is prohibited to mix different authorization schemes. The mix is rejected before
         /// the empty user name is resolved through the default session user: a handler with
         /// fixed credentials ignores the setting, so a stray incomplete authentication header
@@ -218,6 +218,11 @@ bool authenticateUserByHTTP(
         if (certificate_subjects.empty())
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                             "Invalid authentication: SSL certificate authentication requires nonempty certificate's Common Name or Subject Alternative Name");
+#else
+        UNUSED(log);
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "SSL certificate authentication disabled because ClickHouse was built without SSL library");
+#endif
     }
     else if (has_auth_headers)
     {
@@ -250,18 +255,9 @@ bool authenticateUserByHTTP(
 
         if (Poco::icompare(scheme, "Basic") == 0)
         {
-            try
-            {
-                Poco::Net::HTTPBasicCredentials credentials(auth_info);
-                user = credentials.getUsername();
-                password = credentials.getPassword();
-            }
-            catch (const Poco::DataFormatException &)
-            {
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Malformed credentials in the `Authorization` HTTP header for the `Basic` scheme");
-            }
+            Poco::Net::HTTPBasicCredentials credentials(auth_info);
+            user = credentials.getUsername();
+            password = credentials.getPassword();
             /// An empty user name in Basic credentials means the default session user.
             if (user.empty())
                 user = default_session_user;
@@ -269,15 +265,10 @@ bool authenticateUserByHTTP(
         }
         else if (Poco::icompare(scheme, "Negotiate") == 0)
         {
-            if (auth_info.empty())
-                throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: SPNEGO challenge is empty");
+            spnego_challenge = auth_info;
 
-            auto decoded = Poco::tryBase64Decode(auth_info, Poco::BASE64_STRICT);
-            if (!decoded)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Malformed token in the `Authorization` HTTP header for the `Negotiate` scheme");
-            spnego_token = std::move(*decoded);
+            if (spnego_challenge.empty())
+                throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: SPNEGO challenge is empty");
         }
         else
         {
@@ -315,6 +306,7 @@ bool authenticateUserByHTTP(
     {
         current_credentials = std::make_unique<AlwaysAllowCredentials>(*config_credentials);
     }
+#if USE_SSL
     else if (!certificate_subjects.empty())
     {
         chassert(!user.empty());
@@ -325,7 +317,7 @@ bool authenticateUserByHTTP(
         if (!certificate_credentials)
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: expected SSL certificate authorization scheme");
     }
-    else if (!spnego_token.empty())
+    else if (!spnego_challenge.empty())
     {
         if (!current_credentials)
             current_credentials = global_context->makeGSSAcceptorContext();
@@ -336,7 +328,7 @@ bool authenticateUserByHTTP(
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunreachable-code"
-        const auto spnego_response = base64Encode(gss_acceptor_context->processToken(spnego_token, log));
+        const auto spnego_response = base64Encode(gss_acceptor_context->processToken(base64Decode(spnego_challenge), log));
 #pragma clang diagnostic pop
         if (!spnego_response.empty())
             response.set("WWW-Authenticate", "Negotiate " + spnego_response);
@@ -353,6 +345,7 @@ bool authenticateUserByHTTP(
             return false;
         }
     }
+#endif
     else // I.e., now using user name and password strings ("Basic").
     {
         if (!current_credentials)

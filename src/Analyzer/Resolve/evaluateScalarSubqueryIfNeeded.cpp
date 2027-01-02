@@ -4,7 +4,6 @@
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
-#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/UnionNode.h>
@@ -19,20 +18,15 @@
 
 #include <Core/Settings.h>
 #include <Columns/ColumnNullable.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
-#include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/ProcessList.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
-#include <Common/SipHash.h>
 
 namespace ProfileEvents
 {
@@ -49,7 +43,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_RESULT_OF_SCALAR_SUBQUERY;
-    extern const int UNSUPPORTED_METHOD;
 }
 
 namespace Setting
@@ -103,21 +96,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     if (is_correlated_subquery)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot evaluate correlated scalar subquery");
 
-    /// A scalar subquery is evaluated once, during analysis, while the tables of a `USING KEY` recursive CTE
-    /// are still empty. Reject reads of them instead of folding a constant that ignores the iterations.
-    for (const auto & [recursive_cte_storage, recursive_cte_table_name] : keyed_recursive_cte_tables_in_resolve_process)
-    {
-        if (isStorageUsedInTree(recursive_cte_storage, node.get()))
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "Scalar subquery or EXISTS cannot read the table {} of a recursive CTE with USING KEY, "
-                "because it is evaluated once before the recursion starts. Use a JOIN or IN instead. In scope {}",
-                recursive_cte_table_name,
-                scope.scope_node->formatASTForErrorMessage());
-    }
-
-    /// The subquery is executed now, so decide here whether its replaced tables read with parallel replicas.
-    restoreReplacedTableStoragesIfNeeded(node);
-
     auto & context = scope.context;
 
     /// Scalar subqueries in table function or parameterized view arguments are executed even in
@@ -148,22 +126,9 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     node_without_alias->removeAlias();
 
     QueryTreeNodePtrWithHash node_with_hash(node_without_alias);
-
-    auto view_source = context->getViewSource();
-    const bool reads_view_source = view_source && subtreeHasViewSource(node_without_alias.get(), *context);
-
-    /// The same subquery has another value in a scope where `additional_table_filters` do not apply to the inserted block.
-    if (reads_view_source && context->ignoresAdditionalTableFilters(*view_source))
-    {
-        SipHash hash;
-        hash.update(node_with_hash.hash);
-        hash.update("ignores additional_table_filters");
-        node_with_hash.hash = getSipHash128AsPair(hash);
-    }
-
     auto str_hash = DB::toString(node_with_hash.hash);
 
-    bool can_use_global_scalars = !only_analyze_subquery && !reads_view_source;
+    bool can_use_global_scalars = !only_analyze_subquery && !(context->getViewSource() && subtreeHasViewSource(node_without_alias.get(), *context));
 
     auto & scalars_cache = early_short_circuit_type_inference_in_process
         ? scalar_subquery_to_scalar_value_type_only
@@ -238,7 +203,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
         auto options = SelectQueryOptions(QueryProcessingStage::Complete, scope.subquery_depth, true /*is_subquery*/);
         options.only_analyze = only_analyze_subquery;
-        options.view_source_in_subqueries = view_source_in_subqueries;
 
         /// Scalar subqueries may reference materialized CTEs that haven't been populated yet.
         /// Force CTE materialization in the sub-plan so that the pipeline execution
@@ -253,7 +217,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
         /// The inner query of an ordinary view referenced by the view query reads the table itself,
         /// not the inserted block.
-        if (auto storage = getViewSourceIfRead(subquery_context, view_source_in_subqueries))
+        if (auto storage = subquery_context->getViewSource(); storage && !subquery_context->isViewInnerQuery())
             replaceStorageInQueryTree(query_tree, subquery_context, storage);
         auto interpreter = std::make_unique<InterpreterSelectQueryAnalyzer>(query_tree, subquery_context, options);
 
@@ -266,10 +230,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 /// Here we wrap type to nullable if we can.
                 /// It is needed cause if subquery return no rows, it's result will be Null.
                 /// In case of many columns, do not check it cause tuple can't be nullable.
-                if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
+                if (!column.type->isNullable() && column.type->canBeInsideNullable())
                 {
-                    column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
-                    column.column = makeNullableOrLowCardinalityNullable(column.column);
+                    column.type = makeNullable(column.type);
+                    column.column = makeNullable(column.column);
                 }
             } else
             {
@@ -280,7 +244,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 makeUniqueColumnNamesInBlock(block);
                 block = Block({{
                         ColumnTuple::create(block.getColumns()),
-                        make_intrusive<DataTypeTuple>(block.getDataTypes(), block.getNames()),
+                        std::make_shared<DataTypeTuple>(block.getDataTypes(), block.getNames()),
                         "tuple"
                     }});
             }
@@ -295,13 +259,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 if (column.column->empty())
                 {
                     auto mut_col = column.column->cloneEmpty();
-                    /// Not `NULL`: the placeholder is still evaluated in the enclosing expression, and
-                    /// e.g. a cast to a non-Nullable type would throw. `Nothing` has no other value.
-                    auto nested_type = removeNullable(removeLowCardinality(column.type));
-                    if (isNothing(nested_type))
-                        mut_col->insertDefault();
-                    else
-                        mut_col->insert(nested_type->getDefault());
+                    mut_col->insertDefault();
                     column.column = std::move(mut_col);
                 }
             }
@@ -314,22 +272,9 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             auto & query_plan = interpreter->getQueryPlan();
             bool skip_execution_for_exists = false;
 
-            /// A scalar subquery is executed during the analysis of the query, before the quotas of the query are checked,
-            /// so an exhausted quota over profile events is checked here, before the subquery consumes any resources.
-            /// The query plan has been built above, so `ignoreQuota` is known (e.g. for exempt tables in `system`).
-            /// The query is then charged with what the subquery consumes even if it is exempt itself (see
-            /// `QueryStatus::executed_non_exempt_scalar_subquery`).
-            if (!interpreter->ignoreQuota())
-            {
-                if (auto quota = subquery_context->getQuota())
-                    quota->checkExceededProfileEvents(subquery_context->getNormalizedQueryHash());
-                if (auto process_list_elem = subquery_context->getProcessListElement())
-                    process_list_elem->markNonExemptScalarSubqueryExecuted();
-            }
-
             if (execute_for_exists)
             {
-                if (optimizePlanForExists(query_plan, /*is_correlated=*/false))
+                if (optimizePlanForExists(query_plan))
                     skip_execution_for_exists = true;
                 else
                 {
@@ -373,23 +318,23 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             {
                 DataTypePtr type;
                 if (execute_for_exists)
-                    type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
+                    type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
                 else
                 {
                     const auto & sample_block = interpreter->getSampleBlock();
                     auto types = sample_block->getDataTypes();
                     if (types.size() != 1)
-                        types = {make_intrusive<DataTypeTuple>(types)};
+                        types = {std::make_shared<DataTypeTuple>(types)};
 
                     type = types[0];
-                    if (!canContainNull(*type))
+                    if (!type->isNullable())
                     {
-                        if (!removeLowCardinality(type)->canBeInsideNullable())
+                        if (!type->canBeInsideNullable())
                             throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
                                 "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                 type->getName());
 
-                        type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(type));
+                        type = makeNullable(type);
                     }
                 }
 
@@ -415,24 +360,20 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
                 if (execute_for_exists)
                 {
-                    auto type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
+                    auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
                     auto scalar_column = type->createColumn();
                     scalar_column->insert(1);
                     scalar_block.insert({std::move(scalar_column), type, "exists"});
                 }
                 else
                 {
-                    /// Detach columns from the chunk so that the resulting block holds
-                    /// uniquely-owned columns. `wrap_with_nullable_or_tuple` calls
-                    /// `materializeBlock` (which goes through `IColumn::mutate` for
-                    /// `Const` / `LowCardinality` columns) and may construct a
-                    /// `ColumnTuple`, both of which require `use_count() == 1` for
-                    /// the inputs in debug/sanitizer builds.
-                    auto block = executor->getHeader().cloneWithColumns(chunk.detachColumns());
+                    auto block = executor->getHeader().cloneWithColumns(chunk.getColumns());
                     wrap_with_nullable_or_tuple(block);
                     scalar_block = std::move(block);
                 }
             }
+
+            logProcessorProfile(context, io.pipeline.getProcessors());
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);
@@ -471,10 +412,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         ConstantValue constant_value{ ConstantValue::wrapToColumnConst(scalar_column_with_type.column), scalar_type };
         auto constant_node = std::make_shared<ConstantNode>(constant_value, node);
 
-        /// A scalar can be `now()` as much as a folded call can, see `QueryFoldedConstantsCache::recordSource`.
-        if (const auto & folded_constants = context->getQueryFoldedConstantsCache(); folded_constants && node->hasOriginalAST())
-            folded_constants->recordSource(*constant_value.getColumn(), *node->getOriginalAST(), *node);
-
         if (scalar_column_with_type.column->isNullAt(0))
         {
             node = buildCastFunction(constant_node, constant_node->getResultType(), context);
@@ -498,7 +435,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
     std::string get_scalar_function_name = "__getScalar";
 
-    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), make_intrusive<DataTypeString>());
+    auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), std::make_shared<DataTypeString>());
 
     auto get_scalar_function_node = std::make_shared<FunctionNode>(get_scalar_function_name);
     get_scalar_function_node->getArguments().getNodes().push_back(std::move(scalar_query_hash_constant_node));

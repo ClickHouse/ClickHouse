@@ -76,18 +76,16 @@ ${CLICKHOUSE_CLIENT} --query="SELECT 'old_content' INTO OUTFILE '${OUT_FILE_7}' 
 # Run a slow query in the background so we can inspect files mid-execution.
 ${CLICKHOUSE_CLIENT} --query="SELECT sleepEachRow(0.5), number FROM numbers(6) INTO OUTFILE '${OUT_FILE_7}' TRUNCATE FORMAT TSV" &
 BG_PID=$!
-# The client creates the temp file when it receives the header of the result, and a loaded server
-# can take long to send it. So wait as long as the client is running (at most about 5 minutes).
-for _ in $(seq 1 3000); do
+# Wait until the temp file appears (up to 5 seconds).
+for _ in $(seq 1 50); do
     TEMP_FILE=$(ls "${CLICKHOUSE_TMP}"/tmp_*.test_atomic_7.out 2>/dev/null | head -1)
-    if [ -n "$TEMP_FILE" ] || ! kill -0 "$BG_PID" 2>/dev/null; then
+    if [ -n "$TEMP_FILE" ]; then
         break
     fi
     sleep 0.1
 done
 if [ -z "$TEMP_FILE" ]; then
     echo "temp file never appeared for test 7"
-    kill "$BG_PID" 2>/dev/null
     wait "$BG_PID" 2>/dev/null
     exit 1
 fi

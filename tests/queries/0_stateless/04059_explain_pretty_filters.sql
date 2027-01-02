@@ -1,5 +1,6 @@
 SET explain_query_plan_default = 'legacy';
 SET query_plan_optimize_join_order_randomize = 0; -- Pinned because the test asserts on join plan/order
+SET enable_analyzer = 1;
 SET parallel_hash_join_threshold = 0;
 SET enable_join_runtime_filters = 0;
 SET query_plan_join_swap_table = 0;
@@ -7,6 +8,7 @@ SET enable_parallel_replicas = 0;
 SET use_statistics = 0;
 SET query_plan_optimize_join_order_limit = 0;
 SET optimize_move_to_prewhere = 1;
+SET query_plan_optimize_prewhere = 1;
 SET query_plan_join_shard_by_pk_ranges = 0;
 SET allow_reorder_prewhere_conditions = 0;
 SET optimize_or_like_chain = 0;
@@ -45,12 +47,6 @@ SELECT '--- Prewhere with expression ---';
 
 EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
 SELECT * FROM t1 PREWHERE a + 1 > 5;
-
-SELECT '--- Prewhere column used by another step ---';
-
-SELECT extract(explain, '(?:Keys|Prewhere filter column):.*') AS line
-FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT a, count() FROM t1 PREWHERE a GROUP BY a)
-WHERE line != '';
 
 SELECT '--- Runtime filter ---';
 

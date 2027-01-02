@@ -12,7 +12,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
 
 
 namespace DB
@@ -38,10 +37,10 @@ ASTPtr codecDeltaZSTD(UInt64 delta_bytes)
 
 ColumnsDescription PredicateStatisticsLogElement::getColumnsDescription()
 {
-    auto lc_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
-    auto array_lc_string = make_intrusive<DataTypeArray>(lc_string);
-    auto array_uint64 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
-    auto array_float64 = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+    auto lc_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto array_lc_string = std::make_shared<DataTypeArray>(lc_string);
+    auto array_uint64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto array_float64 = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
 
     return ColumnsDescription
     {
@@ -52,26 +51,14 @@ ColumnsDescription PredicateStatisticsLogElement::getColumnsDescription()
             "Hostname of the server executing the query."
         },
         {
-            "clickhouse_version",
-            lc_string,
-            codecZSTD(1),
-            "Version of the ClickHouse server that produced the row."
-        },
-        {
-            "system_processor",
-            lc_string,
-            codecZSTD(1),
-            "CPU architecture of the ClickHouse server that produced the row."
-        },
-        {
             "event_date",
-            make_intrusive<DataTypeDate>(),
+            std::make_shared<DataTypeDate>(),
             codecDeltaZSTD(2),
             "Event date."
         },
         {
             "event_time",
-            make_intrusive<DataTypeDateTime>(),
+            std::make_shared<DataTypeDateTime>(),
             codecDeltaZSTD(4),
             "Timestamp when this log entry was written."
         },
@@ -89,50 +76,50 @@ ColumnsDescription PredicateStatisticsLogElement::getColumnsDescription()
         },
         {
             "query_id",
-            make_intrusive<DataTypeString>(),
+            std::make_shared<DataTypeString>(),
             codecZSTD(1),
             "Query ID for linking back to query_log."
         },
         {
             "predicate_expression",
-            make_intrusive<DataTypeString>(),
+            std::make_shared<DataTypeString>(),
             codecZSTD(1),
             "Whole filter expression handled by this prewhere/filter step (ActionsDAG dump)."
         },
         {
             "input_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows entering this prewhere/filter step."
         },
         {
             "passed_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows surviving this prewhere/filter step."
         },
         {
             "filter_selectivity",
-            make_intrusive<DataTypeFloat64>(),
+            std::make_shared<DataTypeFloat64>(),
             codecZSTD(1),
             "Selectivity of this step: passed_rows / input_rows."
         },
 
         {
             "total_input_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows entering the first prewhere step (total rows read from granules)."
         },
         {
             "total_passed_rows",
-            make_intrusive<DataTypeUInt64>(),
+            std::make_shared<DataTypeUInt64>(),
             codecZSTD(1),
             "Rows surviving all prewhere steps (rows delivered to the query)."
         },
         {
             "total_selectivity",
-            make_intrusive<DataTypeFloat64>(),
+            std::make_shared<DataTypeFloat64>(),
             codecZSTD(1),
             "Selectivity of the whole predicate: total_passed_rows / total_input_rows."
         },
@@ -174,38 +161,21 @@ void PredicateStatisticsLogElement::appendToBlock(MutableColumns & columns) cons
 {
     size_t i = 0;
 
-    columns[i]->insert(getFQDNOrHostName());
-    ++i;
-    columns[i]->insert(VERSION_STRING);
-    ++i;
-    columns[i]->insert(SYSTEM_PROCESSOR);
-    ++i;
-    columns[i]->insert(event_date);
-    ++i;
-    columns[i]->insert(event_time);
-    ++i;
-    columns[i]->insert(database);
-    ++i;
-    columns[i]->insert(table);
-    ++i;
-    columns[i]->insert(query_id);
-    ++i;
-    columns[i]->insert(predicate_expression);
-    ++i;
+    columns[i++]->insert(getFQDNOrHostName());
+    columns[i++]->insert(event_date);
+    columns[i++]->insert(event_time);
+    columns[i++]->insert(database);
+    columns[i++]->insert(table);
+    columns[i++]->insert(query_id);
+    columns[i++]->insert(predicate_expression);
 
-    columns[i]->insert(input_rows);
-    ++i;
-    columns[i]->insert(passed_rows);
-    ++i;
-    columns[i]->insert(filter_selectivity);
-    ++i;
+    columns[i++]->insert(input_rows);
+    columns[i++]->insert(passed_rows);
+    columns[i++]->insert(filter_selectivity);
 
-    columns[i]->insert(total_input_rows);
-    ++i;
-    columns[i]->insert(total_passed_rows);
-    ++i;
-    columns[i]->insert(total_selectivity);
-    ++i;
+    columns[i++]->insert(total_input_rows);
+    columns[i++]->insert(total_passed_rows);
+    columns[i++]->insert(total_selectivity);
 
     /// index-level arrays
     auto fill_string_array = [](const std::vector<String> & data, IColumn & column)
@@ -235,16 +205,11 @@ void PredicateStatisticsLogElement::appendToBlock(MutableColumns & columns) cons
         arr_col.getOffsets().push_back(arr_col.getOffsets().back() + data.size());
     };
 
-    fill_string_array(index_names, *columns[i]);
-    ++i;
-    fill_string_array(index_types, *columns[i]);
-    ++i;
-    fill_uint64_array(total_granules, *columns[i]);
-    ++i;
-    fill_uint64_array(granules_after, *columns[i]);
-    ++i;
-    fill_float64_array(index_selectivities, *columns[i]);
-    ++i;
+    fill_string_array(index_names, *columns[i++]);
+    fill_string_array(index_types, *columns[i++]);
+    fill_uint64_array(total_granules, *columns[i++]);
+    fill_uint64_array(granules_after, *columns[i++]);
+    fill_float64_array(index_selectivities, *columns[i++]);
 }
 
 }

@@ -3,15 +3,11 @@ Output: a, b, x, y
 
 Join (JOIN FillRightFirst)
 │  t1 ⋈ t2
-│  Type: inner | Strictness: all | Algorithm: HashJoin
-│  Cost: estimated no stats
-│  Selectivity: estimated (NDV) no stats
-│  Output rows: estimated no stats
-│  Left: rows estimated no stats
-│  Right: rows estimated no stats
+│  Type: inner | Strictness: all | Algorithm: ConcurrentHashJoin
 │  Join conditions: a = x
-│  Input (left): a, b
-│  Input (right): x, y
+│  Output:
+│    Left:  a, b
+│    Right: x, y
 ├──ReadFromMergeTree (default.t1)
 │     Read type: Default
 │     Parts: 1 | Granules: 1
@@ -25,15 +21,11 @@ Output: a, b, x, y
 
 Join (JOIN FillRightFirst)
 │  t1 ⋈ t2
-│  Type: inner | Strictness: all | Algorithm: HashJoin
-│  Cost: estimated no stats
-│  Selectivity: estimated (NDV) no stats
-│  Output rows: estimated no stats
-│  Left: rows estimated no stats
-│  Right: rows estimated no stats
+│  Type: inner | Strictness: all | Algorithm: ConcurrentHashJoin
 │  Join conditions: a <=> x
-│  Input (left): a, b
-│  Input (right): x, y
+│  Output:
+│    Left:  a, b
+│    Right: x, y
 ├──ReadFromMergeTree (default.t1)
 │     Read type: Default
 │     Parts: 1 | Granules: 1
@@ -50,7 +42,7 @@ ReadFromMergeTree (default.t1)
    Parts: 1 | Granules: 1
    Output: a, b
    Prewhere filter
-   Prewhere filter column: a IN (1, 2, 3)
+   Prewhere filter column:  a IN (1, 2, 3)
 --- IN large tuple set with truncation ---
 Output: a, b
 
@@ -59,7 +51,7 @@ ReadFromMergeTree (default.t1)
    Parts: 1 | Granules: 1
    Output: a, b
    Prewhere filter
-   Prewhere filter column: a IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 2 more)
+   Prewhere filter column:  a IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 2 more)
 --- NOT IN ---
 Output: a, b
 
@@ -68,7 +60,7 @@ ReadFromMergeTree (default.t1)
    Parts: 1 | Granules: 1
    Output: a, b
    Prewhere filter
-   Prewhere filter column: a NOT IN (1, 2, 3)
+   Prewhere filter column:  a NOT IN (1, 2, 3)
 --- Multi-key IN ---
 Output: a, b
 
@@ -87,7 +79,7 @@ CreatingSets (Create sets before main query execution)
       Parts: 1 | Granules: 1
       Output: a, b
       Prewhere filter
-      Prewhere filter column: a IN subquery1
+      Prewhere filter column:  a IN subquery1
 --- Multiple subquery sets ---
 Output: a, b
 
@@ -97,7 +89,7 @@ CreatingSets (Create sets before main query execution)
       Parts: 1 | Granules: 1
       Output: a, b
       Prewhere filter
-      Prewhere filter column: b IN subquery1 AND a IN subquery2
+      Prewhere filter column:  b IN subquery1 AND a IN subquery2
 --- IN with Set engine ---
 Output: a, b
 
@@ -106,4 +98,4 @@ ReadFromMergeTree (default.t1)
    Parts: 1 | Granules: 1
    Output: a, b
    Prewhere filter
-   Prewhere filter column: a IN default.s
+   Prewhere filter column:  a IN default.s

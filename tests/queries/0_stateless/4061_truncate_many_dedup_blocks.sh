@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, replica, no-shared-merge-tree, no-replicated-database
-# Tag no-replicated-database: the explicit `ReplicatedMergeTree` path gets `/auto_{shard}` appended on a replicated database, so the `zookeeper_log` path filter matches nothing
+# Tags: long, replica, no-shared-merge-tree
 # no-shared-merge-tree: depends on the ZooKeeper layout of ReplicatedMergeTree dedup blocks
 
 # Verify that TRUNCATE splits the ZooKeeper removal of deduplication blocks into
@@ -58,8 +57,7 @@ $CLICKHOUSE_CLIENT --query "
     (
         SELECT count() AS removals_per_multi
         FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND event_time >= now() - 600
-          AND type = 'Request'
+        WHERE type = 'Request'
           AND op_num = 'Remove'
           AND match(path, '^/clickhouse/tables/' || currentDatabase() || '/test_04061/truncate_many_dedup/(blocks|async_blocks|deduplication_hashes)/')
         GROUP BY session_id, xid

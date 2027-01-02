@@ -10,9 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # `SYSTEM START|STOP <action>` and `SYSTEM CANCEL ALL BACKGROUND` go over the tables of every database on the server.
-# The tables of remote databases (`PostgreSQL`, `MySQL`) have no background actions, and listing them, directly
-# or through an `Overlay` database, connects to the remote server: with an unreachable server this failed the query
-# and reported the address of the server, also to a user who cannot see the database.
+# The tables of remote databases (`PostgreSQL`, `MySQL`) have no background actions, and listing them connects
+# to the remote server: with an unreachable server this failed the query and reported the address of the server,
+# also to a user who cannot see the database.
 # The same holds for `SYSTEM START|STOP <action>` on an `Alias` whose target is in such a database, for a user without
 # the privilege on the target: the target must not be looked up, and the denial must not name it.
 # Port 1 never listens, so the connections are refused instantly.
@@ -23,10 +23,8 @@ CLICKHOUSE_CLIENT_QUIET=${CLICKHOUSE_CLIENT//--send_logs_level=${CLICKHOUSE_CLIE
 user="user_06139_${CLICKHOUSE_DATABASE}"
 pg_db="${CLICKHOUSE_DATABASE}_pg"
 mysql_db="${CLICKHOUSE_DATABASE}_mysql"
-overlay_db="${CLICKHOUSE_DATABASE}_overlay"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${user}"
-${CLICKHOUSE_CLIENT_QUIET} --query "DROP DATABASE IF EXISTS ${overlay_db}"
 ${CLICKHOUSE_CLIENT_QUIET} --query "DROP DATABASE IF EXISTS ${pg_db}"
 ${CLICKHOUSE_CLIENT_QUIET} --query "DROP DATABASE IF EXISTS ${mysql_db}"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE mt_06139 (x UInt8) ENGINE = MergeTree ORDER BY x"
@@ -35,7 +33,6 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE alias_06139 ENGINE = Alias(${pg_db}, 
 # The PostgreSQL database engine does not connect at CREATE time, and MySQL tolerates the failure on ATTACH.
 ${CLICKHOUSE_CLIENT_QUIET} --query "CREATE DATABASE ${pg_db} ENGINE = PostgreSQL('127.0.0.1:1', 'fake_db', 'user', 'password')"
 ${CLICKHOUSE_CLIENT_QUIET} --query "ATTACH DATABASE ${mysql_db} ENGINE = MySQL('127.0.0.1:1', 'fake_db', 'user', 'password') SETTINGS connect_timeout = 1, connection_max_tries = 1"
-${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${mysql_db}, ${pg_db})"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user} IDENTIFIED WITH no_password"
 
 # Prints the error code, whether the output mentions the remote server or the `PostgreSQL` database,
@@ -68,7 +65,6 @@ check "SYSTEM START MERGES alias_06139"
 check "SYSTEM START MERGES"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
-${CLICKHOUSE_CLIENT} --query "DROP DATABASE ${overlay_db}"
 ${CLICKHOUSE_CLIENT_QUIET} --query "DROP DATABASE ${pg_db}"
 ${CLICKHOUSE_CLIENT_QUIET} --query "DROP DATABASE ${mysql_db}"
 # After its target is gone, so that dropping it cannot look the target up.

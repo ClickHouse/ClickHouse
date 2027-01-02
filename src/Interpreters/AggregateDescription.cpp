@@ -1,9 +1,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/AggregateDescription.h>
-#include <Analyzer/TableQualifiers.h>
 #include <Core/Block.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Common/FieldVisitorToString.h>
@@ -167,21 +165,12 @@ void AggregateDescription::explain(JSONBuilder::JSONMap & map) const
     map.add("Arguments", std::move(args_array));
 }
 
-void serializeAggregateDescriptions(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * input_header)
+void serializeAggregateDescriptions(const AggregateDescriptions & aggregates, WriteBuffer & out)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
     {
-        /// `column_name` is the rendered call (`calculateActionNodeName`), a label rather than semantic
-        /// state, and the shard rewrite can render it differently for the same aggregate by inlining
-        /// aliases. A cache key leaves it out and keeps what the call is made of - the argument names, the
-        /// function and its parameters, all written below. The argument names, which are column
-        /// references, still go through `writeCacheKeyColumnName`.
-        if (for_cache_key)
-            writeStringBinary(String{}, out);
-        else
-            writeStringBinary(aggregate.column_name, out);
+        writeStringBinary(aggregate.column_name, out);
 
         UInt64 num_args = aggregate.argument_names.size();
         const auto & argument_types = aggregate.function->getArgumentTypes();
@@ -198,11 +187,8 @@ void serializeAggregateDescriptions(
         writeVarUInt(num_args, out);
         for (size_t i = 0; i < num_args; ++i)
         {
-            if (for_cache_key)
-                writeCacheKeyColumnName(aggregate.argument_names[i], input_header, out);
-            else
-                writeStringBinary(aggregate.argument_names[i], out);
-            encodeDataType(argument_types[i], out, type_encoding_version);
+            writeStringBinary(aggregate.argument_names[i], out);
+            encodeDataType(argument_types[i], out);
         }
 
         writeStringBinary(aggregate.function->getName(), out);
@@ -217,19 +203,21 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
-    aggregates.clear();
-    for (size_t aggregate_num = 0; aggregate_num < num_aggregates; ++aggregate_num)
+    aggregates.resize(num_aggregates);
+    for (auto & aggregate : aggregates)
     {
-        auto & aggregate = aggregates.emplace_back();
         readStringBinary(aggregate.column_name, in);
 
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
+        aggregate.argument_names.resize(num_args);
 
         DataTypes argument_types;
-        for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
+        argument_types.reserve(num_args);
+
+        for (auto & arg_name : aggregate.argument_names)
         {
-            readStringBinary(aggregate.argument_names.emplace_back(), in);
+            readStringBinary(arg_name, in);
             argument_types.emplace_back(decodeDataType(in, max_type_complexity));
         }
 
@@ -238,8 +226,9 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
-        for (size_t param_num = 0; param_num < num_params; ++param_num)
-            aggregate.parameters.push_back(readFieldBinary(in));
+        aggregate.parameters.resize(num_params);
+        for (auto & param : aggregate.parameters)
+            param = readFieldBinary(in);
 
         auto action = NullsAction::EMPTY; /// As I understand, it should be resolved to function name.
         AggregateFunctionProperties properties;
@@ -249,23 +238,18 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 
 }
 
-void serializeAggregateDescriptionsWithoutArguments(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * /*input_header*/)
+void serializeAggregateDescriptionsWithoutArguments(const AggregateDescriptions & aggregates, WriteBuffer & out)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
     {
-        /// A rendered label, left out of a cache key - see `serializeAggregateDescriptions`.
-        if (for_cache_key)
-            writeStringBinary(String{}, out);
-        else
-            writeStringBinary(aggregate.column_name, out);
+        writeStringBinary(aggregate.column_name, out);
         writeStringBinary(aggregate.function->getName(), out);
 
         const auto & argument_types = aggregate.function->getArgumentTypes();
         writeVarUInt(argument_types.size(), out);
         for (const auto & argument_type : argument_types)
-            encodeDataType(argument_type, out, type_encoding_version);
+            encodeDataType(argument_type, out);
 
         writeVarUInt(aggregate.parameters.size(), out);
         for (const auto & param : aggregate.parameters)
@@ -277,10 +261,9 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
 {
     UInt64 num_aggregates = 0;
     readVarUInt(num_aggregates, in);
-    aggregates.clear();
-    for (size_t aggregate_num = 0; aggregate_num < num_aggregates; ++aggregate_num)
+    aggregates.resize(num_aggregates);
+    for (auto & aggregate : aggregates)
     {
-        auto & aggregate = aggregates.emplace_back();
         readStringBinary(aggregate.column_name, in);
 
         String function_name;
@@ -289,13 +272,15 @@ void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & ag
         UInt64 num_args = 0;
         readVarUInt(num_args, in);
         DataTypes argument_types;
+        argument_types.reserve(num_args);
         for (size_t arg_num = 0; arg_num < num_args; ++arg_num)
             argument_types.emplace_back(decodeDataType(in, max_type_complexity));
 
         UInt64 num_params = 0;
         readVarUInt(num_params, in);
-        for (size_t param_num = 0; param_num < num_params; ++param_num)
-            aggregate.parameters.push_back(readFieldBinary(in));
+        aggregate.parameters.resize(num_params);
+        for (auto & param : aggregate.parameters)
+            param = readFieldBinary(in);
 
         /// `argument_names` stays empty, mirroring the writer's state (see the header comment).
         AggregateFunctionProperties properties;

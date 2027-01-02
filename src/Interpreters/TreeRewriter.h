@@ -7,12 +7,12 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Storages/IStorage_fwd.h>
 
-#include <optional>
-
 namespace DB
 {
 
 class ASTFunction;
+struct ASTTablesInSelectQueryElement;
+class TableJoin;
 struct Settings;
 struct SelectQueryOptions;
 struct StorageInMemoryMetadata;
@@ -24,17 +24,11 @@ struct TreeRewriterResult
 {
     ConstStoragePtr storage;
     StorageSnapshotPtr storage_snapshot;
-    /// Columns that a joined table provides, under the names that the query uses for them.
-    NamesAndTypesList columns_from_joined_table;
+    std::shared_ptr<TableJoin> analyzed_join;
+    const ASTTablesInSelectQueryElement * ast_join = nullptr;
 
     NamesAndTypesList source_columns;
     NameSet source_columns_set; /// Set of names of source_columns.
-    /// The names to suggest as `maybe you meant` for an unknown identifier when there is no storage to ask.
-    /// Unset means every source column is a candidate; an empty list means nothing can be suggested.
-    /// A caller sets it when only a part of the source columns is accepted by the check that follows the
-    /// analysis - e.g. an expression added to the sorting key by `ALTER TABLE` may use only the columns
-    /// added by the same `ALTER` - so that the hint does not lead the user straight to the next error.
-    std::optional<Names> hint_columns;
     /// Set of columns that are enough to read from the table to evaluate the expression. It does not include joined columns.
     NamesAndTypesList required_source_columns;
     /// Same as above but also record alias columns which are expanded. This is for RBAC access check.
@@ -48,6 +42,8 @@ struct TreeRewriterResult
     Aliases aliases;
 
     ASTs aggregates;
+    ASTs window_function_asts;
+    ASTs expressions_with_window_function;
 
     /// Which column is needed to be ARRAY-JOIN'ed to get the specified.
     /// For example, for `SELECT s.v ... ARRAY JOIN a AS s` will get "s.v" -> "a.v".
@@ -61,6 +57,9 @@ struct TreeRewriterResult
     /// The backward mapping for array_join_alias_to_name.
     /// Note: not used further.
     NameToNameMap array_join_name_to_alias;
+
+    /// Predicate optimizer overrides the sub queries
+    bool rewrite_subqueries = false;
 
     /// Whether the query contains explicit columns like "SELECT column1 + column2 FROM table1".
     /// Queries like "SELECT count() FROM table1", "SELECT 1" don't contain explicit columns.
@@ -85,9 +84,9 @@ struct TreeRewriterResult
 
     void collectSourceColumns(bool add_special);
     bool collectUsedColumns(const ASTPtr & query, bool is_select, bool no_throw = false);
-    [[nodiscard]] Names requiredSourceColumns() const { return required_source_columns.getNames(); }
-    [[nodiscard]] const Names & requiredSourceColumnsForAccessCheck() const { return required_source_columns_before_expanding_alias_columns; }
-    [[nodiscard]] NameSet getArrayJoinSourceNameSet() const;
+    Names requiredSourceColumns() const { return required_source_columns.getNames(); }
+    const Names & requiredSourceColumnsForAccessCheck() const { return required_source_columns_before_expanding_alias_columns; }
+    NameSet getArrayJoinSourceNameSet() const;
 };
 
 using TreeRewriterResultPtr = std::shared_ptr<const TreeRewriterResult>;
@@ -109,13 +108,6 @@ public:
         , no_throw(no_throw_)
     {}
 
-    /// Restrict the `maybe you meant` hints for unknown identifiers to these names. @sa TreeRewriterResult::hint_columns.
-    TreeRewriter & setHintColumns(Names hint_columns_)
-    {
-        hint_columns = std::move(hint_columns_);
-        return *this;
-    }
-
     /// Analyze and rewrite not select query
     TreeRewriterResultPtr analyze(
         ASTPtr & query,
@@ -133,15 +125,14 @@ public:
         TreeRewriterResult && result,
         const SelectQueryOptions & select_options = {},
         const std::vector<TableWithColumnNamesAndTypes> & tables_with_columns = {},
-        const Names & required_result_columns = {}) const;
+        const Names & required_result_columns = {},
+        std::shared_ptr<TableJoin> table_join = {}) const;
 
 private:
     static void normalize(ASTPtr & query, Aliases & aliases, const NameSet & source_columns_set, bool ignore_alias, const Settings & settings, bool allow_self_aliases, ContextPtr context_, bool is_create_parameterized_view = false);
 
     /// Do not throw exception from analyze on unknown identifiers, but only return nullptr.
     bool no_throw = false;
-
-    std::optional<Names> hint_columns;
 };
 
 }

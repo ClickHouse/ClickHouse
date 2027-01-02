@@ -99,9 +99,7 @@ ConcurrencyControlRoundRobinScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
             std::unique_lock lock{mutex};
-            const size_t slot_id = last_slot_id;
-            ++last_slot_id;
-            return AcquiredSlotPtr(new Slot(shared_from_this(), slot_id)); // can't use std::make_shared due to private ctor
+            return AcquiredSlotPtr(new Slot(shared_from_this(), last_slot_id++)); // can't use std::make_shared due to private ctor
         }
     }
     return {}; // avoid unnecessary locking
@@ -200,7 +198,6 @@ void ConcurrencyControlRoundRobinScheduler::free(Allocation * allocation)
     auto [amount, waiter] = allocation->cancel();
 
     state.cur_concurrency -= amount;
-    --state.allocations;
     if (waiter)
         removeWaiterLocked(allocation);
     parent.schedule(lock);
@@ -336,9 +333,7 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting, 1);
             std::unique_lock lock{mutex};
-            const size_t slot_id = last_slot_id;
-            ++last_slot_id;
-            return AcquiredSlotPtr(new Slot(shared_from_this(), false, slot_id)); // can't use std::make_shared due to private ctor
+            return AcquiredSlotPtr(new Slot(shared_from_this(), false, last_slot_id++)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -350,9 +345,7 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
             std::unique_lock lock{mutex};
-            const size_t slot_id = last_slot_id;
-            ++last_slot_id;
-            return AcquiredSlotPtr(new Slot(shared_from_this(), true, slot_id)); // can't use std::make_shared due to private ctor
+            return AcquiredSlotPtr(new Slot(shared_from_this(), true, last_slot_id++)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -443,7 +436,6 @@ void ConcurrencyControlFairRoundRobinScheduler::free(Allocation * allocation)
     auto [amount, waiter] = allocation->cancel();
 
     state.cur_concurrency -= amount;
-    --state.allocations;
     if (waiter)
         removeWaiterLocked(allocation);
     parent.schedule(lock);
@@ -576,9 +568,7 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting, 1);
             std::unique_lock lock{mutex};
-            const size_t slot_id = last_slot_id;
-            ++last_slot_id;
-            return AcquiredSlotPtr(new Slot(shared_from_this(), false, slot_id)); // can't use std::make_shared due to private ctor
+            return AcquiredSlotPtr(new Slot(shared_from_this(), false, last_slot_id++)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -589,9 +579,7 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
             std::unique_lock lock{mutex};
-            const size_t slot_id = last_slot_id;
-            ++last_slot_id;
-            return AcquiredSlotPtr(new Slot(shared_from_this(), true, slot_id)); // can't use std::make_shared due to private ctor
+            return AcquiredSlotPtr(new Slot(shared_from_this(), true, last_slot_id++)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -650,9 +638,7 @@ SlotAllocationPtr ConcurrencyControlMaxMinFairScheduler::allocate(std::unique_lo
     SlotCount granted = 0;
     ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsGranted, min);
 
-    const UInt64 sequence_number = next_sequence_number;
-    ++next_sequence_number;
-    auto allocation = SlotAllocationPtr(new Allocation(*this, min, max, granted, sequence_number));
+    auto allocation = SlotAllocationPtr(new Allocation(*this, min, max, granted, next_sequence_number++));
 
     if (granted < limit)
     {
@@ -675,7 +661,6 @@ void ConcurrencyControlMaxMinFairScheduler::free(Allocation * allocation)
     auto [amount, is_waiting] = allocation->cancel();
 
     state.cur_concurrency -= amount;
-    --state.allocations;
     if (is_waiting)
         removeWaiterLocked(allocation);
     parent.schedule(lock);
@@ -775,22 +760,15 @@ ConcurrencyControl & ConcurrencyControl::instance()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ConcurrencyControl: invalid allocation requirements");
 
     std::unique_lock lock{state.mutex};
-    SlotAllocationPtr allocation;
     switch (scheduler)
     {
         case Scheduler::RoundRobin:
-            allocation = round_robin.allocate(lock, min, max);
-            break;
+            return round_robin.allocate(lock, min, max);
         case Scheduler::FairRoundRobin:
-            allocation = fair_round_robin.allocate(lock, min, max);
-            break;
+            return fair_round_robin.allocate(lock, min, max);
         case Scheduler::MaxMinFair:
-            allocation = max_min_fair.allocate(lock, min, max);
-            break;
+            return max_min_fair.allocate(lock, min, max);
     }
-    /// Decremented in `free` of the scheduler, which is called from the destructor of the allocation.
-    ++state.allocations;
-    return allocation;
 }
 
 void ConcurrencyControl::setMaxConcurrency(SlotCount value)
@@ -799,14 +777,6 @@ void ConcurrencyControl::setMaxConcurrency(SlotCount value)
     state.max_concurrency = std::max<SlotCount>(1, value); // never allow max_concurrency to be zero
     state.max_concurrency_metric.changeTo(state.max_concurrency == UnlimitedSlots ? 0 : state.max_concurrency);
     schedule(lock);
-}
-
-SlotCount ConcurrencyControl::getFairShare() const
-{
-    std::unique_lock lock{state.mutex};
-    if (state.max_concurrency == UnlimitedSlots)
-        return UnlimitedSlots;
-    return std::max<SlotCount>(1, state.max_concurrency / (state.allocations + 1));
 }
 
 bool ConcurrencyControl::setScheduler(const String & value)

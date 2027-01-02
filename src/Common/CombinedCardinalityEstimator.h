@@ -23,6 +23,12 @@ enum class ContainerType : uint8_t
     LARGE = 3
 };
 
+static inline ContainerType max(const ContainerType & lhs, const ContainerType & rhs)
+{
+    uint8_t res = std::max(static_cast<uint8_t>(lhs), static_cast<uint8_t>(rhs));
+    return static_cast<ContainerType>(res);
+}
+
 }
 
 /** For a small number of keys - an array of fixed size "on the stack".
@@ -77,15 +83,6 @@ public:
         destroy();
     }
 
-    void ALWAYS_INLINE prefetch(Key value) const
-    {
-        const auto container_type = getContainerType();
-        if (container_type == details::ContainerType::MEDIUM)
-            getContainer<Medium>().prefetch(value);
-        else if (container_type == details::ContainerType::LARGE)
-            getContainer<Large>().prefetch(value);
-    }
-
     void insert(Key value)
     {
         auto container_type = getContainerType();
@@ -105,12 +102,10 @@ public:
         }
         else if (container_type == details::ContainerType::MEDIUM)
         {
-            /// A full set turns into `HyperLogLogCounter` only on a new value, so a repeated value never
-            /// changes the state, and the count stays exact while the set holds every value.
             auto & container = getContainer<Medium>();
             if (container.size() < medium_set_size_max)
                 container.insert(value);
-            else if (!container.has(value))
+            else
             {
                 toLarge();
                 getContainer<Large>().insert(value);
@@ -149,10 +144,13 @@ public:
             {
                 auto & container = getContainer<Medium>();
 
-                /// A set that `read` took from a serialized state may hold more than `medium_set_size_max`
-                /// values. Such a set has no room, like a full one.
-                const size_t room = container.size() < medium_set_size_max ? medium_set_size_max - container.size() : 0;
-                size_t max_unique_values = std::min(n - i, room);
+                if (container.size() >= medium_set_size_max)
+                {
+                    toLarge();
+                    continue;
+                }
+
+                size_t max_unique_values = std::min(n - i, medium_set_size_max - container.size());
                 size_t batch_end = i + max_unique_values;
 
                 /// Add up to max_unique_values without checking the size in the loop.
@@ -161,16 +159,15 @@ public:
                     container.insert(values[i]);
                 }
 
-                /// A full set turns into `HyperLogLogCounter` only on a new value, as in `insert`.
                 for (; i < n; ++i)
                 {
-                    if (container.size() < medium_set_size_max)
-                        container.insert(values[i]);
-                    else if (!container.has(values[i]))
+                    if (container.size() >= medium_set_size_max)
                     {
                         toLarge();
                         break;
                     }
+
+                    container.insert(values[i]);
                 }
             }
             else if (container_type == details::ContainerType::LARGE)
@@ -182,7 +179,7 @@ public:
         }
     }
 
-    [[nodiscard]] UInt64 size() const
+    UInt64 size() const
     {
         auto container_type = getContainerType();
 
@@ -198,36 +195,27 @@ public:
     void merge(const Self & rhs)
     {
         auto container_type = getContainerType();
-        auto rhs_container_type = rhs.getContainerType();
+        auto max_container_type = details::max(container_type, rhs.getContainerType());
 
-        /// When rhs is `HyperLogLogCounter` and we are not, copy it and insert our values into the copy:
-        /// copying is much cheaper than walking all buckets of `HyperLogLogCounter` one at a time.
-        /// This is common, as merging into an empty state happens in `-Merge`, `AggregatingSortedTransform`
-        /// and squashing of aggregate function columns.
-        /// The result is the same, because `HyperLogLogCounter` does not depend on the order of insertion.
-        /// Medium sets are not copied: a hash table is written in the order of its layout, which depends on
-        /// the order of insertion, so a copy would change the bytes of the merged state.
-        if (rhs_container_type == details::ContainerType::LARGE && container_type != details::ContainerType::LARGE)
+        if (container_type != max_container_type)
         {
-            toLarge(std::make_unique<Large>(rhs.getContainer<Large>()));
-            return;
+            if (max_container_type == details::ContainerType::MEDIUM)
+                toMedium();
+            else if (max_container_type == details::ContainerType::LARGE)
+                toLarge();
         }
 
-        if (rhs_container_type == details::ContainerType::MEDIUM && container_type == details::ContainerType::SMALL)
-            toMedium();
-
-        /// Here our container is not smaller than the one of rhs.
-        if (rhs_container_type == details::ContainerType::SMALL)
+        if (rhs.getContainerType() == details::ContainerType::SMALL)
         {
             for (const auto & x : rhs.small)
                 insert(x.getValue());
         }
-        else if (rhs_container_type == details::ContainerType::MEDIUM)
+        else if (rhs.getContainerType() == details::ContainerType::MEDIUM)
         {
             for (const auto & x : rhs.getContainer<Medium>())
                 insert(x.getValue());
         }
-        else
+        else if (rhs.getContainerType() == details::ContainerType::LARGE)
             getContainer<Large>().merge(rhs.getContainer<Large>());
     }
 
@@ -280,13 +268,14 @@ private:
         setContainerType(details::ContainerType::MEDIUM);
     }
 
-    /// Inserts our values into `tmp_large` (an empty counter by default) and switches to it.
-    void toLarge(std::unique_ptr<Large> tmp_large = std::make_unique<Large>())
+    void toLarge()
     {
         auto container_type = getContainerType();
 
         if ((container_type != details::ContainerType::SMALL) && (container_type != details::ContainerType::MEDIUM))
             throw Poco::Exception("Internal error", ErrorCodes::LOGICAL_ERROR);
+
+        auto tmp_large = std::make_unique<Large>();
 
         if (container_type == details::ContainerType::SMALL)
         {
@@ -330,7 +319,7 @@ private:
     }
 
     template <typename T>
-    [[nodiscard]] const T & getContainer() const
+    const T & getContainer() const
     {
         return *reinterpret_cast<T *>(address & mask);
     }
@@ -341,7 +330,7 @@ private:
         address |= static_cast<UInt8>(t);
     }
 
-    [[nodiscard]] details::ContainerType getContainerType() const
+    details::ContainerType getContainerType() const
     {
         return static_cast<details::ContainerType>(address & ~mask);
     }

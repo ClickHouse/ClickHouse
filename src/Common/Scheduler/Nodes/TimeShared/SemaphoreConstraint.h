@@ -51,11 +51,7 @@ public:
     {
         if (child.get() == child_)
         {
-            {
-                std::unique_lock lock(mutex);
-                child_active = false; // deactivate
-            }
-            flushThroughputOnDeactivation();
+            child_active = false; // deactivate
             child->setParentNode(nullptr); // detach
             child.reset();
         }
@@ -75,9 +71,6 @@ public:
             // The parent still counts this node active, but the lowered limit may be exceeded
             limit_lowered = false;
             std::unique_lock lock(mutex);
-            // Drop any activation a concurrent finishRequest queued: this call reports the state to the parent itself,
-            // and a later activation could make a full node active again
-            cancelActivation();
             if (!satisfied())
                 return {nullptr, false};
         }
@@ -90,7 +83,7 @@ public:
         // Deactivate if necessary
         child_active = child_now_active;
         if (!active())
-            incrementCounter(busy_periods);
+            busy_periods++;
 
         if (request)
         {
@@ -102,10 +95,9 @@ public:
                 SCHED_DBG("{} -- acquired(cost={}, requests={}/{}, cost={}/{})",
                     getPath(), request->cost, requests, max_requests, cost, max_cost);
             }
-            incrementDequeued(request->cost, active());
+            incrementDequeued(request->cost);
             return {request, active()};
         }
-        flushThroughputOnDeactivation();
         return {nullptr, false};
     }
 
@@ -153,7 +145,6 @@ public:
                 limit_lowered = true;
                 // Drop any activation a concurrent finishRequest queued under the old limit
                 cancelActivation();
-                flushThroughputOnDeactivation();
             }
         }
     }

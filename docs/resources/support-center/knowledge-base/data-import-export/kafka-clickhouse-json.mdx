@@ -42,10 +42,11 @@ So far, so good.
 
 ## Ingest data into ClickHouse {#ingest-data-into-clickhouse}
 Next, we're going to ingest the data into ClickHouse.
+First, let's enable the JSON type (which is currently experimental), by setting the following property:
 
-<Note>
-In versions 24.8 to 25.2, enable the `JSON` type with `SET allow_experimental_json_type = 1;` before creating the tables below.
-</Note>
+```sql
+SET allow_experimental_json_type = 1;
+```
 
 Now, we'll create the `wiki_queue` table, which uses the [`Kafka` table engine](/integrations/connectors/data-ingestion/kafka/kafka-table-engine).
 
@@ -87,27 +88,26 @@ FROM wiki_queue;
 
 ## Querying JSON data in ClickHouse {#querying-json-data-in-clickhouse}
 We can then write queries against the `wiki` table.
-The paths in the `json` column have the `Dynamic` type, which isn't allowed as a `GROUP BY` key by default, so the queries below read the paths they group by as [typed sub-columns](/reference/data-types/newjson#reading-json-paths-as-sub-columns).
 For example, we could count the number of bots that have committed changes:
 
 ```sql
-SELECT json.bot.:Bool AS bot, count()
+SELECT json.bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─bot───┬─count()─┐
-1. │ true  │    2526 │
-2. │ false │    4691 │
-   └───────┴─────────┘
+   ┌─json.bot─┬─count()─┐
+1. │ true     │    2526 │
+2. │ false    │    4691 │
+   └──────────┴─────────┘
 ```
 
 Or we could find out the users that make the most changes on `en.wikipedia.org`:
 
 ```sql
 SELECT
-    json.user.:String AS user,
+    json.user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -117,7 +117,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─user───────────────────────────────────┬─count()─┐
+    ┌─json.user──────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │

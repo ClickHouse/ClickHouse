@@ -154,11 +154,6 @@ public:
      */
     IAST * partition = nullptr;
 
-    /** Used in UPDATE, DELETE queries with multiple partitions specified via IN PARTITION p1, p2, ...
-     *  An ASTExpressionList of ASTPartition nodes.
-     */
-    IAST * partitions = nullptr;
-
     /// For DELETE/UPDATE WHERE: the predicate that filters the rows to delete/update.
     IAST * predicate = nullptr;
 
@@ -195,7 +190,6 @@ public:
     bool detach = false;        /// true for DETACH PARTITION
 
     bool part = false;          /// true for ATTACH PART, DROP DETACHED PART and MOVE
-    bool part_like = false;     /// Match detached part names with LIKE instead of an exact name.
 
     bool clear_column = false;  /// for CLEAR COLUMN (do not drop column from metadata)
 
@@ -210,8 +204,6 @@ public:
     bool if_exists = false;     /// option for DROP_COLUMN, MODIFY_COLUMN, COMMENT_COLUMN
 
     bool first = false;         /// option for ADD_COLUMN, MODIFY_COLUMN
-
-    bool on_local_group = false; /// for `MODIFY SETTING ... ON LOCAL GROUP`
 
     DataDestinationType move_destination_type{}; /// option for MOVE PART/PARTITION
 
@@ -253,8 +245,6 @@ public:
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
-
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
@@ -292,9 +282,11 @@ public:
     bool isMovePartitionToDiskOrVolumeAlter() const;
 
     bool isCommentAlter() const;
-    bool isSettingsOrCommentAlter() const;
 
-    bool isReplacePartitionAlter() const;
+    /// Every command modifies settings or comments: any mix of MODIFY SETTING /
+    /// RESET SETTING / COMMENT COLUMN / MODIFY COMMENT / comment-only MODIFY COLUMN.
+    /// The single-type isSettingsAlter / isCommentAlter miss such mixed batches.
+    bool isSettingsOrCommentAlter() const;
 
     String getID(char) const override;
 
@@ -310,8 +302,6 @@ public:
     QueryKind getQueryKind() const override { return QueryKind::Alter; }
 
 protected:
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
-
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
     bool isOneCommandTypeOnly(const ASTAlterCommand::Type & type) const;

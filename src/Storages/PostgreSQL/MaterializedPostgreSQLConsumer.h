@@ -36,9 +36,9 @@ private:
     {
         explicit StorageData(const StorageInfo & storage_info, LoggerPtr log_);
 
-        [[nodiscard]] size_t getColumnsNum() const { return table_description.sample_block.columns(); }
+        size_t getColumnsNum() const { return table_description.sample_block.columns(); }
 
-        [[nodiscard]] const Block & getSampleBlock() const { return table_description.sample_block; }
+        const Block & getSampleBlock() const { return table_description.sample_block; }
 
         using ArrayInfo = UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo>;
 
@@ -99,16 +99,16 @@ public:
             const String & start_lsn,
             size_t max_block_size_,
             bool schema_as_a_part_of_table_name_,
-            const StorageInfos & storages_,
+            StorageInfos storages_,
             const String & name_for_logger);
 
     bool consume();
 
     /// Called from reloadFromSnapshot by replication handler. This method is needed to move a table back into synchronization
     /// process if it was skipped due to schema changes.
-    void updateNested(const String & table_name, const StorageInfo & nested_storage_info, Int32 table_id, const String & table_start_lsn);
+    void updateNested(const String & table_name, StorageInfo nested_storage_info, Int32 table_id, const String & table_start_lsn);
 
-    void addNested(const String & postgres_table_name, const StorageInfo & nested_storage_info, const String & table_start_lsn);
+    void addNested(const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn);
 
     void removeNested(const String & postgres_table_name);
 
@@ -188,7 +188,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// `_version` of the changes of the current transaction: the LSN of its commit record, from the `Begin` message.
+    /// current_lsn converted from String to Int64 via getLSNValue().
     UInt64 lsn_value;
 
     size_t max_block_size;

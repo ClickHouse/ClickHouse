@@ -46,13 +46,7 @@ node3 = cluster.add_instance(
     user_configs=["configs/user_admin.xml"],
 )
 node4 = cluster.add_instance(
-    "node4",
-    # The `default` user has a password here, and a dictionary that reads this server
-    # without credentials does not authenticate as `default`:
-    # see `test_clickhouse_local_without_credentials`.
-    main_configs=["configs/dictionaries_use_sql_security.xml"],
-    dictionaries=["configs/dictionaries/dictionary_without_credentials.xml"],
-    user_configs=["configs/user_admin.xml", "configs/config_password.xml"],
+    "node4", user_configs=["configs/user_admin.xml", "configs/config_password.xml"]
 )
 node5 = cluster.add_instance(
     "node5",
@@ -524,69 +518,6 @@ def test_clickhouse_remote(started_cluster):
     ) == "17\n"
 
 
-# https://github.com/ClickHouse/ClickHouse/issues/48597
-def test_clickhouse_remote_same_name(started_cluster):
-    # A dictionary must not read itself, but that can only happen when the source is this very server.
-    # A table on another server that merely happens to share the dictionary's database and table name
-    # is a different object, and reading it is exactly what the dictionary is for.
-    node4.query("DROP TABLE IF EXISTS test.same_name", user="admin")
-    node4.query(
-        "CREATE TABLE test.same_name (id UInt64, SomeValue1 UInt8, SomeValue2 String) ENGINE = MergeTree() ORDER BY id",
-        user="admin",
-    )
-    node4.query("INSERT INTO test.same_name VALUES (17, 17, 'remote')", user="admin")
-
-    node3.query("DROP DICTIONARY IF EXISTS test.same_name", user="admin")
-    node3.query(
-        """
-        CREATE DICTIONARY test.same_name(
-            id UInt64,
-            SomeValue1 UInt8,
-            SomeValue2 String
-        )
-        PRIMARY KEY id
-        LAYOUT(FLAT())
-        SOURCE(CLICKHOUSE(HOST 'node4' PORT 9000 USER 'default' PASSWORD 'default' TABLE 'same_name' DB 'test'))
-        LIFETIME(MIN 1 MAX 10)
-        """,
-        user="admin",
-    )
-
-    assert (
-        node3.query(
-            "SELECT dictGetUInt8('test.same_name', 'SomeValue1', toUInt64(17))",
-            user="admin",
-        )
-        == "17\n"
-    )
-
-    # A source on the local server that names the dictionary itself is still refused.
-    node3.query("DROP DICTIONARY IF EXISTS test.self_reference", user="admin")
-    node3.query(
-        """
-        CREATE DICTIONARY test.self_reference(
-            id UInt64,
-            SomeValue1 UInt8,
-            SomeValue2 String
-        )
-        PRIMARY KEY id
-        LAYOUT(FLAT())
-        SOURCE(CLICKHOUSE(TABLE 'self_reference' DB 'test'))
-        LIFETIME(MIN 1 MAX 10)
-        """,
-        user="admin",
-    )
-    with pytest.raises(QueryRuntimeException, match="cannot be dictionary table"):
-        node3.query(
-            "SELECT dictGetUInt8('test.self_reference', 'SomeValue1', toUInt64(17))",
-            user="admin",
-        )
-
-    node3.query("DROP DICTIONARY test.same_name", user="admin")
-    node3.query("DROP DICTIONARY test.self_reference", user="admin")
-    node4.query("DROP TABLE test.same_name", user="admin")
-
-
 # https://github.com/ClickHouse/ClickHouse/issues/38450
 #  suggests placing 'secure' in named_collections
 def test_secure(started_cluster):
@@ -743,68 +674,3 @@ def test_named_collection(started_cluster):
     ) == "0\n"
 
     node1.query("DROP DICTIONARY test.clickhouse_named_collection")
-
-
-def test_clickhouse_local_without_credentials(started_cluster):
-    # On node4 the `default` user has a password, so a dictionary that reads this server
-    # without `user` and `password` could not authenticate as `default` with an empty
-    # password. With `dictionaries_without_credentials_use_sql_security` enabled in
-    # `access_control_improvements`, nobody authenticates.
-    as_default = {"user": "default", "password": "default"}
-    get = "SELECT dictGet('{}', 'SomeValue2', toUInt64(17))"
-    create = """
-        CREATE OR REPLACE DICTIONARY test.{}
-        (id UInt64, SomeValue1 UInt8, SomeValue2 String)
-        PRIMARY KEY id LAYOUT(DIRECT())
-        SOURCE(CLICKHOUSE({} TABLE 'xml_dictionary_table' DB 'test'))
-        """
-
-    node4.query("DROP DICTIONARY IF EXISTS test.without_credentials SYNC", **as_default)
-    node4.query("DROP DICTIONARY IF EXISTS test.with_credentials SYNC", **as_default)
-    node4.query("DROP USER IF EXISTS dictionary_creator", **as_default)
-
-    # A dictionary from a configuration file has no creator: it reads without a user.
-    assert (
-        node4.query(get.format("xml_dictionary_without_credentials"), **as_default)
-        == "11\n"
-    )
-
-    # A dictionary created by a query reads its source as the user who created it.
-    node4.query("CREATE USER dictionary_creator", **as_default)
-    node4.query(
-        "GRANT CREATE DICTIONARY, DROP DICTIONARY, dictGet ON test.* "
-        "TO dictionary_creator",
-        **as_default,
-    )
-    node4.query(
-        "GRANT SELECT ON test.xml_dictionary_table TO dictionary_creator",
-        **as_default,
-    )
-    node4.query(create.format("without_credentials", ""), user="dictionary_creator")
-    assert "DEFINER = dictionary_creator SQL SECURITY DEFINER" in node4.query(
-        "SHOW CREATE DICTIONARY test.without_credentials", **as_default
-    )
-    assert node4.query(get.format("test.without_credentials"), **as_default) == "11\n"
-
-    node4.query(
-        "REVOKE SELECT ON test.xml_dictionary_table FROM dictionary_creator",
-        **as_default,
-    )
-    assert "ACCESS_DENIED" in node4.query_and_get_error(
-        get.format("test.without_credentials"), **as_default
-    )
-
-    # A source with credentials authenticates as before.
-    node4.query(create.format("with_credentials", "USER 'default'"), **as_default)
-    assert "AUTHENTICATION_FAILED" in node4.query_and_get_error(
-        get.format("test.with_credentials"), **as_default
-    )
-    node4.query(
-        create.format("with_credentials", "USER 'default' PASSWORD 'default'"),
-        **as_default,
-    )
-    assert node4.query(get.format("test.with_credentials"), **as_default) == "11\n"
-
-    node4.query("DROP DICTIONARY test.without_credentials SYNC", **as_default)
-    node4.query("DROP DICTIONARY test.with_credentials SYNC", **as_default)
-    node4.query("DROP USER dictionary_creator", **as_default)

@@ -10,8 +10,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/AsyncCallback.h>
-#include <Common/Socket.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/checkSSLReturnCode.h>
 
 #include <algorithm>
@@ -55,14 +54,14 @@ ssize_t WriteBufferFromPocoSocket::socketSendBytesImpl(const char * ptr, size_t 
         bool secure = socket.secure();
         res = socket.impl()->sendBytes(ptr, static_cast<int>(size));
 
-        /// Check would-block (`EAGAIN` on POSIX, `WSAEWOULDBLOCK` on Windows) and ERR_SSL_WANT_WRITE/ERR_SSL_WANT_READ for secure socket (writing to secure socket can read too).
-        while (res < 0 && (Socket::isWouldBlock(Socket::lastError()) || (secure && (checkSSLWantRead(res) || checkSSLWantWrite(res)))))
+        /// Check EAGAIN and ERR_SSL_WANT_WRITE/ERR_SSL_WANT_READ for secure socket (writing to secure socket can read too).
+        while (res < 0 && (errno == EAGAIN || (secure && (checkSSLWantRead(res) || checkSSLWantWrite(res)))))
         {
             /// In case of ERR_SSL_WANT_READ we should wait for socket to be ready for reading, otherwise - for writing.
             if (secure && checkSSLWantRead(res))
-                async_callback(Socket(socket.impl()->sockfd()).toDescriptor(), socket.getReceiveTimeout(), AsyncEventTimeoutType::RECEIVE, socket_description, AsyncEvent::READ | AsyncEvent::ERROR);
+                async_callback(socket.impl()->sockfd(), socket.getReceiveTimeout(), AsyncEventTimeoutType::RECEIVE, socket_description, AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
             else
-                async_callback(Socket(socket.impl()->sockfd()).toDescriptor(), socket.getSendTimeout(), AsyncEventTimeoutType::SEND, socket_description, AsyncEvent::WRITE | AsyncEvent::ERROR);
+                async_callback(socket.impl()->sockfd(), socket.getSendTimeout(), AsyncEventTimeoutType::SEND, socket_description, AsyncTaskExecutor::Event::WRITE | AsyncTaskExecutor::Event::ERROR);
 
             /// Try to write again.
             res = socket.impl()->sendBytes(ptr, static_cast<int>(size));
@@ -129,13 +128,11 @@ void WriteBufferFromPocoSocket::socketSendBytes(const char * ptr, size_t size)
             throw NetException(ErrorCodes::NETWORK_ERROR, "{}, while writing to socket ({} -> {})", e.displayText(),
                                our_address.toString(), peer_address.toString());
         }
-        catch (const Poco::TimeoutException & e)
+        catch (const Poco::TimeoutException &)
         {
-            /// Carries what timed out, e.g. the TLS handshake rather than an ordinary write.
-            const std::string detail = e.message().empty() ? "" : ": " + e.message();
-            throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while writing to socket ({}, {} ms){}",
+            throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while writing to socket ({}, {} ms)",
                 peer_address.toString(),
-                socket.impl()->getSendTimeout().totalMilliseconds(), detail);
+                socket.impl()->getSendTimeout().totalMilliseconds());
         }
         catch (const Poco::IOException & e)
         {
@@ -186,13 +183,11 @@ void WriteBufferFromPocoSocket::nextImpl()
             throw NetException(ErrorCodes::NETWORK_ERROR, "{}, while writing to socket ({} -> {})", e.displayText(),
                                our_address.toString(), peer_address.toString());
         }
-        catch (const Poco::TimeoutException & e)
+        catch (const Poco::TimeoutException &)
         {
-            /// Carries what timed out, e.g. the TLS handshake rather than an ordinary write.
-            const std::string detail = e.message().empty() ? "" : ": " + e.message();
-            throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while writing to socket ({}, {} ms){}",
+            throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while writing to socket ({}, {} ms)",
                 peer_address.toString(),
-                socket.impl()->getSendTimeout().totalMilliseconds(), detail);
+                socket.impl()->getSendTimeout().totalMilliseconds());
         }
         catch (const Poco::IOException & e)
         {

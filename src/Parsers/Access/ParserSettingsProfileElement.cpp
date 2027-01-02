@@ -8,7 +8,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <base/insertAtEnd.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -170,9 +169,9 @@ namespace
                                       Expected & expected,
                                       bool id_mode,
                                       bool use_inherit_keyword,
-                                      VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> & res)
+                                      std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> & res)
     {
-        VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+        std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
         bool found_none = false;
 
         bool expect_profiles = false;
@@ -264,7 +263,7 @@ namespace
 
 bool ParserSettingsProfileElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
     if (!parseSettingsProfileElements(pos, expected, id_mode, use_inherit_keyword, elements))
         return false;
 
@@ -278,7 +277,7 @@ bool ParserSettingsProfileElement::parseImpl(Pos & pos, ASTPtr & node, Expected 
 
 bool ParserSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
     if (!parseSettingsProfileElements(pos, expected, id_mode, use_inherit_keyword, elements))
         return false;
 
@@ -291,13 +290,13 @@ bool ParserSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Expected
 
 bool ParserAlterSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> add_settings;
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> modify_settings;
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> drop_settings;
+    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> add_settings;
+    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> modify_settings;
+    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> drop_settings;
     bool drop_all_settings = false;
     bool drop_all_profiles = false;
 
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> old_style_settings;
+    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> old_style_settings;
     if (parseSettingsProfileElements(pos, expected, /* id_mode= */ false, use_inherit_keyword, old_style_settings))
     {
         /// old style: "SETTINGS ..." replaces all the settings ad profiles.

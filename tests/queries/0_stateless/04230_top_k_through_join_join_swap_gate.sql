@@ -1,12 +1,13 @@
 -- Regression test: `topKThroughJoin` defers to second-pass `optimizeReadInOrder`
 -- only when `query_plan_join_swap_table` is explicitly `false`. The deferral
--- runs in the first pass on the logical join,
--- but `optimizeJoinLogical` runs later and can swap `LEFT` to `RIGHT`
--- when the swap is allowed. After the swap,
+-- runs in the first pass on the logical (or not-yet-optimized physical) join,
+-- but `optimizeJoinLegacy` runs later and can swap `LEFT` to `RIGHT` via
+-- `TableJoin::swapSides` when the swap is allowed. After the swap,
 -- `optimizeReadInOrder` rejects the join (`isInnerOrLeft(JoinKind::Right)`
 -- is false) and silently disables both optimizations. The gate makes the
 -- deferral commit only when the join side is guaranteed stable.
 
+SET enable_analyzer = 1;
 SET query_plan_top_k_through_join = 1;
 
 DROP TABLE IF EXISTS t_l;
@@ -29,7 +30,7 @@ FROM ( EXPLAIN actions = 0
     ORDER BY l.k DESC LIMIT 10
     SETTINGS query_plan_join_swap_table = false,
              optimize_read_in_order = 1,
-             query_plan_read_in_order_through_join = 1,
+             query_plan_read_in_order = 1, query_plan_read_in_order_through_join = 1,
              query_plan_max_limit_for_top_k_optimization = 0,
              enable_join_runtime_filters = 0, enable_lazy_columns_replication = 0,
              query_plan_optimize_lazy_materialization = 0,
@@ -48,7 +49,7 @@ FROM ( EXPLAIN actions = 0
     ORDER BY l.k DESC LIMIT 10
     SETTINGS query_plan_join_swap_table = true,
              optimize_read_in_order = 1,
-             query_plan_read_in_order_through_join = 1,
+             query_plan_read_in_order = 1, query_plan_read_in_order_through_join = 1,
              query_plan_max_limit_for_top_k_optimization = 0,
              enable_join_runtime_filters = 0, enable_lazy_columns_replication = 0,
              query_plan_optimize_lazy_materialization = 0,

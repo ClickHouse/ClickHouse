@@ -10,11 +10,12 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHistory.jsx";
-import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，且根据 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-## compile_aggregate_expressions {#compile_aggregate_expressions}
+<div id="compile_aggregate_expressions">
+  ## compile_aggregate_expressions
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -29,7 +30,9 @@ Possible values:
 
 * [min&#95;count&#95;to&#95;compile&#95;aggregate&#95;expression](/zh/reference/settings/session-settings/min-count#min_count_to_compile_aggregate_expression)
 
-## compile_expressions {#compile_expressions}
+<div id="compile_expressions">
+  ## compile_expressions
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -37,7 +40,9 @@ Possible values:
 
 将一些标量函数和运算符编译为原生代码。
 
-## compile_regular_expressions {#compile_regular_expressions}
+<div id="compile_regular_expressions">
+  ## compile_regular_expressions
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -45,17 +50,9 @@ Possible values:
 
 将 `match` 和 `extract` 等函数中使用的简单正则表达式编译为原生代码。超出受支持子集的模式会自动回退到通用引擎。
 
-## compile_regular_expressions_to_bitstreams {#compile_regular_expressions_to_bitstreams}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增实验性设置，用于通过位流匹配正则表达式。"}]}]} />
-
-将 `match` 中的正则表达式编译为按位运算，像 Parabix 那样在一次处理遍中完成对某一列所有行的匹配。这种匹配器同样支持选择分支 (alternation) 和重复分组，且匹配速度与数据内容无关。仅在与 `compile_regular_expressions` 配合使用时生效。
-
-## compile_sort_description {#compile_sort_description}
+<div id="compile_sort_description">
+  ## compile_sort_description
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <Common/PODArray_fwd.h>
 #include <Core/Block.h>
@@ -25,7 +24,7 @@ public:
         /// Additional sources that are worth reading ahead because the merge is likely
         /// to need them soon (e.g. sources deferred behind a virtual row). Unlike
         /// `required_source`, the algorithm does not wait for data from them.
-        VectorWithMemoryTracking<size_t> sources_to_prefetch;
+        std::vector<size_t> sources_to_prefetch;
 
         explicit Status(Chunk chunk_) : chunk(std::move(chunk_)) {}
         explicit Status(Chunk chunk_, bool is_finished_) : chunk(std::move(chunk_)), is_finished(is_finished_) {}
@@ -56,7 +55,7 @@ public:
         }
     };
 
-    using Inputs = VectorWithMemoryTracking<Input>;
+    using Inputs = std::vector<Input>;
 
     static void removeConstAndSparse(Input & input)
     {
@@ -70,7 +69,28 @@ public:
             removeConstAndSparse(input);
     }
 
-    static void removeReplicatedFromSortingColumns(Input & input, const PositionalSortDescription & description)
+    static void removeReplicatedFromSortingColumns(const SharedHeader & header, Input & input, const SortDescription & description)
+    {
+        if (!input.chunk)
+            return;
+
+        size_t num_rows = input.chunk.getNumRows();
+        auto columns = input.chunk.detachColumns();
+        for (const auto & column_desc : description)
+        {
+            size_t column_number = header->getPositionByName(column_desc.column_name);
+            columns[column_number] = columns[column_number]->convertToFullColumnIfReplicated();
+        }
+        input.chunk.setColumns(std::move(columns), num_rows);
+    }
+
+    static void removeReplicatedFromSortingColumns(const SharedHeader & header, Inputs & inputs, const SortDescription & description)
+    {
+        for (auto & input : inputs)
+            removeReplicatedFromSortingColumns(header, input, description);
+    }
+
+    static void removeReplicatedFromSortingColumns(Input & input, const SortDescriptionWithPositions & description)
     {
         if (!input.chunk)
             return;
@@ -82,13 +102,13 @@ public:
         input.chunk.setColumns(std::move(columns), num_rows);
     }
 
-    static void removeReplicatedFromSortingColumns(Inputs & inputs, const PositionalSortDescription & description)
+    static void removeReplicatedFromSortingColumns(Inputs & inputs, const SortDescriptionWithPositions & description)
     {
         for (auto & input : inputs)
             removeReplicatedFromSortingColumns(input, description);
     }
 
-    [[nodiscard]] virtual const char * getName() const = 0;
+    virtual const char * getName() const = 0;
     virtual void initialize(Inputs inputs) = 0;
     virtual void consume(Input & input, size_t source_num) = 0;
     virtual Status merge() = 0;
@@ -110,7 +130,7 @@ public:
         UInt64 blocks = 0;
     };
 
-    [[nodiscard]] virtual MergedStats getMergedStats() const = 0;
+    virtual MergedStats getMergedStats() const = 0;
 };
 
 // TODO: use when compile with clang which could support it

@@ -2,6 +2,7 @@
 title: "Join Order Benchmark (JOB)"
 description: "The Join Order Benchmark (JOB) data set and queries."
 sidebarTitle: "JOB"
+slug: "/getting-started/example-datasets/job"
 doc_type: "guide"
 keywords: ["example dataset", "job", "join order benchmark", "benchmark", "performance testing", "query optimizer", "join ordering"]
 ---
@@ -93,17 +94,17 @@ The 113 JOB queries can be found [here](https://github.com/ClickHouse/ClickHouse
 
 The queries reference the tables by name, so run them against the `job` database (for example, with `clickhouse client --database job`).
 
-Try query `1a` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To run it locally, replace `datasets.job_` with `job.` in the table names.
+An example query (`1a`):
 
 ```sql
 SELECT MIN(mc.note) AS production_note,
        MIN(t.title) AS movie_title,
        MIN(t.production_year) AS movie_year
-FROM datasets.job_company_type AS ct,
-     datasets.job_info_type AS it,
-     datasets.job_movie_companies AS mc,
-     datasets.job_movie_info_idx AS mi_idx,
-     datasets.job_title AS t
+FROM company_type AS ct,
+     info_type AS it,
+     movie_companies AS mc,
+     movie_info_idx AS mi_idx,
+     title AS t
 WHERE ct.kind = 'production companies'
   AND it.info = 'top 250 rank'
   AND mc.note NOT LIKE '%(as Metro-Goldwyn-Mayer Pictures)%'

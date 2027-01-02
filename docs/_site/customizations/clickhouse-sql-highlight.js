@@ -42,7 +42,7 @@
     'CROSS', 'CUBE', 'CURRENT',
     'DATABASE', 'DATABASES', 'DAY', 'DEDUPLICATE', 'DEFAULT', 'DELETE', 'DESC', 'DESCENDING',
     'DESCRIBE', 'DETACH', 'DICTIONARIES', 'DICTIONARY', 'DISK', 'DISTINCT', 'DISTRIBUTED',
-    'DROP', 'ELSE', 'END', 'ENGINE', 'ESTIMATE', 'EXCEPT', 'EXCHANGE', 'EXISTS',
+    'DROP', 'ELSE', 'END', 'ENGINE', 'ESTIMATE', 'EVENTS', 'EXCEPT', 'EXCHANGE', 'EXISTS',
     'EXPLAIN', 'EXPRESSION', 'EXTENDED', 'EXTRACT',
     'FALSE', 'FETCH', 'FETCHES', 'FILE', 'FILESYSTEM', 'FINAL', 'FIRST', 'FLUSH', 'FOLLOWING',
     'FOR', 'FOREIGN', 'FORMAT', 'FREEZE', 'FROM', 'FULL', 'FUNCTION',
@@ -63,13 +63,13 @@
     'RETURNS', 'REVOKE', 'RIGHT', 'ROLE', 'ROLLBACK', 'ROLLUP', 'ROW', 'ROWS',
     'SAMPLE', 'SECOND', 'SELECT', 'SEMI', 'SENDS', 'SET', 'SETS', 'SETTINGS', 'SHARD',
     'SHOW', 'SIGNED', 'SOURCE', 'SQL_SECURITY', 'START', 'STEP', 'STORAGE', 'STRICT',
-    'SUBPARTITION', 'SUBSTRING', 'SUSPEND', 'SYNC', 'SYNTAX', 'SYSTEM',
+    'STRICTLY_ASCENDING', 'SUBPARTITION', 'SUBSTRING', 'SUSPEND', 'SYNC', 'SYNTAX', 'SYSTEM',
     'TABLE', 'TABLES', 'TEMPORARY', 'TEST', 'THEN', 'TIES', 'TIMESTAMP', 'TO', 'TOP',
     'TOTALS', 'TRACKING', 'TRAILING', 'TRANSACTION', 'TRIGGER', 'TRIM', 'TRUE', 'TRUNCATE',
     'TYPE',
     'UNBOUNDED', 'UNFREEZE', 'UNION', 'UNIQUE', 'UNSIGNED', 'UPDATE', 'USE', 'USING',
     'UUID', 'VALUES', 'VARYING', 'VIEW', 'VIRTUAL', 'VISIBLE',
-    'WEEK', 'WHEN', 'WHERE', 'WINDOW', 'WITH', 'WORK', 'WRITABLE',
+    'WATCH', 'WEEK', 'WHEN', 'WHERE', 'WINDOW', 'WITH', 'WORK', 'WRITABLE',
     'XOR', 'YEAR', 'ZKPATH',
   ]);
 
@@ -127,15 +127,14 @@
     return loadLexer().then(function (exports) {
       var queryBytes = new TextEncoder().encode(query);
 
-      // Keep the input above the module's stack, as in `play.html`.
-      var required = exports.__heap_base.value + exports.clickhouse_lexer_size + queryBytes.length + 8;
+      var required = exports.clickhouse_lexer_size + queryBytes.length + 8;
       if (exports.memory.buffer.byteLength < required) {
         var pages = Math.ceil((required - exports.memory.buffer.byteLength) / 65536);
         exports.memory.grow(pages);
       }
 
       var buffer = exports.memory.buffer;
-      var memoryOffset = exports.__heap_base.value;
+      var memoryOffset = 0;
 
       var lexer = memoryOffset;
       memoryOffset += exports.clickhouse_lexer_size;
@@ -212,21 +211,23 @@
 
   // Tokenize `code` and return it as an array of lines, where each line is an
   // array of styled segments.
-  function buildHighlightedLines(code, tokens) {
-    var lines = [[]];
-    var consumed = 0;
-    for (var i = 0; i < tokens.length; i++) {
-      var text = tokens[i].token;
-      consumed += text.length;
-      pushSegment(lines, text, tokenClass(tokens, i));
-    }
-    // Any tail not covered by tokens (lexer error / size limit) is rendered
-    // plain rather than as an error: docs SQL blocks may be followed by
-    // non-SQL text. Plain output keeps the block readable.
-    if (consumed < code.length) {
-      pushSegment(lines, code.slice(consumed), '');
-    }
-    return lines;
+  function buildHighlightedLines(code) {
+    return tokenize(code).then(function (tokens) {
+      var lines = [[]];
+      var consumed = 0;
+      for (var i = 0; i < tokens.length; i++) {
+        var text = tokens[i].token;
+        consumed += text.length;
+        pushSegment(lines, text, tokenClass(tokens, i));
+      }
+      // Any tail not covered by tokens (lexer error / size limit) is rendered
+      // plain rather than as an error: docs SQL blocks may be followed by
+      // non-SQL text. Plain output keeps the block readable.
+      if (consumed < code.length) {
+        pushSegment(lines, code.slice(consumed), '');
+      }
+      return lines;
+    });
   }
 
   // ---- DOM integration ------------------------------------------------------
@@ -294,8 +295,7 @@
 
     code.dataset.chSqlState = 'pending';
 
-    tokenize(source).then(function (tokens) {
-      var lines = buildHighlightedLines(source, tokens);
+    buildHighlightedLines(source).then(function (lines) {
       // Only rebuild when the line structure matches exactly; otherwise leave
       // Shiki's output untouched to avoid corrupting the block.
       if (lines.length !== lineEls.length) {
@@ -306,12 +306,6 @@
       for (var i = 0; i < lineEls.length; i++) renderLine(lineEls[i], lines[i]);
       code.classList.add('ch-sql-hl');
       code.dataset.chSqlState = 'done';
-
-      // Both generated examples and ordinary Markdown fences reach here.
-      // Mintlify can load the two custom scripts in either order.
-      customElements.whenDefined('ch-sql-example').then(function (Example) {
-        if (code.isConnected) Example.enhance(block, source, tokens);
-      });
     }).catch(function (e) {
       code.dataset.chSqlState = 'failed';
       // eslint-disable-next-line no-console
@@ -320,7 +314,7 @@
   }
 
   function scan() {
-    var blocks = document.querySelectorAll('.code-block[language="sql" i]');
+    var blocks = document.querySelectorAll('.code-block[language="sql"]');
     for (var i = 0; i < blocks.length; i++) enhanceBlock(blocks[i]);
   }
 

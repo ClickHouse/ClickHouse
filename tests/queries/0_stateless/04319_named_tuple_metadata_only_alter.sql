@@ -1,4 +1,4 @@
--- Tags: long, no-fasttest, no-msan
+-- Tags: long, no-fasttest
 
 SET allow_metadata_only_named_tuple_alter = 1;
 
@@ -240,11 +240,9 @@ INSERT INTO t_named_tuple_alter VALUES (1, [(1, 'a')], 99);
 
 SELECT 'Case 14 (stream collision rejected):';
 -- The new `c` subfield in `items` would generate stream "items.c" which collides
--- with the existing top-level `items.c` column. It would also make the stored column `items.c`
--- the name of a subcolumn of `items`, and that check refuses the `ALTER` before the validation
--- of stream names is reached.
+-- with the existing top-level `items.c` column. The pre-existing validation must reject.
 ALTER TABLE t_named_tuple_alter
-    MODIFY COLUMN items Nested(a Int64, b String, c Nullable(Int64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+    MODIFY COLUMN items Nested(a Int64, b String, c Nullable(Int64)); -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_named_tuple_alter;
 SET flatten_nested = 1;
@@ -651,7 +649,7 @@ DROP TABLE t_named_tuple_alter;
 -- subcolumn reads of missing Nullable subfields produce all-NULL
 -- via fillMissingColumns, inconsistent with whole-column CAST defaults.
 -- ============================================================
-SET enable_nullable_tuple_type = 1;
+SET allow_experimental_nullable_tuple_type = 1;
 
 CREATE TABLE t_named_tuple_alter (id UInt64, t Nullable(Tuple(a UInt64)))
 ENGINE = MergeTree ORDER BY id;

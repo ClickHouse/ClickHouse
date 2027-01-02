@@ -21,9 +21,7 @@ nc="nc_${uniq}"
 s3_endpoint="http://localhost:11111"
 s3="${s3_endpoint}/test"
 
-# The setup stops at its first failed step: the restores below would read the objects that it did not write.
-set -e
-${CLICKHOUSE_CLIENT} -m -q "
+${CLICKHOUSE_CLIENT} --send_logs_level error -m -q "
 DROP USER IF EXISTS ${user}, ${user2};
 DROP NAMED COLLECTION IF EXISTS ${nc};
 DROP NAMED COLLECTION IF EXISTS ${nc}_l;
@@ -71,7 +69,6 @@ for object in ${objects}; do
     INSERT INTO FUNCTION s3('${s3}/${uniq}/primary/${object}', 'test', 'testtest', 'RawBLOB')
     SELECT * FROM s3('${s3}/${uniq}/secret/${object}', 'test', 'testtest', 'RawBLOB')"
 done
-set +e
 
 ${CLICKHOUSE_CLIENT} -m -q "
 CREATE NAMED COLLECTION ${nc} AS url = '${s3}/${uniq}/primary', access_key_id = 'test', secret_access_key = 'testtest';
@@ -119,7 +116,7 @@ ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d3c"
 
 echo '--- ON CLUSTER, a Backup database that opens it through the collection'
 # The database inside is absent, so the Backup database loads no table: only the opening of its backup is checked.
-${CLICKHOUSE_CLIENT} -m -q "
+${CLICKHOUSE_CLIENT} --send_logs_level error -m -q "
 CREATE DATABASE ${db}_b ENGINE = Backup('${db}_absent', S3(${nc}));
 BACKUP DATABASE ${db}_b TO S3('${s3}/${uniq}/outer', 'test', 'testtest') FORMAT Null;
 DROP DATABASE ${db}_b SYNC;

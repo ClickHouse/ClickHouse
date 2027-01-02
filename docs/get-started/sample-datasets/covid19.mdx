@@ -2,6 +2,7 @@
 description: 'COVID-19 Open-Data is a large, open-source database of COVID-19 epidemiological
   data and related factors like demographics, economics, and government responses'
 sidebarTitle: 'COVID-19 open-data'
+slug: /getting-started/example-datasets/covid19
 title: 'COVID-19 open data'
 keywords: ['COVID-19 data', 'epidemiological data', 'health dataset', 'example dataset', 'getting started']
 doc_type: 'guide'
@@ -11,10 +12,10 @@ COVID-19 Open-Data attempts to assemble the largest Covid-19 epidemiological dat
 
 The details are in GitHub [here](https://github.com/GoogleCloudPlatform/covid-19-open-data).
 
-You can easily insert this data into ClickHouse.
+It's easy to insert this data into ClickHouse...
 
 <Note>
-To try these commands yourself, you can sign up for a free [ClickHouse Cloud trial](https://clickhouse.cloud/signUp?loc=docs-get-started-sample-datasets-covid19) or run them on [self-hosted ClickHouse](/get-started/setup/install).
+The following commands were executed on a **Production** instance of [ClickHouse Cloud](https://clickhouse.cloud). You can easily run them on a local install as well.
 </Note>
 
 1. Let's see what the data looks like:
@@ -108,13 +109,11 @@ INSERT INTO covid19
     );
 ```
 
-5. Count the rows in the dataset.
-
-Run the queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) or remove the `datasets.` prefix to use the table you loaded.
+5. It goes pretty quick - let's see how many rows were inserted:
 
 ```sql
 SELECT formatReadableQuantity(count())
-FROM datasets.covid19;
+FROM covid19;
 ```
 
 ```response
@@ -127,7 +126,7 @@ FROM datasets.covid19;
 
 ```sql
 SELECT formatReadableQuantity(sum(new_confirmed))
-FROM datasets.covid19;
+FROM covid19;
 ```
 
 ```response
@@ -144,7 +143,7 @@ SELECT
    new_confirmed,
    location_key,
    date
-FROM datasets.covid19;
+FROM covid19;
 ```
 
 8. This query determines the latest values for each location. We can't use `max(date)` because not all countries reported every day, so we grab the last row using `ROW_NUMBER`:
@@ -156,7 +155,7 @@ WITH latest_deaths_data AS
             new_deceased,
             new_confirmed,
             ROW_NUMBER() OVER (PARTITION BY location_key ORDER BY date DESC) AS rn
-     FROM datasets.covid19)
+     FROM covid19)
 SELECT location_key,
        date,
        new_deceased,
@@ -174,7 +173,7 @@ SELECT
    new_confirmed,
    location_key,
    date
-FROM datasets.covid19
+FROM covid19
 WHERE location_key = 'US_DC';
 ```
 
@@ -210,7 +209,7 @@ WITH confirmed_lag AS (
       PARTITION BY location_key
       ORDER BY date
     ) AS confirmed_previous_day
-  FROM datasets.covid19
+  FROM covid19
 ),
 confirmed_percent_change AS (
   SELECT

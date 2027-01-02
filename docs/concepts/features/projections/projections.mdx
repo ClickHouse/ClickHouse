@@ -1,11 +1,14 @@
 ---
+slug: /data-modeling/projections
 title: 'Projections'
-description: 'Page describing what projections are, how they can be used to improve query performance, and how they differ from materialized views.'
+description: 'Page describing what projections are, how they can be used to improve
+query performance, and how they differ from materialized views.'
 keywords: ['projection', 'projections', 'query optimization']
 sidebar_order: 1
 doc_type: 'guide'
 ---
 
+import { Image } from "/snippets/components/Image.jsx";
 import { RunnableCode } from "/snippets/components/RunnableCode/RunnableCode.jsx";
 
 ## Introduction {#introduction}
@@ -46,15 +49,7 @@ ClickHouse automatically samples the primary keys and chooses a table that can
 generate the same correct result, but requires the least amount of data to be 
 read as shown in the figure below:
 
-<div className="ch-image-md">
-
-<Frame>
-
-![Projections in ClickHouse](/images/data-modeling/projections_1.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/data-modeling/projections_1.webp" size="md" alt="Projections in ClickHouse"/>
 
 ### Smarter storage with `_part_offset` {#smarter_storage_with_part_offset}
 
@@ -113,28 +108,29 @@ We recommend using projections when:
 
 ## Examples {#examples}
 
-Try the initial taxi and property queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To compare performance before and after adding a projection, run both queries on the same server. Use `nyc_taxi.trips` and `uk.uk_price_paid` as the original tables for the local steps below.
-
 ### Filtering on columns which aren't in the primary key {#filtering-without-using-primary-keys}
 
 In this example, we'll show you how to add a projection to a table.
 We'll also look at how the projection can be used to speed up queries which filter
 on columns which aren't in the primary key of a table.
 
-The [New York taxi dataset](/get-started/sample-datasets/nyc-taxi) on Play is ordered by `pickup_date` and `pickup_datetime`.
+For this example, we'll be using the New York Taxi Data
+dataset available at [sql.clickhouse.com](https://sql.clickhouse.com/) which is ordered 
+by `pickup_datetime`.
 
 Let's write a simple query to find all the trip IDs for which passengers 
 tipped their driver greater than $200:
 
+<RunnableCode>
 ```sql
 SELECT
   tip_amount,
   trip_id,
   dateDiff('minutes', pickup_datetime, dropoff_datetime) AS trip_duration_min
-FROM datasets.nyc_taxi_trips WHERE tip_amount > 200 AND trip_duration_min > 0
+FROM nyc_taxi.trips WHERE tip_amount > 200 AND trip_duration_min > 0
 ORDER BY tip_amount, trip_id ASC
 ```
-
+</RunnableCode>
 Notice that because we're filtering on `tip_amount` which isn't in the `ORDER BY`, ClickHouse 
 had to do a full table scan. Let's speed this query up.
 
@@ -162,7 +158,7 @@ statement so that the data in it is physically ordered and rewritten according
 to the specified query above:
 
 ```sql
-ALTER TABLE nyc_taxi.trips_with_projection MATERIALIZE PROJECTION prj_tip_amount
+ALTER TABLE nyc.trips_with_projection MATERIALIZE PROJECTION prj_tip_amount
 ```
 
 Let's run the query again now that we've added the projection:
@@ -215,27 +211,31 @@ page.
 We can run two simple queries on this dataset. The first lists the counties in London which
 have the highest prices paid, and the second calculates the average price for the counties:
 
+<RunnableCode>
 ```sql
 SELECT
   county,
   price
-FROM datasets.uk_price_paid
+FROM uk.uk_price_paid
 WHERE town = 'LONDON'
 ORDER BY price DESC
 LIMIT 3
 ```
-
+</RunnableCode>
+<RunnableCode>
 ```sql
 SELECT
     county,
     avg(price)
-FROM datasets.uk_price_paid
+FROM uk.uk_price_paid
 GROUP BY county
 ORDER BY avg(price) DESC
 LIMIT 3
 ```
-
-Both queries scanned all 30.03 million rows in the original benchmark. Neither `town` nor `price` was in the sorting key.
+</RunnableCode>
+Notice that despite being very fast how a full table scan of all 30.03 million rows occurred for both queries, due 
+to the fact that neither `town` nor `price` were in our `ORDER BY` statement when we
+created the table:
 
 ```sql highlight={6}
 CREATE TABLE uk.uk_price_paid
@@ -310,15 +310,7 @@ becomes `AggregatingMergeTree`, and all aggregate functions are converted to
 The figure below is a visualization of the main table `uk_price_paid_with_projections`
 and its two projections:
 
-<div className="ch-image-md">
-
-<Frame>
-
-![Visualization of the main table uk_price_paid_with_projections and its two projections](/images/data-modeling/projections_2.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/data-modeling/projections_2.webp" size="md" alt="Visualization of the main table uk_price_paid_with_projections and its two projections"/>
 
 If we now run the query that lists the counties in London for the three highest 
 paid prices again, we see an improvement in query performance:
@@ -423,28 +415,21 @@ INSERT INTO uk.uk_price_paid_with_projections_v2 SELECT * FROM uk.uk_price_paid;
 
 #### Build a Projection {#build-projection}
 
-Let's create an aggregate projection by the dimensions `year`, `district`, and `town`.
-The projection groups sales by the year of each sale, so we materialize that
-expression as a column to make it referable by filters:
-
-```sql
-ALTER TABLE uk.uk_price_paid_with_projections_v2
-    ADD COLUMN year UInt16 MATERIALIZED toYear(date)
-```
+Let's create an aggregate projection by the dimensions `toYear(date)`, `district`, and `town`:
 
 ```sql
 ALTER TABLE uk.uk_price_paid_with_projections_v2
     ADD PROJECTION projection_by_year_district_town
     (
         SELECT
-            year,
+            toYear(date),
             district,
             town,
             avg(price),
             sum(price),
             count()
         GROUP BY
-            year,
+            toYear(date),
             district,
             town
     )
@@ -465,7 +450,7 @@ The following queries contrast performance with and without projections. To disa
 <RunnableCode>
 ```sql
 SELECT
-    year,
+    toYear(date) AS year,
     round(avg(price)) AS price,
     bar(price, 0, 1000000, 80)
 FROM uk.uk_price_paid_with_projections_v2
@@ -477,7 +462,7 @@ SETTINGS optimize_use_projections=0
 <RunnableCode>
 ```sql
 SELECT
-    year,
+    toYear(date) AS year,
     round(avg(price)) AS price,
     bar(price, 0, 1000000, 80)
 FROM uk.uk_price_paid_with_projections_v2
@@ -493,7 +478,7 @@ The results should be the same, but the performance better on the latter example
 <RunnableCode>
 ```sql
 SELECT
-    year,
+    toYear(date) AS year,
     round(avg(price)) AS price,
     bar(price, 0, 2000000, 100)
 FROM uk.uk_price_paid_with_projections_v2
@@ -506,7 +491,7 @@ SETTINGS optimize_use_projections=0
 <RunnableCode>
 ```sql
 SELECT
-    year,
+    toYear(date) AS year,
     round(avg(price)) AS price,
     bar(price, 0, 2000000, 100)
 FROM uk.uk_price_paid_with_projections_v2
@@ -517,7 +502,7 @@ ORDER BY year ASC
 </RunnableCode>
 #### Query 3. The most expensive neighborhoods {#most-expensive-neighborhoods-projections}
 
-The filter for rows from 2020 onwards references the stored projection dimension `year` directly:
+The condition (date >= '2020-01-01') needs to be modified so that it matches the projection dimension (`toYear(date) >= 2020)`:
 
 <RunnableCode>
 ```sql
@@ -528,7 +513,7 @@ SELECT
     round(avg(price)) AS price,
     bar(price, 0, 5000000, 100)
 FROM uk.uk_price_paid_with_projections_v2
-WHERE year >= 2020
+WHERE toYear(date) >= 2020
 GROUP BY
     town,
     district
@@ -547,7 +532,7 @@ SELECT
     round(avg(price)) AS price,
     bar(price, 0, 5000000, 100)
 FROM uk.uk_price_paid_with_projections_v2
-WHERE year >= 2020
+WHERE toYear(date) >= 2020
 GROUP BY
     town,
     district
@@ -557,13 +542,6 @@ LIMIT 100
 ```
 </RunnableCode>
 Again, the result is the same but notice the improvement in query performance for the 2nd query.
-
-<Note>
-The filter must reference the stored dimension `year` directly. Writing
-`WHERE toYear(date) >= 2020` doesn't use the projection: the optimizer rewrites
-the condition into a range on `date`, and the projection doesn't store a `date`
-column, so ClickHouse falls back to scanning the base table.
-</Note>
 
 ### Combining projections in one query {#combining-projections}
 

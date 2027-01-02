@@ -1,7 +1,5 @@
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Access/EnabledQuota.h>
 
@@ -36,11 +34,8 @@ void ReadProgressCallback::setProcessListElement(QueryStatusPtr elem)
     ///
     /// NOTE: This can be done only if progress callback already set, since
     /// otherwise total_rows_approx will lost.
-    if (!progress_callback)
-        return;
-
-    size_t rows_approx = total_rows_approx.exchange(0);
-    if (rows_approx != 0)
+    size_t rows_approx = 0;
+    if (progress_callback && (rows_approx = total_rows_approx.exchange(0)) != 0)
     {
         Progress total_rows_progress = {0, 0, rows_approx};
 
@@ -118,18 +113,8 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
 
     if (update_profile_events)
     {
-        /// A pipeline without a process list element (e.g. loading a dictionary) can run in the thread group of a query.
-        QueryStatusPtr query_status = process_list_elem;
-        if (!query_status)
-            if (auto thread_group = CurrentThread::getGroup())
-                if (auto query_context = thread_group->query_context.lock())
-                    query_status = query_context->getProcessListElementSafe();
-
-        auto [selected_rows, selected_bytes] = query_status
-            ? query_status->addSelected(read_rows, read_bytes)
-            : std::pair<UInt64, UInt64>{read_rows, read_bytes};
-        ProfileEvents::increment(ProfileEvents::SelectedRows, selected_rows);
-        ProfileEvents::increment(ProfileEvents::SelectedBytes, selected_bytes);
+        ProfileEvents::increment(ProfileEvents::SelectedRows, value.read_rows);
+        ProfileEvents::increment(ProfileEvents::SelectedBytes, value.read_bytes);
     }
 
     return true;

@@ -18,25 +18,22 @@
 ```
 curl https://clickhouse.com/ | sh
 ```
-Or skip the install: try [ClickHouse Cloud](https://console.clickhouse.cloud/signUp?utm_medium=referral&utm_source=github) for free and start querying in minutes.
 
 ## Useful Links
 
 * [Official website](https://clickhouse.com/) has a quick high-level overview of ClickHouse on the main page.
-* [ClickHouse Cloud](https://clickhouse.com/cloud) ClickHouse as a service, built by the creators and maintainers.
+* [ClickHouse Cloud](https://clickhouse.cloud) ClickHouse as a service, built by the creators and maintainers.
 * [Tutorial](https://clickhouse.com/docs/getting_started/tutorial/) shows how to set up and query a small ClickHouse cluster.
 * [Documentation](https://clickhouse.com/docs/) provides more in-depth information.
 * [YouTube channel](https://www.youtube.com/c/ClickHouseDB) has a lot of content about ClickHouse in video format.
+* [ClickHouse Theater](https://presentations.clickhouse.com/) contains presentations and videos about ClickHouse.
 * [Slack](https://clickhouse.com/slack) and [Telegram](https://telegram.me/clickhouse_en) allow chatting with ClickHouse users in real-time.
 * [Blog](https://clickhouse.com/blog/) contains various ClickHouse-related articles, as well as announcements and reports about events.
-* [X](https://x.com/ClickHouseDB) and [LinkedIn](https://www.linkedin.com/company/clickhouseinc/) for short news.
+* [Bluesky](https://bsky.app/profile/clickhouse.com) and [X](https://x.com/ClickHouseDB) for short news.
 * [Code Browser (github.dev)](https://github.dev/ClickHouse/ClickHouse) with syntax highlighting, powered by github.dev.
-* [Contact us](https://clickhouse.com/company/contact) to discuss your use case with a ClickHouse expert.
+* [Contacts](https://clickhouse.com/company/contact) can help to get your questions answered if there are any.
 
 ## Monthly Release & Community Call
-The [ClickHouse **26.9** Release Call](https://www.youtube.com/watch?v=wLrTlU5LLWI) took place on September 17, 2026 — watch the recording and the [slides](https://presentations.clickhouse.com/2026-release-26.9/).
-
-The [ClickHouse **26.8** Release Call](https://www.youtube.com/watch?v=5A9gRYE0v2M) took place on August 27, 2026 — watch the recording and the [slides](https://presentations.clickhouse.com/2026-release-26.8/).
 
 The [ClickHouse **26.7** Release Call](https://www.youtube.com/watch?v=mKBNLaFOVDA) took place on July 23, 2026 — watch the recording and the [slides](https://presentations.clickhouse.com/2026-release-26.7/).
 
@@ -51,26 +48,32 @@ Want to speak? Apply [here](https://forms.gle/3h4XCEENJZ3eaVGy7)
 You can also peruse [ClickHouse Events](https://clickhouse.com/company/news-events) for a list of all upcoming trainings, meetups, speaking engagements, etc.
 
 Upcoming meetups
-* [Good Work Hackathon](https://luma.com/clickh-j96d) – January 4th, 2027
-* [AI Agents in Production: Observability, Evals & Real-Time Analytics](https://luma.com/clickh-nujq) – January 9th, 2027
-* [AI Builders and Databases Dubai (Demo Edition)](https://luma.com/clickh-35zf) – January 14th, 2027
-* [AI Builders and Databases Redmond](https://luma.com/clickh-xsfr) – January 19th, 2027
-* [Hands-on training: Agent Observability with Langfuse in San Francisco](https://luma.com/rw5088ly) – January 20th, 2027
-* [Build it. Trace it. Ship it. a Demo Night with Langfuse](https://luma.com/clickh-1tj5) – January 21st, 2027
-* [AI Builders and Databases San Francisco](https://luma.com/sjlte6rf) – January 21st, 2027
-* [Langfuse Meetup Tel Aviv](https://luma.com/h4iy2d5c) – January 25th, 2027
-* [Langfuse Hands-on Tel Aviv](https://luma.com/05j6f6io) – January 26th, 2027
-* [AI Builders and Databases Boston](https://luma.com/c3coavvj) – January 26th, 2027
-* [Scaling Data Systems Amsterdam — a meetup with ClickHouse](https://luma.com/clickh-bom3) – January 27th, 2027
-* [AI Builders and Databases London](https://luma.com/clickh-9wm2) – January 28th, 2027
-* [Primeiro Meetup ClickHouse em Curitiba](https://luma.com/clickh-0x14) – January 28th, 2027
-* [New York Data Engineering Meetup with ClickHouse @ Modal](https://luma.com/5skuoir5) – January 28th, 2027
-* [PGDay Recife by ClickHouse](https://luma.com/clickh-yrch) – January 30th, 2027
-* [ClickHouse FOSDEM Community Dinner (Belgium)](https://luma.com/clickh-zp1n) – January 31st, 2027
-* [ClickHouse Seoul Meetup — February 2027](https://luma.com/clickh-mw6u) – February 2nd, 2027
-* [Build it. Trace it. Ship it. — London AI Demo Night with Langfuse](https://luma.com/clickh-gg11) – February 9th, 2027
-* [Real Time AI Nights SF](https://luma.com/clickh-imx4) – February 23rd, 2027
+* [AI Builders Night SF](https://luma.com/clickh-gz0r) - July 14th, 2026
+* [Data Engineering Things Seattle Meetup](https://luma.com/sbonpt98) - July 16th, 2026
+* [Bangkok OSS & Data Evening: Queries, Code & Community](https://luma.com/gpzn0n8v) - July 23rd, 2026
+* [Happy Hour warm-up: AWS Summit Bogotá](https://luma.com/clickh-bkld) - July 30th, 2026
+* [ClickHouse Singapore August 2026 Edition](https://luma.com/clickh-2r4t) - August 4th, 2026
+* [ClickHouse Jakarta Meetup](https://luma.com/clickh-552k) - August 5th, 2026
+* [AI Demo Night](https://luma.com/qeg73alr) - August 6th, 2026
+* [Data Engineering Meetup](https://luma.com/clickh-z578) - August 11th, 2026
+* [AI Demo Night](https://luma.com/c4alsewg) - August 18th, 2026
+* [NYC Apache Iceberg™ Community Meetup](https://luma.com/t3z5q5s8) - August 20th, 2026
+* [Bangalore Iceberg Community Meetup](https://luma.com/clickh-t3iz) - August 22nd, 2026
+* [Vancouver Meetup](https://luma.com/jr8tc94e) - August 25th, 2026
+* [The Agentic Data Stack: Berlin](https://luma.com/clickh-2ccj) - September 2nd, 2026
+* [Amsterdam Meetup](https://luma.com/clickh-vu1p) - September 15th, 2026
+* [Cape Town Meetup](https://luma.com/clickh-dw1v) - September 15th, 2026
+* [Rows And Columns Summit](https://luma.com/event/evt-bQcR6tDKi8OmTXu) - September 22nd, 2026
+* [Paris Meetup](https://luma.com/clickh-gsz1) - September 29th, 2026
 
+
+Recent meetups
+* [Happy Hour Open Source de Montréal](https://luma.com/clickh-o8up) - July 9th, 2026
+* [AI Builders Night NY](https://luma.com/clickh-lz8k) - July 8th, 2026
+* [AI Builders Offstage: Docker & ClickHouse](https://paris.aitinkerers.org/p/ait-raise-docker-for-ai)  - July 7th, 2026
+* [AI Demo Night SF](https://luma.com/clickh-2crf) - July 1st, 2026
+* [KL Meetup](https://luma.com/clickh-8cfv) - June 26th, 2026 
+* [Seattle Iceberg Meetup](https://luma.com/vwt2i2rs) - June 25th, 2026
 
 ## Recent Recordings
 

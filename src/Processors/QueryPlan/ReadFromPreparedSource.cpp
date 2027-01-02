@@ -24,7 +24,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -74,44 +74,21 @@ bool ReadFromStorageStep::isSerializable() const
     return storage && storage->getName() == "SystemOne";
 }
 
-/// The single row of `system.one`, as `StorageSystemOne` produces it.
-static Pipe makeSystemOnePipe(SharedHeader header)
-{
-    auto column = DataTypeUInt8().createColumnConst(1, 0u)->convertToFullColumnIfConst();
-    Chunk chunk({ std::move(column) }, 1);
-
-    auto source = std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk));
-    source->addTotalRowsApprox(1);
-    return Pipe(std::move(source));
-}
-
-QueryPlanStepPtr ReadFromStorageStep::clone() const
-{
-    if (!isSerializable())
-        return IQueryPlanStep::clone();
-
-    return std::make_unique<ReadFromStorageStep>(makeSystemOnePipe(getOutputHeader()), storage, context, query_info);
-}
-
-void checkSystemOneHeader(const Block & header, std::string_view step_name)
-{
-    if (header.columns() != 1 || !isUInt8(header.getByPosition(0).type))
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "The output header of a deserialized {} step that reads `system.one` must be a single UInt8 column, got: {}",
-            step_name, header.dumpStructure());
-}
-
 std::unique_ptr<IQueryPlanStep> ReadFromStorageStep::deserialize(Deserialization & ctx)
 {
     String storage_name;
     readStringBinary(storage_name, ctx.in);
     if (storage_name != "SystemOne")
-        throw Exception(ErrorCodes::INCORRECT_DATA, "ReadFromStorageStep deserialization is implemented only for StorageSystemOne, got: {}", storage_name);
-
-    checkSystemOneHeader(*ctx.output_header, "ReadFromStorage");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ReadFromStorageStep deserialization is implemented only for StorageSystemOne, got: {}", storage_name);
 
     /// "Fake" system.one represented by a chunk with single row
-    return std::make_unique<ReadFromPreparedSource>(makeSystemOnePipe(ctx.output_header));
+    auto column = DataTypeUInt8().createColumnConst(1, 0u)->convertToFullColumnIfConst();
+    Chunk chunk({ std::move(column) }, 1);
+
+    auto source = std::make_shared<SourceFromSingleChunk>(ctx.output_header, std::move(chunk));
+    source->addTotalRowsApprox(1);
+
+    return std::make_unique<ReadFromPreparedSource>(Pipe(source));
 }
 
 void registerReadFromStorageStep(QueryPlanStepRegistry & registry);

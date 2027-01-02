@@ -91,12 +91,12 @@ def partition_complex_assert_checksums(after_detach=False):
         checksums = (
             "082814b5aa5109160d5c0c5aff10d4df\tshadow/1/data/test/partition_complex/19700102_2_2_0/k.bin\n"
             "082814b5aa5109160d5c0c5aff10d4df\tshadow/1/data/test/partition_complex/19700201_1_1_0/v1.bin\n"
+            "098dd565871f350b60a234b8d50ded04\tshadow/1/data/test/partition_complex/19700201_1_1_0/checksums.txt\n"
             "13cae8e658e0ca4f75c56b1fc424e150\tshadow/1/data/test/partition_complex/19700102_2_2_0/minmax_p.idx\n"
-            "1bc910db686fade5446f9a06560f3177\tshadow/1/data/test/partition_complex/19700102_2_2_0/checksums.txt\n"
-            "1db05114acbc125f657609d40139594d\tshadow/1/data/test/partition_complex/19700201_1_1_0/checksums.txt\n"
             "25daad3d9e60b45043a70c4ab7d3b1c6\tshadow/1/data/test/partition_complex/19700102_2_2_0/partition.dat\n"
             "3726312af62aec86b64a7708d5751787\tshadow/1/data/test/partition_complex/19700201_1_1_0/partition.dat\n"
             "38e62ff37e1e5064e9a3f605dfe09d13\tshadow/1/data/test/partition_complex/19700102_2_2_0/v1.bin\n"
+            "3bcd3a70bec37bb8378ad42e1a5cb2e1\tshadow/1/data/test/partition_complex/19700102_2_2_0/checksums.txt\n"
             "4ae71336e44bf9bf79d2752e234818a5\tshadow/1/data/test/partition_complex/19700102_2_2_0/k.mrk\n"
             "4ae71336e44bf9bf79d2752e234818a5\tshadow/1/data/test/partition_complex/19700102_2_2_0/p.mrk\n"
             "4ae71336e44bf9bf79d2752e234818a5\tshadow/1/data/test/partition_complex/19700102_2_2_0/v1.mrk\n"
@@ -122,12 +122,12 @@ def partition_complex_assert_checksums(after_detach=False):
         checksums = (
             "082814b5aa5109160d5c0c5aff10d4df\tshadow/1/data/test/partition_complex/19700102_2_2_0/k.bin\n"
             "082814b5aa5109160d5c0c5aff10d4df\tshadow/1/data/test/partition_complex/19700201_1_1_0/v1.bin\n"
+            "098dd565871f350b60a234b8d50ded04\tshadow/1/data/test/partition_complex/19700201_1_1_0/checksums.txt\n"
             "13cae8e658e0ca4f75c56b1fc424e150\tshadow/1/data/test/partition_complex/19700102_2_2_0/minmax_p.idx\n"
-            "1bc910db686fade5446f9a06560f3177\tshadow/1/data/test/partition_complex/19700102_2_2_0/checksums.txt\n"
-            "1db05114acbc125f657609d40139594d\tshadow/1/data/test/partition_complex/19700201_1_1_0/checksums.txt\n"
             "25daad3d9e60b45043a70c4ab7d3b1c6\tshadow/1/data/test/partition_complex/19700102_2_2_0/partition.dat\n"
             "3726312af62aec86b64a7708d5751787\tshadow/1/data/test/partition_complex/19700201_1_1_0/partition.dat\n"
             "38e62ff37e1e5064e9a3f605dfe09d13\tshadow/1/data/test/partition_complex/19700102_2_2_0/v1.bin\n"
+            "3bcd3a70bec37bb8378ad42e1a5cb2e1\tshadow/1/data/test/partition_complex/19700102_2_2_0/checksums.txt\n"
             "4ae71336e44bf9bf79d2752e234818a5\tshadow/1/data/test/partition_complex/19700102_2_2_0/k.mrk\n"
             "4ae71336e44bf9bf79d2752e234818a5\tshadow/1/data/test/partition_complex/19700102_2_2_0/p.mrk\n"
             "4ae71336e44bf9bf79d2752e234818a5\tshadow/1/data/test/partition_complex/19700102_2_2_0/v1.mrk\n"
@@ -160,9 +160,7 @@ def partition_table_complex(started_cluster):
     q("DROP TABLE IF EXISTS test.partition_complex")
     q(
         "CREATE TABLE test.partition_complex (p Date, k Int8, v1 Int8 MATERIALIZED k + 1) "
-        # Pin the default codec to `LZ4`: this test asserts hardcoded MD5 checksums of the frozen `.bin`
-        # files and of `default_compression_codec.txt`, which both depend on the server default codec.
-        "ENGINE = MergeTree PARTITION BY p ORDER BY k SETTINGS index_granularity=1, index_granularity_bytes=0, compress_marks=false, compress_primary_key=false, ratio_of_defaults_for_sparse_serialization=1, serialization_info_version='basic', replace_long_file_name_to_hash=false, add_minmax_index_for_numeric_columns=0, auto_statistics_types='', default_compression_codec='LZ4'"
+        "ENGINE = MergeTree PARTITION BY p ORDER BY k SETTINGS index_granularity=1, index_granularity_bytes=0, compress_marks=false, compress_primary_key=false, ratio_of_defaults_for_sparse_serialization=1, serialization_info_version='basic', replace_long_file_name_to_hash=false, add_minmax_index_for_numeric_columns=0, auto_statistics_types=''"
     )
     q("INSERT INTO test.partition_complex (p, k) VALUES(toDate(31), 1)")
     q("INSERT INTO test.partition_complex (p, k) VALUES(toDate(1), 2)")
@@ -386,84 +384,6 @@ def test_drop_detached_parts(drop_detached_parts_table):
         "SElECT name FROM system.detached_parts WHERE table='drop_detached' AND database='test' ORDER BY name"
     )
     assert TSV(detached) == TSV("0_3_3_0\nattaching_0_6_6_0\ndeleting_0_7_7_0")
-
-
-def test_drop_detached_parts_like(drop_detached_parts_table):
-    s = {"allow_drop_detached": 1}
-    q("ALTER TABLE test.drop_detached DETACH PARTITION 0")
-
-    data_path = instance.query(
-        "SELECT arrayElement(data_paths, 1) FROM system.tables WHERE database='test' AND name='drop_detached'"
-    ).strip()
-
-    path_to_detached = f"{data_path}/detached/"
-    for name in [
-        "ignored_0_1_1_0",
-        "ignored_0_1_1_0_try1",
-        "ignoredx_0_1_1_0",
-        "Ignored_0_1_1_0",
-        "covered-by-broken_0_1_1_0",
-        "attaching_0_6_6_0",
-        "deleting_0_7_7_0",
-        "ignored_malformed",
-    ]:
-        instance.exec_in_container(["mkdir", f"{path_to_detached}{name}"])
-
-    def list_detached():
-        return TSV(
-            q(
-                "SELECT name FROM system.detached_parts "
-                "WHERE table='drop_detached' AND database='test' ORDER BY name"
-            )
-        )
-
-    assert list_detached() == TSV(
-        "0_1_1_0\n"
-        "0_3_3_0\n"
-        "Ignored_0_1_1_0\n"
-        "attaching_0_6_6_0\n"
-        "covered-by-broken_0_1_1_0\n"
-        "deleting_0_7_7_0\n"
-        "ignored_0_1_1_0\n"
-        "ignored_0_1_1_0_try1\n"
-        "ignored_malformed\n"
-        "ignoredx_0_1_1_0"
-    )
-
-    # Backslash escapes the literal underscore, so ignoredx_ and Ignored_ survive.
-    q("ALTER TABLE test.drop_detached DROP DETACHED PART LIKE 'ignored\\\\_%'", settings=s)
-    assert list_detached() == TSV(
-        "0_1_1_0\n"
-        "0_3_3_0\n"
-        "Ignored_0_1_1_0\n"
-        "attaching_0_6_6_0\n"
-        "covered-by-broken_0_1_1_0\n"
-        "deleting_0_7_7_0\n"
-        "ignoredx_0_1_1_0"
-    )
-
-    # '_' matches one character; matching is case-sensitive so Ignored_ survives.
-    q("ALTER TABLE test.drop_detached DROP DETACHED PART LIKE 'ignored__%'", settings=s)
-    assert list_detached() == TSV(
-        "0_1_1_0\n"
-        "0_3_3_0\n"
-        "Ignored_0_1_1_0\n"
-        "attaching_0_6_6_0\n"
-        "covered-by-broken_0_1_1_0\n"
-        "deleting_0_7_7_0"
-    )
-
-    # Exact-name drop still works after LIKE drops.
-    q(
-        "ALTER TABLE test.drop_detached DROP DETACHED PART 'covered-by-broken_0_1_1_0'",
-        settings=s,
-    )
-
-    # LIKE '%' drops remaining detached entries but skips attaching_ and deleting_,
-    # and leaves active partition 1 data untouched.
-    q("ALTER TABLE test.drop_detached DROP DETACHED PART LIKE '%'", settings=s)
-    assert list_detached() == TSV("attaching_0_6_6_0\ndeleting_0_7_7_0")
-    assert TSV(q("SELECT count(), sum(n) FROM test.drop_detached")) == TSV("8\t92")
 
 
 def test_system_detached_parts(drop_detached_parts_table):
@@ -867,64 +787,3 @@ def test_attach_part_path_traversal(drop_detached_parts_table):
     assert "INCORRECT_FILE_NAME" in str(e.value)
 
     instance.query("DROP TABLE t_path_traversal")
-
-
-def test_attach_detached_part_simple_aggregate_function(started_cluster):
-    for table in ["saf_src", "saf_max", "saf_sum"]:
-        q(f"DROP TABLE IF EXISTS {table} SYNC")
-    q(
-        "CREATE TABLE saf_src (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k"
-    )
-    q(
-        "CREATE TABLE saf_max (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k"
-    )
-    q(
-        "CREATE TABLE saf_sum (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k"
-    )
-    q("INSERT INTO saf_src VALUES (1, 10), (1, 20)")
-    q("OPTIMIZE TABLE saf_src FINAL")
-    q("ALTER TABLE saf_src DETACH PARTITION tuple()")
-    part = q(
-        "SELECT name FROM system.detached_parts WHERE database = 'default' AND table = 'saf_src'"
-    ).strip()
-
-    def data_path(table):
-        return q(
-            f"SELECT arrayElement(data_paths, 1) FROM system.tables WHERE database = 'default' AND name = '{table}'"
-        ).strip()
-
-    for table in ["saf_max", "saf_sum"]:
-        detached = f"{data_path(table)}detached"
-        instance.exec_in_container(
-            [
-                "bash",
-                "-c",
-                f"mkdir -p {detached} && cp -r {data_path('saf_src')}detached/{part} {detached}/{part} "
-                f"&& chown -R $(stat -c %u:%g {detached}) {detached}/{part}",
-            ],
-            user="root",
-        )
-
-    # A part of a table with another function is refused and stays in detached.
-    for query in [
-        f"ALTER TABLE saf_max ATTACH PART '{part}'",
-        "ALTER TABLE saf_max ATTACH PARTITION tuple()",
-    ]:
-        error = instance.query_and_get_error(query)
-        assert "INCOMPATIBLE_COLUMNS" in error, error
-    assert q("SELECT count() FROM saf_max") == "0\n"
-    assert (
-        q(
-            "SELECT name FROM system.detached_parts WHERE database = 'default' AND table = 'saf_max'"
-        )
-        == f"{part}\n"
-    )
-
-    # A part with the same function is attached.
-    q(f"ALTER TABLE saf_sum ATTACH PART '{part}'")
-    q("INSERT INTO saf_sum VALUES (1, 5)")
-    q("OPTIMIZE TABLE saf_sum FINAL")
-    assert q("SELECT k, s FROM saf_sum") == "1\t35\n"
-
-    for table in ["saf_src", "saf_max", "saf_sum"]:
-        q(f"DROP TABLE {table} SYNC")

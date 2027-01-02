@@ -5,7 +5,6 @@
 
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/Scheduler/ResourceLink.h>
-#include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
 
 #include <Common/Priority.h>
@@ -23,9 +22,9 @@ TEST(SchedulerTimeSharedWorkloadNode, Smoke)
 
     t.addCustom<TimeSharedWorkloadNode>("/", WorkloadSettings{}, CostUnit::IOByte, "test_resource");
 
-    t.enqueue("/queue", {10, 10});
+    t.enqueue("/fifo", {10, 10});
     t.dequeue(2);
-    t.consumed("queue", 20);
+    t.consumed("fifo", 20);
 }
 
 TEST(SchedulerTimeSharedWorkloadNode, FairnessWeight)
@@ -464,11 +463,7 @@ TEST(SchedulerTimeSharedWorkloadNode, ResourceGuardException)
     t.enqueue(all, {10, 10}); // enqueue reqeuests to be canceled
 
     std::atomic<bool> request_enqueued{false};
-    // Production links carry the query's scheduling context (stamped by the classifier); mirror that.
-    auto sched_context = std::make_shared<ResourceSchedulingContext>(0, 1.0, 1.0, 0.0, 0.0, 0.0, Priority{});
-    ResourceLink guard_link = all->getLink();
-    guard_link.scheduling_context = sched_context.get();
-    std::thread consumer([link = guard_link, &request_enqueued]
+    std::thread consumer([link = all->getLink(), &request_enqueued]
     {
         bool caught = false;
         try
@@ -867,72 +862,6 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreCancelsStaleActivation)
     t.dequeue();
     delete r1;
     delete r2;
-}
-
-TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreFinishBeforeNextDequeue)
-{
-    ResourceTest t;
-
-    auto all = t.createUnifiedNode("all");
-    auto a = t.createUnifiedNode("A", all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 30});
-
-    t.enqueue(a, {10, 10, 10, 10});
-    ResourceRequest * r1 = t.getRoot().dequeueRequest().first;
-    ResourceRequest * r2 = t.getRoot().dequeueRequest().first;
-
-    // Lower the limit to the in-flight amount. The parent counts the semaphore as active until its next dequeue.
-    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 20});
-
-    // Brings the semaphore back under the limit and queues its activation
-    r1->finish();
-
-    // This dequeue fills the semaphore up to the limit of 20. The queued activation must not make it active again:
-    // it would admit one more request, 30 in flight.
-    ResourceRequest * r3 = t.getRoot().dequeueRequest().first;
-    t.processEvents();
-    EXPECT_FALSE(t.getRoot().isActive());
-
-    // The next finished request still activates the semaphore
-    r2->finish();
-    t.processEvents();
-    EXPECT_TRUE(t.getRoot().isActive());
-
-    t.dequeue();
-    r3->finish();
-    for (auto * request : {r1, r2, r3})
-        delete request;
-}
-
-TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreFinishActivatesAfterExceededLimit)
-{
-    ResourceTest t;
-
-    auto all = t.createUnifiedNode("all");
-    auto a = t.createUnifiedNode("A", all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 30});
-
-    t.enqueue(a, {10, 10, 10});
-    ResourceRequest * r1 = t.getRoot().dequeueRequest().first;
-    ResourceRequest * r2 = t.getRoot().dequeueRequest().first;
-
-    // Lower the limit below the in-flight amount. The next dequeue returns nothing and deactivates the semaphore.
-    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 10});
-    EXPECT_EQ(t.getRoot().dequeueRequest().first, nullptr);
-    EXPECT_FALSE(t.getRoot().isActive());
-
-    // Still at the limit
-    r1->finish();
-    t.processEvents();
-    EXPECT_FALSE(t.getRoot().isActive());
-
-    // Under the limit
-    r2->finish();
-    t.processEvents();
-    EXPECT_TRUE(t.getRoot().isActive());
-
-    t.dequeue();
-    t.consumed("A", 10);
-    for (auto * request : {r1, r2})
-        delete request;
 }
 
 /// Checks that the `fair` node of `parent` counts exactly its active `children`

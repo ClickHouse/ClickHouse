@@ -16,19 +16,24 @@ JSONCompactEachRowRowOutputFormat::JSONCompactEachRowRowOutputFormat(WriteBuffer
         const FormatSettings & settings_,
         bool with_names_,
         bool with_types_)
-    : RowOutputFormatWithExceptionHandlerAdaptor<RowOutputFormatWithUTF8ValidationAdaptor, bool>(std::move(header_), out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
+    : RowOutputFormatWithExceptionHandlerAdaptor<RowOutputFormatWithUTF8ValidationAdaptor, bool>(header_, out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
     , settings(settings_)
     , with_names(with_names_)
     , with_types(with_types_)
 {
-    ostr = format_buffers.top();
+    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
 }
 
 
 void JSONCompactEachRowRowOutputFormat::writeField(const IColumn & column, const ISerialization & serialization, size_t row_num)
 {
     if (settings.json.serialize_as_strings)
-        JSONUtils::writeFieldFromColumn(column, serialization, row_num, /*yield_strings=*/ true, settings, *ostr);
+    {
+        WriteBufferFromOwnString buf;
+
+        serialization.serializeText(column, row_num, buf, settings);
+        writeJSONString(buf.str(), *ostr, settings);
+    }
     else
         serialization.serializeTextJSON(column, row_num, *ostr, settings);
 }
@@ -66,7 +71,7 @@ void JSONCompactEachRowRowOutputFormat::writeTotals(const Columns & columns, siz
     writeRowEndDelimiter();
 }
 
-void JSONCompactEachRowRowOutputFormat::writeLine(std::span<const String> values)
+void JSONCompactEachRowRowOutputFormat::writeLine(const std::vector<String> & values)
 {
     JSONUtils::makeNamesValidJSONStrings(values, settings, settings.json.validate_utf8);
     writeRowStartDelimiter();
@@ -83,9 +88,6 @@ void JSONCompactEachRowRowOutputFormat::writeLine(std::span<const String> values
 
 void JSONCompactEachRowRowOutputFormat::writePrefix()
 {
-    if (!with_names && !with_types)
-        return;
-
     const auto & header = getPort(PortKind::Main).getHeader();
 
     if (with_names)
@@ -110,8 +112,8 @@ void JSONCompactEachRowRowOutputFormat::writeSuffix()
 
 void JSONCompactEachRowRowOutputFormat::resetFormatterImpl()
 {
-    format_buffers.reset();
-    ostr = format_buffers.top();
+    RowOutputFormatWithExceptionHandlerAdaptor::resetFormatterImpl();
+    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
 }
 
 void registerOutputFormatJSONCompactEachRow(FormatFactory & factory);

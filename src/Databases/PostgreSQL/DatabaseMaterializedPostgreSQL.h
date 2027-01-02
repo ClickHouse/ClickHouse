@@ -39,8 +39,6 @@ public:
         std::unique_ptr<MaterializedPostgreSQLSettings> settings_);
 
     String getEngineName() const override { return "MaterializedPostgreSQL"; }
-    /// Tables are created only by the replication thread, so refreshable materialized views are not supported.
-    bool supportsAtomicTableReplacement() const override { return false; }
 
     String getMetadataPath() const override { return metadata_path; }
 
@@ -72,21 +70,13 @@ public:
 
     void dropTable(ContextPtr local_context, const String & name, bool sync) override;
 
-    /// A DROP must also drop the nested table and update the replication state, which needs the storage.
-    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const override { return nullptr; }
-
     void drop(ContextPtr local_context) override;
 
     bool hasReplicationThread() const override { return true; }
 
     void stopReplication() override;
 
-    void assertCanBeDetached(bool cleanup) override;
-
     void applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context) override;
-
-    /// The tables refer to their nested tables by name, see `StorageMaterializedPostgreSQL::getNested`.
-    void exchangeDatabase(ContextPtr query_context, IDatabase & other_database) override;
 
     void shutdown() override;
 
@@ -99,13 +89,9 @@ private:
     void tryStartSynchronization();
     void startSynchronization();
 
-    ASTPtr createAlterSettingsQuery(const SettingsChanges & new_settings);
+    ASTPtr createAlterSettingsQuery(const SettingChange & new_setting);
 
     String getFormattedTablesList(const String & except = {}) const TSA_REQUIRES(tables_mutex);
-
-    /// Adds the change of `materialized_postgresql_unmaterialized_tables_list` to persist `unmaterialized_published_tables`
-    /// (except `except`) together with `materialized_postgresql_tables_list`, if there is anything to persist or to clear.
-    void addUnmaterializedTablesListChange(SettingsChanges & changes, const String & except) const TSA_REQUIRES(tables_mutex);
 
     bool is_attach;
     String remote_database_name;
@@ -133,11 +119,6 @@ private:
     /// startup window user-facing reads must wrap the nested tables on the fly instead of exposing
     /// them directly (see `tryGetTable` and `getTableForRead`).
     bool replication_stopped TSA_GUARDED_BY(tables_mutex) = false;
-
-    /// The tables of a whole-schema database that are in the publication but are not replicated, because they
-    /// do not have nested tables (for example, their initial snapshot has failed). They are not in
-    /// `materialized_tables`, but `getTablesForBackup` must not silently omit them.
-    std::set<String> unmaterialized_published_tables TSA_GUARDED_BY(tables_mutex);
 
     mutable std::mutex handler_mutex;
 

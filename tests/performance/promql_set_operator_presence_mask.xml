@@ -9,7 +9,7 @@
     </create_query>
 
     <fill_query>
-        INSERT INTO promql_set_operator_presence_mask_ts (metric_name, tags, samples)
+        INSERT INTO promql_set_operator_presence_mask_ts (metric_name, tags, time_series)
         SELECT
             if(number &lt; 4000, 'foo', 'bar'),
             map('instance', toString(number % 4000)),
@@ -27,14 +27,14 @@
         FROM numbers_mt(8000)
     </fill_query>
 
-    <query>SELECT * FROM prometheusQuery('promql_set_operator_presence_mask_ts', 'last_over_time(foo[10]) and on(instance) last_over_time(bar[10])', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_set_operator_presence_mask_ts', 'last_over_time(foo[10]) or on(instance) last_over_time(bar[10])', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_set_operator_presence_mask_ts', 'last_over_time(foo[10]) unless on(instance) last_over_time(bar[10])', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_set_operator_presence_mask_ts', 'last_over_time(foo[10]) and on(instance) last_over_time(bar[10])', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_set_operator_presence_mask_ts', 'last_over_time(foo[10]) or on(instance) last_over_time(bar[10])', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_set_operator_presence_mask_ts', 'last_over_time(foo[10]) unless on(instance) last_over_time(bar[10])', 100, 3090, 10) FORMAT Null</query>
 
     <!-- Four physical replicas per instance with staggered sample gaps. -->
-    <query>SELECT * FROM prometheusQuery('promql_set_operator_presence_mask_ts', 'last_over_time(foo_sparse[10]) and on(instance) last_over_time(bar_sparse[10])', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_set_operator_presence_mask_ts', 'last_over_time(foo_sparse[10]) or on(instance) last_over_time(bar_sparse[10])', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_set_operator_presence_mask_ts', 'last_over_time(foo_sparse[10]) unless on(instance) last_over_time(bar_sparse[10])', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_set_operator_presence_mask_ts', 'last_over_time(foo_sparse[10]) and on(instance) last_over_time(bar_sparse[10])', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_set_operator_presence_mask_ts', 'last_over_time(foo_sparse[10]) or on(instance) last_over_time(bar_sparse[10])', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_set_operator_presence_mask_ts', 'last_over_time(foo_sparse[10]) unless on(instance) last_over_time(bar_sparse[10])', 100, 3090, 10) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_set_operator_presence_mask_ts</drop_query>
 </test>

@@ -14,10 +14,13 @@ $CLICKHOUSE_CLIENT -n -q "
     CREATE USER ${user} NOT IDENTIFIED;
 "
 
-for name in merge_tree_table log_table no_such_table
+for analyzer in 0 1
 do
-    out=$($CLICKHOUSE_CLIENT --user "${user}" -q "EXPLAIN WHATIF WITH ${name} AS (SELECT 1 AS x) SELECT x FROM ${name}" 2>&1)
-    echo "${name}: $(echo "$out" | grep -o '([A-Z_]*)' | tail -1)"
+    for name in merge_tree_table log_table no_such_table
+    do
+        out=$($CLICKHOUSE_CLIENT --user "${user}" --enable_analyzer "${analyzer}" -q "EXPLAIN WHATIF WITH ${name} AS (SELECT 1 AS x) SELECT x FROM ${name}" 2>&1)
+        echo "enable_analyzer = ${analyzer}, ${name}: $(echo "$out" | grep -o '([A-Z_]*)' | tail -1)"
+    done
 done
 
 $CLICKHOUSE_CLIENT -q "DROP USER ${user}"

@@ -4,10 +4,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-
-# Disable force_primary_key_reverse_order: tests refreshable materialized views, creates MergeTree tables internally
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
-
 test_user="user_03258_$CLICKHOUSE_DATABASE"
 second_db="${CLICKHOUSE_DATABASE}_03258"
 $CLICKHOUSE_CLIENT -q "
@@ -73,7 +69,7 @@ done
 #  It's ok that we don't have this condition in the query, we're checking the db name in `tables` column instead.)
 $CLICKHOUSE_CLIENT -q "
     system flush logs query_log;
-    select replaceAll(toString(type), 'Exception', 'Ex**ption'), interface, client_name, exception != '', has(tables, '${second_db}.v') from system.query_log where event_date >= yesterday() AND event_time >= now() - 600 AND event_time > now() - interval 10 minute and log_comment like 'refresh of ${second_db}.v%' group by all order by all;
+    select replaceAll(toString(type), 'Exception', 'Ex**ption'), interface, client_name, exception != '', has(tables, '${second_db}.v') from system.query_log where event_date >= yesterday() AND event_time >= now() - 600 AND event_time > now() - interval 30 minute and log_comment like 'refresh of ${second_db}.v%' group by all order by all;
 "
 
 $CLICKHOUSE_CLIENT -q "

@@ -1,6 +1,5 @@
 #include <IO/S3Common.h>
 
-#include <Common/Config/ConfigurationWithUsageTracking.h>
 #include <Common/Exception.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
@@ -19,8 +18,6 @@
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
-
-#include <aws/core/client/CoreErrors.h>
 
 
 namespace DB
@@ -46,69 +43,11 @@ bool S3Exception::isAccessTokenExpiredError() const
     return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
 }
 
-bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status)
-{
-    /// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
-    if (code == Aws::S3::S3Errors::UNKNOWN)
-        code = static_cast<Aws::S3::S3Errors>(Aws::Client::CoreErrorsMapper::GetErrorForHttpResponseCode(http_status).GetErrorType());
-
-    switch (code)
-    {
-        case Aws::S3::S3Errors::SLOW_DOWN:
-        case Aws::S3::S3Errors::THROTTLING:
-        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool isCredentialsRejectedError(const Aws::S3::S3Error & error)
-{
-    switch (error.GetErrorType())
-    {
-        case Aws::S3::S3Errors::ACCESS_DENIED:
-        case Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID:
-        case Aws::S3::S3Errors::INVALID_SIGNATURE:
-        case Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH:
-            return true;
-        default:
-            break;
-    }
-
-    const auto status = error.GetResponseCode();
-    if (status == Aws::Http::HttpResponseCode::UNAUTHORIZED)
-        return true;
-
-    const auto & name = error.GetExceptionName();
-    /// The error response to `HEAD` has no body, so there is only the status, which is 400 for an expired token.
-    if (name.empty())
-        return status == Aws::Http::HttpResponseCode::BAD_REQUEST;
-
-    /// `InvalidClientTokenId` is the error of STS for an unknown access key.
-    return name == "ExpiredToken" || name == "InvalidToken" || name == "TokenRefreshRequired" || name == "InvalidClientTokenId";
-}
-
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
 {
     return error.GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY
         || error.GetExceptionName() == "InvalidPart"
         || error.GetExceptionName() == "InvalidPartOrder";
-}
-
-namespace S3
-{
-
-Aws::Map<Aws::String, Aws::String> objectAttributesToAwsMap(const ObjectAttributes & attributes)
-{
-    return {attributes.begin(), attributes.end()};
-}
-
-ObjectAttributes objectAttributesFromAwsMap(const Aws::Map<Aws::String, Aws::String> & map)
-{
-    return {map.begin(), map.end()};
-}
-
 }
 
 }
@@ -133,15 +72,11 @@ namespace ErrorCodes
 namespace S3
 {
 
-HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string & header_key)
+HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string header_key)
 {
     HTTPHeaderEntries headers;
     Poco::Util::AbstractConfiguration::Keys subconfig_keys;
     config.keys(config_elem, subconfig_keys);
-    /// The headers are picked by a prefix of their names. Look up the prefix, so that a configuration
-    /// tracking the read keys (`ConfigurationWithUsageTracking`, used for a definition of a disk) knows that
-    /// the elements with such names are read even when they are absent.
-    config.has(ConfigurationWithUsageTracking::getNamePrefixKey(config_elem + "." + header_key));
     for (const std::string & subkey : subconfig_keys)
     {
         if (subkey.starts_with(header_key))

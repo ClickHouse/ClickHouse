@@ -105,7 +105,7 @@ static void insertRangesIntoColumn(VectorWithMemoryTracking<VectorWithMemoryTrac
     }
 }
 
-static void assertPermutationsWithLimit(IColumn::PermutationView lhs, IColumn::PermutationView rhs, size_t limit)
+static void assertPermutationsWithLimit(const IColumn::Permutation & lhs, const IColumn::Permutation & rhs, size_t limit)
 {
     if (limit == 0)
     {
@@ -277,8 +277,8 @@ struct IndexInRangeArrayTransform
 
 TEST(StablePermutation, ColumnArray)
 {
-    auto int64_data_type = DB::make_intrusive<DataTypeInt64>();
-    auto array_data_type = DB::make_intrusive<DataTypeArray>(std::move(int64_data_type));
+    auto int64_data_type = std::make_shared<DataTypeInt64>();
+    auto array_data_type = std::make_shared<DataTypeArray>(std::move(int64_data_type));
 
     auto create_column = [&]() { return array_data_type->createColumn(); };
 
@@ -309,8 +309,8 @@ struct IndexInRangeToNullTransform
 TEST(StablePermutation, ColumnNullable)
 {
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(std::move(int_data_type));
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(std::move(int_data_type));
 
         auto create_column = [&]() { return nullable_data_type->createColumn(); };
 
@@ -319,8 +319,8 @@ TEST(StablePermutation, ColumnNullable)
         assertColumnPermutations(create_column, IndexInRangeInt64Transform());
     }
     {
-        auto float_data_type = DB::make_intrusive<DataTypeFloat64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(std::move(float_data_type));
+        auto float_data_type = std::make_shared<DataTypeFloat64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(std::move(float_data_type));
 
         auto create_column = [&]() { return nullable_data_type->createColumn(); };
 
@@ -333,17 +333,17 @@ TEST(StablePermutation, ColumnNullable)
 TEST(StablePermutation, ColumnLowCardinality)
 {
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto low_cardinality_data_type = DB::make_intrusive<DataTypeLowCardinality>(std::move(int_data_type));
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto low_cardinality_data_type = std::make_shared<DataTypeLowCardinality>(std::move(int_data_type));
 
         auto create_column = [&]() { return low_cardinality_data_type->createColumn(); };
 
         assertColumnPermutations(create_column, IndexInRangeInt64Transform());
     }
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(std::move(int_data_type));
-        auto low_cardinality_data_type = DB::make_intrusive<DataTypeLowCardinality>(nullable_data_type);
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(std::move(int_data_type));
+        auto low_cardinality_data_type = std::make_shared<DataTypeLowCardinality>(nullable_data_type);
 
         auto create_column = [&]() { return low_cardinality_data_type->createColumn(); };
 
@@ -352,9 +352,9 @@ TEST(StablePermutation, ColumnLowCardinality)
         assertColumnPermutations(create_column, IndexInRangeInt64Transform());
     }
     {
-        auto float_data_type = DB::make_intrusive<DataTypeFloat64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(std::move(float_data_type));
-        auto low_cardinality_data_type = DB::make_intrusive<DataTypeLowCardinality>(nullable_data_type);
+        auto float_data_type = std::make_shared<DataTypeFloat64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(std::move(float_data_type));
+        auto low_cardinality_data_type = std::make_shared<DataTypeLowCardinality>(nullable_data_type);
 
         auto create_column = [&]() { return low_cardinality_data_type->createColumn(); };
 
@@ -382,21 +382,21 @@ struct TupleTransform
 TEST(StablePermutation, ColumnTuple)
 {
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto float_data_type = DB::make_intrusive<DataTypeFloat64>();
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto float_data_type = std::make_shared<DataTypeFloat64>();
         DataTypes tuple_data_types = {int_data_type, float_data_type};
-        auto tuple_type = DB::make_intrusive<DataTypeTuple>(tuple_data_types);
+        auto tuple_type = std::make_shared<DataTypeTuple>(tuple_data_types);
 
         auto create_column = [&]() { return tuple_type->createColumn(); };
 
         assertColumnPermutations(create_column, TupleTransform<IndexInRangeInt64Transform, IndexInRangeFloat64Transform>());
     }
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto float_type = DB::make_intrusive<DataTypeFloat64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(int_data_type);
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto float_type = std::make_shared<DataTypeFloat64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(int_data_type);
         DataTypes tuple_data_types = {nullable_data_type, float_type};
-        auto tuple_type = DB::make_intrusive<DataTypeTuple>(tuple_data_types);
+        auto tuple_type = std::make_shared<DataTypeTuple>(tuple_data_types);
 
         auto create_column = [&]() { return tuple_type->createColumn(); };
 
@@ -408,11 +408,11 @@ TEST(StablePermutation, ColumnTuple)
             create_column, TupleTransform<IndexInRangeNullableTransform<IndexInRangeInt64Transform>, IndexInRangeFloat64Transform>());
     }
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto float_type = DB::make_intrusive<DataTypeFloat64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(int_data_type);
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto float_type = std::make_shared<DataTypeFloat64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(int_data_type);
         DataTypes tuple_data_types = {float_type, nullable_data_type};
-        auto tuple_type = DB::make_intrusive<DataTypeTuple>(tuple_data_types);
+        auto tuple_type = std::make_shared<DataTypeTuple>(tuple_data_types);
 
         auto create_column = [&]() { return tuple_type->createColumn(); };
 
@@ -424,10 +424,10 @@ TEST(StablePermutation, ColumnTuple)
             create_column, TupleTransform<IndexInRangeFloat64Transform, IndexInRangeNullableTransform<IndexInRangeInt64Transform>>());
     }
     {
-        auto float_data_type = DB::make_intrusive<DataTypeFloat64>();
-        auto nullable_data_type = DB::make_intrusive<DataTypeNullable>(float_data_type);
+        auto float_data_type = std::make_shared<DataTypeFloat64>();
+        auto nullable_data_type = std::make_shared<DataTypeNullable>(float_data_type);
         DataTypes tuple_data_types = {nullable_data_type, float_data_type};
-        auto tuple_type = DB::make_intrusive<DataTypeTuple>(tuple_data_types);
+        auto tuple_type = std::make_shared<DataTypeTuple>(tuple_data_types);
 
         auto create_column = [&]() { return tuple_type->createColumn(); };
 
@@ -458,9 +458,9 @@ struct MapTransform
 TEST(StablePermutation, ColumnMap)
 {
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
-        auto float_data_type = DB::make_intrusive<DataTypeFloat64>();
-        auto map_type = DB::make_intrusive<DataTypeMap>(int_data_type, float_data_type);
+        auto int_data_type = std::make_shared<DataTypeInt64>();
+        auto float_data_type = std::make_shared<DataTypeFloat64>();
+        auto map_type = std::make_shared<DataTypeMap>(int_data_type, float_data_type);
 
         auto create_column = [&]() { return map_type->createColumn(); };
 
@@ -471,75 +471,17 @@ TEST(StablePermutation, ColumnMap)
 TEST(StablePermutation, ColumnSparse)
 {
     {
-        auto int_data_type = DB::make_intrusive<DataTypeInt64>();
+        auto int_data_type = std::make_shared<DataTypeInt64>();
 
         auto create_column = [&]() { return ColumnSparse::create(int_data_type->createColumn()); };
 
         assertColumnPermutations(create_column, IndexInRangeInt64Transform());
     }
     {
-        auto float_data_type = DB::make_intrusive<DataTypeFloat64>();
+        auto float_data_type = std::make_shared<DataTypeFloat64>();
 
         auto create_column = [&]() { return ColumnSparse::create(float_data_type->createColumn()); };
 
         assertColumnPermutations(create_column, IndexInRangeFloat64Transform());
     }
-}
-
-template <typename Column, typename ColumnCreateFunc>
-static void assertUpdatePermutationPreservesEqualKeys(ColumnCreateFunc create_column)
-{
-    for (size_t size : {128, 80000})
-    {
-        auto type = create_column();
-        auto id = create_column();
-        for (size_t i = 0; i < size; ++i)
-        {
-            type->insertValue(typename Column::ValueType((i / 2) % 64));
-            id->insertValue(typename Column::ValueType(i / 2));
-        }
-
-        for (auto direction : {IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortDirection::Descending})
-        {
-            IColumn::Permutation actual;
-            actual.resize(size);
-            iota(actual.data(), size, IColumn::Permutation::value_type(0));
-            IColumn::Permutation expected;
-            expected.resize(size);
-            iota(expected.data(), size, IColumn::Permutation::value_type(0));
-            EqualRanges ranges{{0, size}};
-
-            /// Check every sorting stage against an independent stable reference.
-            /// Equal keys must retain the original cancellation/replacement order.
-            for (const auto * column : {type.get(), id.get()})
-            {
-                for (const auto & range : ranges)
-                {
-                    std::stable_sort(expected.begin() + range.from, expected.begin() + range.to,
-                        [&](size_t lhs, size_t rhs)
-                        {
-                            int result = column->compareAt(lhs, rhs, *column, 1);
-                            return direction == IColumn::PermutationSortDirection::Ascending ? result < 0 : result > 0;
-                        });
-                }
-                column->updatePermutation(direction, IColumn::PermutationSortStability::Stable, 0, 1, actual, ranges);
-                assertPermutationsWithLimit(actual, expected, 0);
-            }
-        }
-    }
-}
-
-TEST(StablePermutation, UpdatePermutationPreservesEqualKeys)
-{
-    assertUpdatePermutationPreservesEqualKeys<ColumnInt64>([] { return ColumnInt64::create(); });
-}
-
-TEST(StablePermutation, UpdatePermutationPreservesEqualDecimalKeys)
-{
-    assertUpdatePermutationPreservesEqualKeys<ColumnDecimal<Decimal64>>([] { return ColumnDecimal<Decimal64>::create(0, 4); });
-}
-
-TEST(StablePermutation, UpdatePermutationPreservesEqualDateTime64Keys)
-{
-    assertUpdatePermutationPreservesEqualKeys<ColumnDecimal<DateTime64>>([] { return ColumnDecimal<DateTime64>::create(0, 3); });
 }

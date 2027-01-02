@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check, no-msan
+# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
 # no-flaky-check: Too slow
 
 set -e
@@ -15,12 +15,7 @@ for disk in 's3_disk' 'local_disk' 'azure'; do
 
     cache_path=02241_filesystem_cache_on_write_operations_$disk
     $CLICKHOUSE_CLIENT --echo --query "DROP TABLE IF EXISTS test_02241"
-    # Pin the default compression codec to `LZ4` so the per-part `data.bin` cached-segment sizes asserted
-    # below (the `Vertical` outputs) stay fixed regardless of the server default codec. The total size of
-    # the cache is not checked: it additionally counts a few bytes per part from auxiliary streams written
-    # with the server default codec (`ZSTD(3)`) that this setting does not control, and their sizes depend
-    # on the version of the compression library. Only the number of the cache entries is checked.
-    $CLICKHOUSE_CLIENT --echo --query "CREATE TABLE test_02241 (key UInt32, value String) Engine=MergeTree() ORDER BY key SETTINGS disk=disk(type='cache', path='$cache_path', disk='$disk', max_size=10_000_000_000, cache_on_write_operations=1), min_bytes_for_wide_part = 10485760, compress_marks=false, compress_primary_key=false, min_bytes_for_full_part_storage=0, ratio_of_defaults_for_sparse_serialization = 1, write_marks_for_substreams_in_compact_parts=1, serialization_info_version='basic', auto_statistics_types = '', default_compression_codec='LZ4', add_minmax_index_for_numeric_columns = 0"
+    $CLICKHOUSE_CLIENT --echo --query "CREATE TABLE test_02241 (key UInt32, value String) Engine=MergeTree() ORDER BY key SETTINGS disk=disk(type='cache', path='$cache_path', disk='$disk', max_size=10_000_000_000, cache_on_write_operations=1), min_bytes_for_wide_part = 10485760, compress_marks=false, compress_primary_key=false, min_bytes_for_full_part_storage=0, ratio_of_defaults_for_sparse_serialization = 1, write_marks_for_substreams_in_compact_parts=1, serialization_info_version='basic', auto_statistics_types = ''"
     $CLICKHOUSE_CLIENT --echo --query "SYSTEM STOP MERGES test_02241"
     cache_name=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.disks WHERE cache_path LIKE '%$cache_path'")
 
@@ -118,7 +113,7 @@ for disk in 's3_disk' 'local_disk' 'azure'; do
 
     $CLICKHOUSE_CLIENT --echo --enable_filesystem_cache_on_write_operations=1 --mutations_sync=2 --query "ALTER TABLE test_02241 UPDATE value = 'kek' WHERE key = 100"
     $CLICKHOUSE_CLIENT --echo --query "SELECT count() FROM system.filesystem_cache WHERE cache_name = '$cache_name'"
-    $CLICKHOUSE_CLIENT --echo --enable_filesystem_cache_on_write_operations=1 --query "INSERT INTO test_02241 SELECT number, toString(number) FROM numbers(2000000)"
+    $CLICKHOUSE_CLIENT --echo --enable_filesystem_cache_on_write_operations=1 --query "INSERT INTO test_02241 SELECT number, toString(number) FROM numbers(5000000)"
 
     $CLICKHOUSE_CLIENT --echo --query "SYSTEM FLUSH LOGS query_log"
 
@@ -128,7 +123,7 @@ for disk in 's3_disk' 'local_disk' 'azure'; do
         system.query_log
     WHERE
         event_date >= yesterday() AND event_time >= now() - 600
-        AND query LIKE '%SELECT number, toString(number) FROM numbers(2000000)%'
+        AND query LIKE '%SELECT number, toString(number) FROM numbers(5000000)%'
         AND type = 'QueryFinish'
         AND current_database = currentDatabase()
     ORDER BY

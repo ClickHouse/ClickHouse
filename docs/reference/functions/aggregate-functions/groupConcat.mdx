@@ -2,6 +2,7 @@
 description: 'Calculates a concatenated string from a group of strings, optionally
   separated by a delimiter, and optionally limited by a maximum number of elements.'
 sidebarTitle: 'groupConcat'
+slug: /sql-reference/aggregate-functions/reference/groupconcat
 title: 'groupConcat'
 doc_type: 'reference'
 ---
@@ -47,9 +48,6 @@ Returns a string consisting of the concatenated values of the column or expressi
 **Basic usage without a delimiter**
 
 ```sql title=Query
-CREATE TABLE Employees (Name String) ENGINE = Memory;
-INSERT INTO Employees VALUES ('John'), ('Jane'), ('Bob');
-
 SELECT groupConcat(Name) FROM Employees;
 ```
 

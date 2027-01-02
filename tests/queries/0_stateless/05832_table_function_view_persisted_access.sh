@@ -90,7 +90,6 @@ run_as_user "CREATE TABLE e (explain String) AS remote('127.0.0.1', viewExplain(
 run_as_user "CREATE TABLE e (explain String) AS view(SELECT * FROM viewExplain('EXPLAIN', 'actions = 1', (SELECT ${dict_get} AS leak)))"
 # And as the value of a named argument of a table function or of a table engine.
 ${CLICKHOUSE_CLIENT} --query "CREATE NAMED COLLECTION ${collection} AS addresses_expr = '127.0.0.1:${CLICKHOUSE_PORT_TCP}', user = 'default'"
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE e (x UInt8) AS remote(${collection}, database = viewIfPermitted(SELECT 1 AS x ELSE null('x UInt8')))" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE e (explain String) ENGINE = Remote(${collection}, database = viewExplain('EXPLAIN', '', (SELECT 1)))" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
 # Elsewhere a function of this name is an ordinary function, e.g. a SQL UDF, so the table is created.
 ${CLICKHOUSE_CLIENT} --user "${user}" --query "CREATE TABLE e_function (x UInt16) AS view(SELECT viewExplain(1) AS x)" && echo "OK"

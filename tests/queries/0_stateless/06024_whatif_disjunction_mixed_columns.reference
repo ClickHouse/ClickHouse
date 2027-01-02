@@ -1,5 +1,0 @@
-A mixed OR at the top	1	1	0
-B mixed OR below an AND	1	1	0
-C OR without the candidate column	1	0	1
-D mixed OR, disjunctions off	1	0	1
-E candidate prunes on its own	0	0	0

@@ -18,7 +18,6 @@ ALTER TABLE t_alter_block_columns MODIFY SETTING enable_block_number_column = 1;
 ALTER TABLE t_alter_block_columns MODIFY SETTING allow_experimental_block_number_column = 1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alter_block_columns MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alter_block_columns MODIFY SETTING enable_block_offset_column = 0; -- { serverError BAD_ARGUMENTS }
-ALTER TABLE t_alter_block_columns MODIFY SETTING enable_block_offset_column = DEFAULT; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alter_block_columns RESET SETTING enable_block_offset_column; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_alter_block_columns RESET SETTING allow_experimental_block_number_column; -- { serverError BAD_ARGUMENTS }
 

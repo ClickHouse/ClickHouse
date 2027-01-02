@@ -12,7 +12,7 @@
 
     <!-- 4000 series, one sample every 10s over [100, 3090] -> a 300-point grid, 1.2M samples; the per-(series, step) hash values keep the bounded heaps churning at every step. -->
     <fill_query>
-        INSERT INTO promql_topk_ts (metric_name, tags, samples)
+        INSERT INTO promql_topk_ts (metric_name, tags, time_series)
         SELECT
             'load',
             map('instance', toString(number), 'dc', toString(number % 10)),
@@ -20,10 +20,10 @@
         FROM numbers_mt(4000)
     </fill_query>
 
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'topk(5, last_over_time(load[10]))', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'bottomk(5, last_over_time(load[10]))', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'topk(3, last_over_time(load[10])) by (dc)', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'limitk(5, last_over_time(load[10]))', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'topk(5, last_over_time(load[10]))', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'bottomk(5, last_over_time(load[10]))', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'topk(3, last_over_time(load[10])) by (dc)', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'limitk(5, last_over_time(load[10]))', 100, 3090, 10) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_topk_ts</drop_query>
 </test>

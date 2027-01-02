@@ -104,7 +104,7 @@ CREATE TABLE t_check_proj_exact
     v UInt64,
     PROJECTION p_sum (SELECT g, SUM(v) GROUP BY g),
     PROJECTION p_count_if (SELECT g, countIf(v % 2 = 0) GROUP BY g),
-    PROJECTION p_bool_and (SELECT g, bool_and(v > 0) GROUP BY g)
+    PROJECTION p_bool_and (SELECT g, BIT_AND(v > 0) GROUP BY g)
 )
 ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128;
