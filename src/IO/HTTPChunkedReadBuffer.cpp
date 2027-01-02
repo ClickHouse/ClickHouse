@@ -16,6 +16,26 @@ namespace ErrorCodes
     extern const int BAD_REQUEST_PARAMETER;
 }
 
+namespace
+{
+    /// Like `skipToCarriageReturnOrEOF`, but only whitespace and `;` extensions may follow the chunk size (RFC 9112, section 7.1.1),
+    /// and a bare LF throws: a proxy in front of the server may read another size or end the line there.
+    void skipChunkExtension(ReadBuffer & in)
+    {
+        bool in_extension = false;
+        char c = 0;
+        while (in.read(c) && c != '\r')
+        {
+            if (c == '\n')
+                throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Bare LF in HTTP chunk header");
+            if (c == ';')
+                in_extension = true;
+            else if (!in_extension && c != ' ' && c != '\t')
+                throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Unexpected data after HTTP chunk size");
+        }
+    }
+}
+
 size_t HTTPChunkedReadBuffer::readChunkHeader()
 {
     if (in->eof())
@@ -37,7 +57,7 @@ size_t HTTPChunkedReadBuffer::readChunkHeader()
 
     /// NOTE: If we want to read any chunk extensions, it should be done here.
 
-    skipToCarriageReturnOrEOF(*in);
+    skipChunkExtension(*in);
 
     if (in->eof())
         throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected end of file while reading chunk header of HTTP chunked data");
