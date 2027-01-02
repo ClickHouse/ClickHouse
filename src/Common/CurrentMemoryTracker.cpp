@@ -7,6 +7,7 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/PerCPUMemory.h>
 
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <tuple>
@@ -152,6 +153,18 @@ AllocationTrace CurrentMemoryTracker::allocImpl(Int64 size, bool enforce_memory_
     return AllocationTrace(0);
 }
 
+Int64 CurrentMemoryTracker::getHeadroom()
+{
+    Int64 headroom = std::numeric_limits<Int64>::max();
+    for (MemoryTracker * memory_tracker = getMemoryTracker(); memory_tracker; memory_tracker = memory_tracker->getParent())
+    {
+        const Int64 limit = memory_tracker->getHardLimit();
+        if (limit > 0)
+            headroom = std::min(headroom, limit - memory_tracker->get());
+    }
+    return headroom;
+}
+
 void CurrentMemoryTracker::check()
 {
     if (auto * memory_tracker = getMemoryTracker())
@@ -189,13 +202,30 @@ UInt64 CurrentMemoryTracker::getMinAllocationSizeBytesToThrow()
 
 AllocationTrace CurrentMemoryTracker::free(Int64 size)
 {
+    return freeImpl(size, size);
+}
+
+AllocationTrace CurrentMemoryTracker::freeWithSampleSize(Int64 size, Int64 sample_size)
+{
+    return freeImpl(size, sample_size);
+}
+
+AllocationTrace CurrentMemoryTracker::freeImpl(Int64 size, Int64 sample_size)
+{
     if (auto * memory_tracker = getMemoryTracker())
     {
         /// Optimization (needed for ARM only) as current_thread is a FiberLocal
         DB::ThreadStatus * cur_thread = current_thread;
         if (!cur_thread)
         {
-            return memory_tracker->free(size);
+            if (size == sample_size) [[likely]]
+                return memory_tracker->free(size);
+
+            /// Without a thread, `allocImpl` samples by the configuration of the tracker itself.
+            std::ignore = memory_tracker->free(size, /*_sample_probability=*/ 0.0);
+            if (!memory_tracker->isSizeOkForSampling(sample_size))
+                return AllocationTrace(0);
+            return AllocationTrace(memory_tracker->getResolvedSampleConfig().probability);
         }
 
         VariableContext blocker_level = MemoryTrackerBlockerInThread::getLevel();
@@ -221,7 +251,7 @@ AllocationTrace CurrentMemoryTracker::free(Int64 size)
                 std::ignore = memory_tracker->free(-new_untracked_memory, /*_sample_probability=*/ 0.0);
         }
 
-        return AllocationTrace(cur_thread->getEffectiveSampleProbability(size));
+        return AllocationTrace(cur_thread->getEffectiveSampleProbability(sample_size));
     }
 
     return AllocationTrace(0);
