@@ -65,6 +65,7 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -2902,7 +2903,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             }
                         }
 
-                        if (dist_table_node && column_checks_passed)
+                        /// `tryGetTrivialViewUnderlyingStorage` checks the AST, which does not show an aggregate or
+                        /// a window function passed by name, as in `COLUMNS(x) APPLY sum`.
+                        const auto & inner_projection = inner_query_tree->as<QueryNode &>().getProjectionNode();
+                        const bool is_projection_per_row
+                            = !hasAggregateFunctionNodes(inner_projection) && !hasWindowFunctionNodes(inner_projection);
+
+                        if (dist_table_node && column_checks_passed && is_projection_per_row)
                         {
                             /// Column-aware access check for the underlying distributed table, gated on
                             /// the same security modes readImpl would check under (INVOKER and legacy

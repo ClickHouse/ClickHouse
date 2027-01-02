@@ -1,0 +1,16 @@
+regexp	60
+list	60
+qualified regexp	60
+qualified list	60
+parametric	20
+nested COLUMNS	61
+nested asterisk	61
+UDF with an aggregate	60
+UDF with a window function	60
+UDF with a window function	60
+UDF with a window function	60
+UDF with a window function	60
+pushed down: plain	1
+pushed down: APPLY toString	1
+pushed down: EXCEPT	1
+pushed down: APPLY sum	0
