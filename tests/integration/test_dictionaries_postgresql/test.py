@@ -441,6 +441,60 @@ def test_postgres_dict_complex_key_with_single_quote(started_cluster):
     cursor.execute("DROP TABLE test_single_quote;")
 
 
+@pytest.mark.parametrize(
+    "layout", ["COMPLEX_KEY_DIRECT()", "COMPLEX_KEY_CACHE(SIZE_IN_CELLS 128)"]
+)
+def test_postgres_dictionary_timestamp_keys(started_cluster, layout):
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        database=True,
+        port=started_cluster.postgres_port,
+    )
+    cursor = conn.cursor()
+    query = node1.query
+    try:
+        cursor.execute(
+            "CREATE TABLE dict_timestamp_keys (stamp timestamptz PRIMARY KEY, "
+            "precise timestamptz, wall_time timestamp, value int)"
+        )
+        cursor.execute(
+            "INSERT INTO dict_timestamp_keys VALUES "
+            "('2000-01-01 00:00:00+00', '2000-01-01 00:00:00.123456+00', "
+            "'1999-12-31 19:00:00', 42)"
+        )
+        query(
+            f"""
+            CREATE DICTIONARY dict_timestamp_keys
+            (
+                stamp DateTime('America/New_York'),
+                precise DateTime64(6, 'Asia/Kathmandu'),
+                wall_time DateTime('America/New_York'),
+                value UInt32 DEFAULT 0
+            )
+            PRIMARY KEY stamp, precise, wall_time
+            SOURCE(POSTGRESQL(
+                DB 'postgres_database' HOST '{started_cluster.postgres_ip}'
+                PORT {started_cluster.postgres_port} USER 'postgres'
+                PASSWORD '{pg_pass}' TABLE 'dict_timestamp_keys'))
+            LAYOUT({layout})
+            {"LIFETIME(60)" if "CACHE" in layout else ""}
+            """
+        )
+        # The first two keys denote instants. The last must keep its local clock time.
+        assert query(
+            """
+            SELECT dictGet('dict_timestamp_keys', 'value', tuple(
+                toDateTime('1999-12-31 19:00:00', 'America/New_York'),
+                toDateTime64('2000-01-01 05:45:00.123456', 6, 'Asia/Kathmandu'),
+                toDateTime('1999-12-31 19:00:00', 'America/New_York')))
+            """
+        ) == "42\n"
+    finally:
+        query("DROP DICTIONARY IF EXISTS dict_timestamp_keys")
+        cursor.execute("DROP TABLE IF EXISTS dict_timestamp_keys")
+        conn.close()
+
+
 def test_postgres_dict_attribute_with_double_quote(started_cluster):
     """An attribute name containing a '"' must reach PostgreSQL as one identifier.
 

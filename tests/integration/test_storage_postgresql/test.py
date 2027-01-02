@@ -487,15 +487,9 @@ def test_datetime_with_timezone(started_cluster):
         f"create table test.test_timezone ( ts DateTime, ts_z DateTime('America/New_York')) ENGINE PostgreSQL('postgres1:5432', 'postgres', 'test_timezone', 'postgres', '{pg_pass}');"
     )
     assert node1.query("select ts from test.test_timezone").strip() == str(result[0])
-    # [:-6] because 2014-04-04 16:00:00+00:00 -> 2014-04-04 16:00:00
-    assert (
-        node1.query("select ts_z from test.test_timezone").strip()
-        == str(result[1])[:-6]
-    )
-    assert (
-        node1.query("select * from test.test_timezone")
-        == "2014-04-04 20:00:00\t2014-04-04 16:00:00\n"
-    )
+    # A timestamptz preserves the instant. The ClickHouse column controls its display time zone.
+    assert int(node1.query("SELECT toUnixTimestamp(ts_z) FROM test.test_timezone")) == int(result[1].timestamp())
+    assert node1.query("SELECT * FROM test.test_timezone") == "2014-04-04 20:00:00\t2014-04-04 12:00:00\n"
     cursor.execute("DROP TABLE test_timezone")
     node1.query("DROP TABLE test.test_timezone")
 
