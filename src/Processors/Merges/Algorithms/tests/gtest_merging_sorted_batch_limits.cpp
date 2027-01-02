@@ -69,8 +69,8 @@ size_t getFirstChunkSize(
         {ColumnString::create(), DB::make_intrusive<DataTypeString>(), "payload"},
     });
 
-    SortDescription description;
-    description.emplace_back("key");
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
     const size_t num_inputs = use_average_block_size ? 3 : 2;
     MergingSortedAlgorithm algorithm(
@@ -116,8 +116,8 @@ size_t getFirstLowCardinalityChunkSize(SortingQueueStrategy strategy, size_t max
         {payload_type->createColumn(), payload_type, "payload"},
     });
 
-    SortDescription description;
-    description.emplace_back("key");
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
     MergingSortedAlgorithm algorithm(
         header,
@@ -183,8 +183,8 @@ size_t getFirstAggregateFunctionChunkSize(SortingQueueStrategy strategy)
         {payload_type->createColumn(), payload_type, "payload"},
     });
 
-    SortDescription description;
-    description.emplace_back("key");
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
     MergingSortedAlgorithm algorithm(
         header,

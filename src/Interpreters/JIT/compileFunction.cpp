@@ -635,7 +635,7 @@ CompiledAggregateFunctions compileAggregateFunctions(CHJIT & jit, const std::vec
 }
 
 static void compileSortDescription(llvm::Module & module,
-    SortDescription & description,
+    PositionalSortDescription & description,
     const DataTypes & sort_description_types,
     const std::string & sort_description_dump)
 {
@@ -812,7 +812,7 @@ static void compileSortDescription(llvm::Module & module,
 
 CompiledSortDescriptionFunction compileSortDescription(
     CHJIT & jit,
-    SortDescription & description,
+    PositionalSortDescription & description,
     const DataTypes & sort_description_types,
     const std::string & sort_description_dump)
 {

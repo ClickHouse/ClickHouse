@@ -14,11 +14,6 @@
 /// the number of aborted transactions, each of 16 bytes (the producer id and the first offset) after the byte.
 /// The rest is the blob.
 
-namespace DB::ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
-
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -67,9 +62,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (...)
     {
-        /// A malformed batch is rejected with an exception. A logical error is a bug of the client.
-        if (DB::getCurrentExceptionCode() == DB::ErrorCodes::LOGICAL_ERROR)
-            throw;
+        /// Ok: a malformed batch is rejected with an exception. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
 
     return 0;
