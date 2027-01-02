@@ -426,6 +426,18 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
 
 Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(TagsKey && key)
 {
+    /// Growing a vector can throw MEMORY_LIMIT_EXCEEDED, and other threads of the query still use the collector after that.
+    /// So both vectors are grown before the group is added to the map.
+    if (groups.size() == groups.capacity() || sampling_keys.size() == sampling_keys.capacity())
+    {
+        if (auto it = groups_for_tags.find(key); it != groups_for_tags.end())
+            return it->second;
+
+        const size_t new_capacity = 2 * groups.size() + 1;
+        groups.reserve(new_capacity);
+        sampling_keys.reserve(new_capacity);
+    }
+
     UInt64 hash = key.hash;
     TagNamesAndValuesPtr tags = key.tags;
     auto [it, inserted] = groups_for_tags.try_emplace(std::move(key), groups.size());
