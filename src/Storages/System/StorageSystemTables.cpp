@@ -1386,7 +1386,7 @@ protected:
                 }
                 ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     std::optional<UInt128> modification_hash;
                     try
@@ -1445,10 +1445,12 @@ protected:
                     }
 
                     if (modification_hash)
-                        res_columns[res_index++]->insert(*modification_hash);
+                        res_columns[res_index]->insert(*modification_hash);
                     else
-                        res_columns[res_index++]->insertDefault();
+                        res_columns[res_index]->insertDefault();
+                    ++res_index;
                 }
+                ++src_index;
 #if CLICKHOUSE_CLOUD
                 if (columns_mask[src_index])
                 {
