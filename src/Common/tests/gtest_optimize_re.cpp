@@ -11,7 +11,7 @@ TEST(OptimizeRE, analyze)
                      bool has_capture_expected = false,
                      bool prefix_expected = false)
     {
-        auto [answer, is_trivial, has_capture, is_prefix, alternatives, match_kind]
+        auto [answer, is_trivial, has_capture, is_prefix, alternatives, match_kind, has_case_insensitive_flag]
             = DB::OptimizedRegularExpression::analyze(regexp);
         std::cerr << regexp << std::endl;
         EXPECT_EQ(required, answer);
@@ -21,6 +21,7 @@ TEST(OptimizeRE, analyze)
         EXPECT_EQ(is_prefix, prefix_expected);
         /// An anchored kind means the required substring is the whole literal, so it cannot be empty.
         EXPECT_TRUE(!DB::isAnchoredLiteralMatchKind(match_kind) || !answer.empty());
+        EXPECT_FALSE(has_case_insensitive_flag);
     };
     test_f("abc", "abc", {}, true, false, true);
     test_f("c([^k]*)de", "", {}, false, true, false);
@@ -100,6 +101,25 @@ TEST(OptimizeRE, analyze)
     test_f(std::string("a\0b", 3), std::string("a\0b", 3), {}, true, false, true); /// literal NUL kept in the required substring
     test_f(std::string("\0*abc", 5), "abc", {}, false, false, false);             /// `\0*` is optional; "abc" stays the required substring
     test_f(std::string("\0*@(.*)$", 8), "", {}, false, true, false);              /// the analysis must not stop at the leading NUL
+}
+
+TEST(OptimizeRE, analyzeIgnoringCaseInsensitiveFlags)
+{
+    auto test_f = [](const std::string & regexp,
+                     const std::string & required,
+                     const std::vector<std::string> & expect_alternatives,
+                     bool has_case_insensitive_flag_expected)
+    {
+        const auto result = DB::OptimizedRegularExpression::analyze(regexp, /*ignore_case_insensitive_flags=*/ true);
+        std::cerr << regexp << std::endl;
+        EXPECT_EQ(result.required_substring, required);
+        EXPECT_EQ(result.alternatives, expect_alternatives);
+        EXPECT_EQ(result.has_case_insensitive_flag, has_case_insensitive_flag_expected);
+    };
+    test_f("(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)", "", {"duckdb", "mysql", "postgres", "sqlite", "mongodb"}, true);
+    test_f("(?i:bob)x", "bobx", {}, true);
+    test_f("post(?i)GRES", "postGRES", {}, true);
+    test_f("abc", "abc", {}, false);
 }
 
 TEST(OptimizeRE, anchoredLiteral)

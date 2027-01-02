@@ -77,6 +77,9 @@ struct RegexpAnalysisResult
 
     /// For an anchored kind, `required_substring` is the whole literal, and it must occur at exactly one offset.
     RegexpMatchKind match_kind = RegexpMatchKind::General;
+
+    /// `analyze` with `ignore_case_insensitive_flags` saw an `i` flag: a match may contain any case variant of the literals.
+    bool has_case_insensitive_flag = false;
 };
 
 class OptimizedRegularExpression
@@ -155,7 +158,8 @@ public:
 
     /// analyze function will extract the longest string literal or multiple alternative string literals from regexp for pre-checking if
     /// a string contains the string literal(s). If not, we can tell this string can never match the regexp.
-    static RegexpAnalysisResult analyze(std::string_view regexp_);
+    /// `ignore_case_insensitive_flags`: keep the literals under an `i` flag (otherwise cleared) and set `has_case_insensitive_flag`.
+    static RegexpAnalysisResult analyze(std::string_view regexp_, bool ignore_case_insensitive_flags = false);
 
     [[nodiscard]] RegexpMatchKind getMatchKind() const { return match_kind; }
 

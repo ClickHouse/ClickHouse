@@ -317,7 +317,8 @@ const char * analyzeImpl(
     Literals & global_alternatives,
     bool is_utf8,
     const char * last_posix_close,
-    bool has_case_insensitive_flag = false)
+    bool has_case_insensitive_flag = false,
+    bool * seen_case_insensitive_flag = nullptr)
 {
     checkStackSize();
 
@@ -496,6 +497,13 @@ const char * analyzeImpl(
                     {
                         return x == '-' || x == 'i' || x == 'm' || x == 's' || x == 'U' || x == 'u';
                     };
+                    auto set_case_insensitive_flag = [&](bool & flag)
+                    {
+                        if (seen_case_insensitive_flag)
+                            *seen_case_insensitive_flag = true;
+                        else
+                            flag = true;
+                    };
                     /// A flag group, `(?flags)` or `(?flags:regex)`. re2 also accepts an empty flag list, `(?)`.
                     if (end - pos > 2 && pos[1] == '?' && (is_flag_char(pos[2]) || pos[2] == ')'))
                     {
@@ -518,7 +526,7 @@ const char * analyzeImpl(
                         if (*pos == ')')
                         {
                             if (seen_i)
-                                has_case_insensitive_flag = true;
+                                set_case_insensitive_flag(has_case_insensitive_flag);
                             /// A flag group captures nothing - RE2 counts no capture group for
                             /// `(?i)` - and `extract` returns the whole match for such a pattern.
                             ++pos;
@@ -531,7 +539,7 @@ const char * analyzeImpl(
                         {
                             is_non_capturing_group = true;
                             if (seen_i)
-                                group_has_case_insensitive_flag = true;
+                                set_case_insensitive_flag(group_has_case_insensitive_flag);
                         }
                     }
                     /// (?:regex) means non-capturing parentheses group
@@ -558,7 +566,8 @@ const char * analyzeImpl(
                         group_alters,
                         is_utf8,
                         last_posix_close,
-                        group_has_case_insensitive_flag);
+                        group_has_case_insensitive_flag,
+                        seen_case_insensitive_flag);
                     /// pos should be ')', if not, then it is not a valid regular expression
                     if (pos == end)
                         return pos;
@@ -724,7 +733,8 @@ finish:
         bool next_is_trivial = true;
         bool next_has_capture = false;
         pos = analyzeImpl(
-            regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, is_utf8, last_posix_close, has_case_insensitive_flag);
+            regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, is_utf8, last_posix_close,
+            has_case_insensitive_flag, seen_case_insensitive_flag);
 
         /// has_capture is true when all alternatives have captures
         has_capture &= next_has_capture;
@@ -759,7 +769,7 @@ finish:
 
 namespace DB
 {
-RegexpAnalysisResult OptimizedRegularExpression::analyze(std::string_view regexp_)
+RegexpAnalysisResult OptimizedRegularExpression::analyze(std::string_view regexp_, bool ignore_case_insensitive_flags)
 try
 {
     if (regexp_.size() > max_pattern_size)
@@ -771,7 +781,9 @@ try
     const char * begin = regexp_.data(); // NOLINT(bugprone-suspicious-stringview-data-usage)
     const size_t last_posix_close = regexp_.rfind(":]");
     const char * last_close = last_posix_close == std::string_view::npos ? nullptr : begin + last_posix_close;
-    analyzeImpl(regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_), last_close);
+    analyzeImpl(
+        regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_), last_close,
+        /*has_case_insensitive_flag=*/ false, ignore_case_insensitive_flags ? &r.has_case_insensitive_flag : nullptr);
     r.required_substring = std::move(required_literal.literal);
     r.required_substring_is_prefix = required_literal.prefix;
     for (auto & lit : alternative_literals)
