@@ -1168,7 +1168,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
+    /// Name the columns of the hint as those around it: in `PREWHERE` they are the columns of the table, not identifiers. A
+    /// hint reads them from the same columns, and its inputs are compared with those of the same hint in another analysis,
+    /// whose identifiers can be numbered otherwise.
+    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, use_column_identifier_as_action_node_name);
 
     for (const auto & argument : function_node.getArguments())
     {

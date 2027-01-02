@@ -424,7 +424,7 @@ std::shared_ptr<ReadBufferFromFileBase> getCacheReadBuffer(
     /// Leaving the segment in place also closes the concurrent-reader windows around detachment: every read
     /// of the truncated file re-detects the short size and bypasses, so no reader is left with a stale
     /// descriptor. The corrupted entry lingers (reads keep bypassing) until a path that already holds the
-    /// cache lock -- eviction, `LockedKey::sync`, or metadata reload -- removes it; external truncation is
+    /// cache lock -- eviction, `CacheMetadata::sync`, or metadata reload -- removes it; external truncation is
     /// rare, so the small accounting drift until then is acceptable.
     ///
     /// The recovery is gated on `hasSizeInFileName`: it applies only to a segment whose size was trusted
