@@ -51,38 +51,25 @@ Want to speak? Apply [here](https://forms.gle/3h4XCEENJZ3eaVGy7)
 You can also peruse [ClickHouse Events](https://clickhouse.com/company/news-events) for a list of all upcoming trainings, meetups, speaking engagements, etc.
 
 Upcoming meetups
-* [Observability with ClickStack Fundamentals (KubeCon Training)](https://luma.com/clickh-migc) – November 9th, 2026
-* [AI Builders Night](https://luma.com/clickh-z8rr) – November 9th, 2026
-* [ClickHouse ClubHouse - Atlanta](https://luma.com/clickh-hv90) – November 10th, 2026
-* [KubeCon NA 2026: Afterparty Social](https://luma.com/vgcotljq) – November 10th, 2026
-* [AprèsKube SLC: Keyboards & Keys](https://luma.com/apreskube-slc) – November 11th, 2026
-* [2026 Super Demo Day](https://luma.com/2a7wm1zs) – November 16th, 2026
-* [AI Infrastructure Night](https://luma.com/1ihtxydc) – November 17th, 2026
-* [San Francisco Data Engineering Meetup with ClickHouse](https://luma.com/clickh-z0ty) – November 17th, 2026
-* [Matinée de l'Observabilité — Paris](https://luma.com/clickh-bvnl) – November 17th, 2026
-* [Build it. Trace it. Ship it. — a Demo Night with Langfuse](https://luma.com/clickh-1tj5) – November 17th, 2026
-* [Hands-on training: Agent Observability with Langfuse](https://luma.com/clickh-1p8m) – November 18th, 2026
-* [Toronto Data Engineering Meetup with ClickHouse](https://luma.com/clickh-4120) – November 18th, 2026
-* [ClickHouse Meetup - Seattle: Real-Time Analytics in Production](https://luma.com/clickh-0alm) – November 19th, 2026
-* [Search Week After Party: Pub Quiz by Qdrant with ClickHouse](https://luma.com/londonsearchweek_2026) – November 24th, 2026
-* [ClickHouse x OliveYoung x NxtCloud 서울 밋업](https://luma.com/clickh-gb3i) – November 25th, 2026
-* [Maxa x ClickHouse: Data Developer Meetup MTL](https://luma.com/4812th4n) – November 26th, 2026
-* [Scaling Data Systems with ClickHouse Cyprus Meetup](https://luma.com/clickh-hs3o) – November 26th, 2026
-* [See What Your Agent Did: Trace it. Debug it. Ship it.](https://luma.com/clickh-k5ti) – November 26th, 2026
-* [House Party Las Vegas](https://luma.com/85fo8u3e) – December 1st, 2026
-* [AI Builders and Databases Munich](https://luma.com/clickh-rsxf) – December 3rd, 2026
-* [kickoff(): hack, demo, play FC27 at Fulham's Craven Cottage](https://luma.com/clickh-gqb5) – December 17th, 2026
-
-
-
-Recent meetups
-* [AI Builders and Databases Tel Aviv](https://luma.com/clickh-satv) - October 12th, 2026
-* [Hands-on training: Agent Observability with Langfuse in New York](https://luma.com/piww2zyw) - October 15th, 2026
-* [Hands-on training: Agent Observability with Langfuse in Menlo Park](https://luma.com/clickh-3qe8) - October 19th, 2026
-* [AI Builders and Databases London](https://luma.com/clickh-ykgp) - October 21st, 2026
-* [AI Builders and Databases Dubai](https://luma.com/clickh-vtzf) - October 22nd, 2026
-* [AI Builders Night New York @ Modal](https://luma.com/clickh-qu9s) - November 3rd, 2026
-* [LibreChat Meetup New York](https://luma.com/clickh-3qx0) - November 5th, 2026
+* [Good Work Hackathon](https://luma.com/clickh-j96d) – January 4th, 2027
+* [AI Agents in Production: Observability, Evals & Real-Time Analytics](https://luma.com/clickh-nujq) – January 9th, 2027
+* [AI Builders and Databases Dubai (Demo Edition)](https://luma.com/clickh-35zf) – January 14th, 2027
+* [AI Builders and Databases Redmond](https://luma.com/clickh-xsfr) – January 19th, 2027
+* [Hands-on training: Agent Observability with Langfuse in San Francisco](https://luma.com/rw5088ly) – January 20th, 2027
+* [Build it. Trace it. Ship it. a Demo Night with Langfuse](https://luma.com/clickh-1tj5) – January 21st, 2027
+* [AI Builders and Databases San Francisco](https://luma.com/sjlte6rf) – January 21st, 2027
+* [Langfuse Meetup Tel Aviv](https://luma.com/h4iy2d5c) – January 25th, 2027
+* [Langfuse Hands-on Tel Aviv](https://luma.com/05j6f6io) – January 26th, 2027
+* [AI Builders and Databases Boston](https://luma.com/c3coavvj) – January 26th, 2027
+* [Scaling Data Systems Amsterdam — a meetup with ClickHouse](https://luma.com/clickh-bom3) – January 27th, 2027
+* [AI Builders and Databases London](https://luma.com/clickh-9wm2) – January 28th, 2027
+* [Primeiro Meetup ClickHouse em Curitiba](https://luma.com/clickh-0x14) – January 28th, 2027
+* [New York Data Engineering Meetup with ClickHouse @ Modal](https://luma.com/5skuoir5) – January 28th, 2027
+* [PGDay Recife by ClickHouse](https://luma.com/clickh-yrch) – January 30th, 2027
+* [ClickHouse FOSDEM Community Dinner (Belgium)](https://luma.com/clickh-zp1n) – January 31st, 2027
+* [ClickHouse Seoul Meetup — February 2027](https://luma.com/clickh-mw6u) – February 2nd, 2027
+* [Build it. Trace it. Ship it. — London AI Demo Night with Langfuse](https://luma.com/clickh-gg11) – February 9th, 2027
+* [Real Time AI Nights SF](https://luma.com/clickh-imx4) – February 23rd, 2027
 
 
 ## Recent Recordings
