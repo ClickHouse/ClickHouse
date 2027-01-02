@@ -1,0 +1,7 @@
+5
+-- the index scan reads 50 of the 1000 granules
+empirical_status: ok
+sampled_marks:    50 / 1000
+-- the projection scan reads a sample of 100 of the 1000 granules
+empirical_status: ok
+sampled_marks:    100 / 1000

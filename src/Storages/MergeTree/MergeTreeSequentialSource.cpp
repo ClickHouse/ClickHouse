@@ -163,7 +163,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
 
     /// Note, that we don't check setting collaborate_with_coordinator presence, because this source
     /// is only used in background merges.
-    addTotalRowsApprox(data_part->rows_count);
+    addTotalRowsApprox(data_part->index_granularity->getRowsCountInRanges(mark_ranges));
 
     if (!read_task_info->patch_parts.empty())
     {
