@@ -7,6 +7,8 @@ wyHash64	0	0
 filter	1500	0
 large value	10000	0
 unused large value	9900	0
+memory	10000	0
+memory, map	10000	10000
 LowCardinality(UInt64)	UInt64	UInt64	Nullable(UInt64)
 0	1	1	1	1
 1	0	0	0	1
