@@ -2521,15 +2521,36 @@ ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics(std::optional
     if (statistics)
         return statistics;
 
+    return calculateStatistics(dynamic_paths, max_shared_data_paths.value_or(Statistics::DEFAULT_MAX_SHARED_DATA_PATHS));
+}
+
+ColumnObject::StatisticsPtr ColumnObject::calculateStatistics(const PathToColumnMap & result_dynamic_paths, size_t max_shared_data_paths) const
+{
     auto calculated_statistics = std::make_shared<Statistics>();
     for (const auto & [path, column] : dynamic_paths)
         calculated_statistics->dynamic_paths_statistics[path] = column->size() - column->getNumberOfDefaultRows();
 
-    calculated_statistics->max_shared_data_paths = max_shared_data_paths.value_or(Statistics::DEFAULT_MAX_SHARED_DATA_PATHS);
-    ObjectSharedDataPathsCounter counter(calculated_statistics->max_shared_data_paths);
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> promoted_paths;
+    for (const auto & [path, _] : result_dynamic_paths)
+    {
+        if (!dynamic_paths.contains(path))
+            promoted_paths.emplace(path, 0);
+    }
+
+    calculated_statistics->max_shared_data_paths = max_shared_data_paths;
+    ObjectSharedDataPathsCounter counter(max_shared_data_paths);
     const auto [shared_data_paths, _] = getSharedDataPathsAndValues();
     for (size_t i = 0; i != shared_data_paths->size(); ++i)
-        counter.add(shared_data_paths->getDataAt(i));
+    {
+        const auto path = shared_data_paths->getDataAt(i);
+        if (auto it = promoted_paths.find(path); it != promoted_paths.end())
+            ++it->second;
+        else
+            counter.add(path);
+    }
+
+    for (const auto & [path, count] : promoted_paths)
+        calculated_statistics->dynamic_paths_statistics.emplace(path, count);
     calculated_statistics->shared_data_paths_statistics = std::move(counter).getMostFrequentPaths();
 
     return calculated_statistics;
@@ -2552,21 +2573,27 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
     if (settings.object_shared_data_max_paths)
         max_shared_data_paths = *settings.object_shared_data_max_paths;
 
+    const auto get_source_statistics = [&](const ColumnObject & source_object)
+    {
+        return source_object.statistics ? source_object.statistics : source_object.calculateStatistics(dynamic_paths, max_shared_data_paths);
+    };
+
     /// The writer of a part takes the statistics from its sample column for every block. When the statistics of the
     /// only source already match our dynamic paths, the code below would build an exact copy of them, so share them.
+    StatisticsPtr single_source_statistics;
     if (source_columns.size() == 1)
     {
         const auto & source_object = assert_cast<const ColumnObject &>(*source_columns.front());
-        auto source_statistics = source_object.getOrCalculateStatistics(max_shared_data_paths);
-        bool can_share = source_statistics->shared_data_paths_statistics.size() <= max_shared_data_paths;
-        for (const auto & [path, _] : source_statistics->dynamic_paths_statistics)
+        single_source_statistics = get_source_statistics(source_object);
+        bool can_share = single_source_statistics->shared_data_paths_statistics.size() <= max_shared_data_paths;
+        for (const auto & [path, _] : single_source_statistics->dynamic_paths_statistics)
             can_share = can_share && dynamic_paths.contains(path);
         for (const auto & [path, _] : dynamic_paths)
-            can_share = can_share && !source_statistics->shared_data_paths_statistics.contains(path);
+            can_share = can_share && !single_source_statistics->shared_data_paths_statistics.contains(path);
 
         if (can_share)
         {
-            statistics = std::move(source_statistics);
+            statistics = std::move(single_source_statistics);
             for (auto & [path, column] : dynamic_paths)
             {
                 auto it = source_object.dynamic_paths.find(path);
@@ -2586,7 +2613,7 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
     for (const auto & source_column : source_columns)
     {
         const auto & source_object = assert_cast<const ColumnObject &>(*source_column);
-        const auto & source_statistics = source_object.getOrCalculateStatistics(max_shared_data_paths);
+        const auto source_statistics = single_source_statistics ? single_source_statistics : get_source_statistics(source_object);
 
         /// For dynamic paths in source statistics: if the path is in our dynamic structure, add directly;
         /// otherwise accumulate in shared data candidates.

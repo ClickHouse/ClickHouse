@@ -425,6 +425,10 @@ private:
     /// Inserts dynamic paths and shared data when both columns have fixed dynamic structure.
     void insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length);
 
+    /// Calculates the statistics of this column for a result column with the dynamic paths `result_dynamic_paths`.
+    /// The ones in our shared data are counted exactly, because `ObjectSharedDataPathsCounter` can drop paths.
+    StatisticsPtr calculateStatistics(const PathToColumnMap & result_dynamic_paths, size_t max_shared_data_paths) const;
+
     void unfixDynamicStructure();
     void rebuildSortedDynamicPathColumns();
 
