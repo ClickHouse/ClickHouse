@@ -658,7 +658,8 @@ void BackgroundSchedulePool::threadFunction()
                 runnable_task_types.pop_back();
                 other_group.runnable_list_pos = group.runnable_list_pos;
                 group.runnable_list_pos.reset();
-                if (group.num_running == max_parallel_tasks_per_type)
+                /// A limit equal to the pool size cannot throttle a task type independently of the pool.
+                if (group.num_running == max_parallel_tasks_per_type && max_parallel_tasks_per_type < max_size)
                     LOG_WARNING(logger, "Temporarily pause scheduling of tasks with id {}, example log_name={}", task_type_to_run, task->log_name);
             }
         }
