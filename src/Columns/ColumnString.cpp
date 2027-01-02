@@ -838,6 +838,9 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
     static constexpr size_t min_copies_to_replicate_by_blocks = 16;
     static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
     static constexpr size_t max_bytes_to_copy_at_once = 16384;
+#if defined(__aarch64__)
+    static constexpr size_t min_bytes_to_replicate_long_string_by_blocks = 49152;
+#endif
 
     size_t curr_row = 0;
     size_t curr_offset = 0;
@@ -847,8 +850,15 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
         const size_t string_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
         const UInt8 * src = &chars[offsets[static_cast<ssize_t>(i) - 1]];
 
+        size_t min_bytes_for_blocks = min_bytes_to_replicate_by_blocks;
+#if defined(__aarch64__)
+        /// On ARM copying strings of these sizes one by one is fast, so blocks are faster only for larger rows.
+        if (string_size >= 256 || (string_size >= 80 && string_size % 16 == 0))
+            min_bytes_for_blocks = min_bytes_to_replicate_long_string_by_blocks;
+#endif
+
         if (size_to_replicate >= min_copies_to_replicate_by_blocks
-            && size_to_replicate * string_size >= min_bytes_to_replicate_by_blocks)
+            && size_to_replicate * string_size >= min_bytes_for_blocks)
         {
             /// Cannot overflow: the sizes were checked above.
             const size_t replicated_size = size_to_replicate * string_size;
