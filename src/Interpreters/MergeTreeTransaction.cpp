@@ -20,6 +20,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/TransactionID.h>
@@ -228,6 +229,9 @@ void NonTransactionalRemovalLocks::lock(
 
 void NonTransactionalRemovalLocks::store()
 {
+    /// The removals that are already stored cannot be undone, so a memory limit must not interrupt the batch.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     /// Drain as we go, so that the destructor only releases the locks that were not stored.
     while (!locked_parts.empty())
     {

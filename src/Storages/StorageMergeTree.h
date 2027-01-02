@@ -350,20 +350,27 @@ private:
             bool optimize_skip_merged_partitions = false);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
-    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
+    /// With `clone_to_detached`, they are first copied to `detached/` under the parts lock that decides the removal.
+    DataPartsVector renameAndCommitEmptyParts(
+        MutableDataPartsVector & new_parts,
+        Transaction & transaction,
+        bool remove_covered_parts_immediately,
+        bool clone_to_detached,
+        ContextPtr query_context);
 
     /// Must be called from a `catch` block after renaming the empty parts of `transaction` failed or committing them failed.
     /// Without a `MergeTreeTransaction`, removes the rolled back empty parts from disk right away. Rethrows the current exception.
-    [[noreturn]] void removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVector & new_parts, Transaction & transaction);
+    /// `remove_clones` is called only if they are all gone: a part that they cover on disk is not loaded after a restart.
+    [[noreturn]] void removeRolledBackEmptyPartsAndRethrow(
+        MutableDataPartsVector & new_parts, Transaction & transaction, const std::function<void()> & remove_clones = {});
 
-    /// Copy the parts to `detached/`. Must run after the removal is committed: cloning first would
-    /// leave an orphan copy behind whenever the removal is still refused, and every retry of the
-    /// statement would add another `_tryN` directory next to it.
-    void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
+    /// Copy the parts to `detached/`. The caller orders this against the removal of the parts: see `renameAndCommitEmptyParts` and
+    /// `dropPartsImpl`. Unless released, the guard removes the copies of the parts that are still in the table, or `ATTACH` would
+    /// add their rows again. `ATTACH` takes `lockOperationsWithParts` first, so hold it until the guard has run or has been released.
+    scope_guard clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
 
     /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
-    /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
-    /// in `detached/` would leave the parts neither in the table nor in `detached/`. Find that out first.
+    /// removal: find out that the clone cannot pick a free name in `detached/` before anything is written.
     static void checkPartsCanBeClonedToDetached(const DataPartsVector & parts);
 
     /// Make part state outdated and queue it to remove without timeout

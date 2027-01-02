@@ -15101,6 +15101,9 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
 {
     const fs::path source_dir = DETACHED_DIR_NAME;
 
+    /// A `DETACH` that fails takes its copies back, so do not take them before it has finished.
+    auto operation_data_parts_lock = lockOperationsWithParts();
+
     /// Let's compose a list of parts that should be added.
     if (command.part)
     {
@@ -15203,6 +15206,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
 
     /// Try to rename all parts before attaching to prevent race with DROP DETACHED and another ATTACH.
     renamed_parts.tryRenameAll();
+    operation_data_parts_lock.unlock();
 
     /// Synchronously check that added parts exist and are not broken. We will write checksums.txt if it does not exist.
     LOG_DEBUG(log, "Checking {} parts", renamed_parts.old_and_new_names.size());

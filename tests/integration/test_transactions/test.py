@@ -786,6 +786,46 @@ def test_recover_removal_tid_before_covering_parts_are_mutated(start_cluster):
     node.query("DROP TABLE IF EXISTS mt6 SYNC")
 
 
+def test_attach_does_not_take_copies_of_failed_detach(start_cluster):
+    """
+    A non-transactional DETACH copies the parts to detached/ before it removes them, and takes the
+    copies back if the removal fails.  An ATTACH that runs in between must not attach such a copy:
+    the part stays in the table, so its rows would be there twice.
+    """
+    node.query("DROP TABLE IF EXISTS mt7 SYNC")
+    node.query("CREATE TABLE mt7 (n int) ENGINE=MergeTree ORDER BY n")
+    node.query("SYSTEM STOP MERGES mt7")
+    # Only the removal of a part that a transaction created is stored, which is what fails below.
+    node.query("INSERT INTO mt7 SETTINGS implicit_transaction = 1 VALUES (1)")
+
+    node.query(f"SYSTEM ENABLE FAILPOINT {FAILPOINT}")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            detach = pool.submit(
+                node.query_and_get_error, "ALTER TABLE mt7 DETACH PARTITION ALL"
+            )
+            assert_eq_with_retry(
+                node, "SELECT name FROM system.detached_parts WHERE table = 'mt7'", "all_1_1_0"
+            )
+            attach = pool.submit(node.query, "ALTER TABLE mt7 ATTACH PARTITION ALL")
+            assert_eq_with_retry(
+                node,
+                "SELECT count() FROM system.processes WHERE query LIKE 'ALTER TABLE mt7 ATTACH%'",
+                "1",
+            )
+            # Give the ATTACH the time to take the copy.  It cannot finish while the DETACH is paused.
+            assert not concurrent.futures.wait([attach], timeout=3).done
+            node.query("SYSTEM ENABLE FAILPOINT transaction_metadata_store_fail")
+        finally:
+            node.query(f"SYSTEM DISABLE FAILPOINT {FAILPOINT}")
+
+    assert "CANNOT_WRITE_TO_OSTREAM" in detach.result()
+    attach.result()
+    assert node.query("SELECT n FROM mt7") == "1\n"
+
+    node.query("DROP TABLE mt7 SYNC")
+
+
 def test_mutate_transaction_involved_parts(start_cluster):
     node.query("DROP TABLE IF EXISTS mt3 SYNC")
     node.query("CREATE TABLE mt3 (n int, m int) ENGINE=MergeTree ORDER BY n")

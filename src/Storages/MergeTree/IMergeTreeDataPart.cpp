@@ -80,6 +80,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -3795,8 +3796,8 @@ void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_err
     part_is_probably_removed_from_disk = true;
 }
 
-DataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix, const StorageMetadataPtr & /*metadata_snapshot*/,
-                                                           const DiskTransactionPtr & disk_transaction) const
+MutableDataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix, const StorageMetadataPtr & /*metadata_snapshot*/,
+                                                                  const DiskTransactionPtr & disk_transaction) const
 {
     if (!disk_transaction && isPartDirectoryMissing(getDataPartStorage()))
     {
@@ -3824,13 +3825,37 @@ DataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix
         /// Make the detached/ clone durable so an acknowledged DETACH is not lost on power loss (#111382).
         .fsync_part_directory = (*storage_settings)[MergeTreeSetting::fsync_part_directory],
     };
-    return getDataPartStorage().freeze(
-        storage.relative_data_path,
-        *maybe_path_in_detached,
-        Context::getGlobalContextInstance()->getReadSettings(),
-        Context::getGlobalContextInstance()->getWriteSettings(),
-        /* save_metadata_callback= */ {},
-        params);
+    try
+    {
+        return getDataPartStorage().freeze(
+            storage.relative_data_path,
+            *maybe_path_in_detached,
+            Context::getGlobalContextInstance()->getReadSettings(),
+            Context::getGlobalContextInstance()->getWriteSettings(),
+            /* save_metadata_callback= */ {},
+            params);
+    }
+    catch (...)
+    {
+        /// `freeze` can leave what it has already copied behind, and `ATTACH` would take it for a detached part.
+        /// `DIRECTORY_ALREADY_EXISTS` means that somebody else has created the directory meanwhile.
+        if (!disk_transaction && getCurrentExceptionCode() != ErrorCodes::DIRECTORY_ALREADY_EXISTS)
+        {
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+            try
+            {
+                auto disk = storage.getStoragePolicy()->getDiskByName(getDataPartStorage().getDiskName());
+                String clone_path = pathToGenericString(fs::path(storage.relative_data_path) / *maybe_path_in_detached / "");
+                if (disk->existsDirectory(clone_path))
+                    disk->removeRecursive(clone_path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(storage.log, fmt::format("while removing the incomplete copy {}", *maybe_path_in_detached));
+            }
+        }
+        throw;
+    }
 }
 
 MutableDataPartStoragePtr IMergeTreeDataPart::makeCloneOnDisk(

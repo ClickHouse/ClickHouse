@@ -641,8 +641,8 @@ public:
     /// Makes clone of a part in detached/ directory via hard links.
     /// Returns nullptr if nothing was cloned: the directory of the part does not exist,
     /// or the same broken part was already cloned to detached/.
-    virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
-                                                   const DiskTransactionPtr & disk_transaction) const;
+    virtual MutableDataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
+                                                          const DiskTransactionPtr & disk_transaction) const;
 
     /// Throws `DIRECTORY_ALREADY_EXISTS` if `renameToDetached`, or `makeCloneInDetached` without a prefix, could
     /// not pick a free directory name in `detached/` right now. Lets a caller fail before an irreversible step.
