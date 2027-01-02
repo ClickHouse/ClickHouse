@@ -8,6 +8,8 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
@@ -28,6 +30,7 @@ namespace Setting
     extern const SettingsUInt64 ai_function_max_api_calls_per_query;
     extern const SettingsUInt64 ai_function_max_input_tokens_per_query;
     extern const SettingsUInt64 ai_function_max_output_tokens_per_query;
+    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
 }
 
 namespace
@@ -67,9 +70,11 @@ void AIUsageEstimator::RequestGroup::halveSample()
         sample(counter.shared_inputs);
 }
 
-void AIUsageEstimator::analyze(const IQueryTreeNode & root, bool short_circuit, const std::function<OutputLength()> & read_history)
+void AIUsageEstimator::analyze(const IQueryTreeNode & root, const Settings & query_settings, const std::function<OutputLength()> & read_history,
+    const IStorage * view)
 {
-    size_t ai_calls = 0;
+    const bool short_circuit = query_settings[Setting::short_circuit_function_evaluation] != ShortCircuitFunctionEvaluation::DISABLE;
+    size_t calls = 0;
     UnorderedSetWithMemoryTracking<const IFunctionAI *> dependent;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, NameSet> outputs;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> derived;
@@ -127,6 +132,19 @@ void AIUsageEstimator::analyze(const IQueryTreeNode & root, bool short_circuit, 
         }
         else
         {
+            /// A non-inlined view is planned separately, before the query that reads it.
+            const auto * table = node->as<TableNode>();
+            const auto * table_function = node->as<TableFunctionNode>();
+            if (table || table_function)
+            {
+                const auto & storage = table ? table->getStorage() : table_function->getStorage();
+                std::lock_guard lock(mutex);
+                if (auto it = views.find(storage.get()); it != views.end())
+                {
+                    outputs[node] = it->second.columns;
+                    depends = it->second.rows;
+                }
+            }
             const auto * function = node->as<FunctionNode>();
             const auto base = function ? function->getFunction() : nullptr;
             const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(base.get());
@@ -147,17 +165,25 @@ void AIUsageEstimator::analyze(const IQueryTreeNode & root, bool short_circuit, 
             {
                 if (depends || filtered)
                     dependent.insert(ai);
-                ++ai_calls;
+                ++calls;
                 depends = true;
             }
         }
         derived.emplace(node, depends);
         return depends;
     };
-    visit(&root);
+    const bool rows = visit(&root);
     {
         std::lock_guard lock(mutex);
-        dependent_functions = std::move(dependent);
+        dependent_functions.merge(dependent);
+        ai_calls += calls;
+        if (view)
+        {
+            auto & info = views[view];
+            info.rows |= rows;
+            info.columns.merge(outputs[&root]);
+            return;
+        }
         /// Only a single generation function can use query-wide token totals.
         if (!read_history || output.tokens || ai_calls != 1 || groups.size() != 1)
             return;
@@ -187,7 +213,7 @@ void AIUsageEstimator::add(const IFunctionAI & function, const FunctionBaseAI::A
     prefix.update(collection.collection_name);
     prefix.update(call.inputs_per_request);
 
-    RequestGroup * request_group;
+    RequestGroup * request_group = nullptr;
     OutputLength length;
     {
         std::lock_guard lock(mutex);
@@ -390,7 +416,7 @@ void AIUsageEstimator::insertEstimates(const Settings & settings, MutableColumns
         bool dependent;
         Field completion;
 
-        bool uncertain() const { return dependent || (counter->call.result_cache && rate > 1); }
+        [[nodiscard]] bool uncertain() const { return dependent || (counter->call.result_cache && rate > 1); }
     };
     auto completion = [&](const Call & call, const Totals & totals) -> Field
     {

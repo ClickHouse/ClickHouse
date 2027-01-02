@@ -3616,6 +3616,31 @@ def test_explain_ai_cost(ai_prices):
     assert estimate()[2:] == ["0", "0"]
 
 
+def test_explain_ai_view_dependencies(ai_prices):
+    instance.query("ALTER NAMED COLLECTION ai_prices SET price_per_million_input_tokens=1, price_per_million_output_tokens=2")
+    params = "map('credentials', 'ai_prices')"
+    translated = f"aiTranslate('hello', 'German', {params})"
+    for mode in ("INVOKER", "DEFINER"):
+        instance.query(
+            f"CREATE VIEW ai_dependent SQL SECURITY {mode} AS SELECT aiGenerate({translated}, {params}) AS answer, "
+            "number AS id FROM numbers(1)"
+        )
+        try:
+            for select, dependent in (
+                ("*", True),
+                (f"aiGenerate(answer, {params})", True),
+                (f"aiGenerate(toString(id), {params})", False),
+            ):
+                sql = f"SELECT {select} FROM ai_dependent"
+                result = instance.query(
+                    f"SELECT depends_on_ai_result, isNull(cost), isNotNull(scenario_cost) FROM (EXPLAIN AI output_tokens=8 {sql}) "
+                    "WHERE function='aiGenerate'"
+                )
+                assert result.split() == (["1", "1", "1"] if dependent else ["0", "0", "0"])
+        finally:
+            instance.query("DROP VIEW ai_dependent")
+
+
 def test_explain_ai_quota(started_cluster):
     sql = f"SELECT aiGenerate(toString(number), {_chat_params(unique_model())}) FROM numbers(12)"
     for limit in (10, 12):

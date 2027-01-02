@@ -118,7 +118,6 @@ namespace Setting
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
-    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsExplainQueryPlanDefault explain_query_plan_default;
 }
 
@@ -1181,8 +1180,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
         result->ignore_limits = interpreter.ignoreLimits();
         if (auto estimator = planning_context->getAIUsageEstimator())
         {
-            const auto mode = result->context->getSettingsRef()[Setting::short_circuit_function_evaluation];
-            estimator->analyze(*interpreter.getQueryTree(), mode != ShortCircuitFunctionEvaluation::DISABLE,
+            estimator->analyze(*interpreter.getQueryTree(), result->context->getSettingsRef(),
                 [&] { return use_history ? readOutputLength(getContext(), ast) : AIUsageEstimator::OutputLength{}; });
         }
         result->plan = std::move(interpreter).extractQueryPlan();

@@ -4,9 +4,11 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Field.h>
+#include <Core/Names.h>
 #include <Functions/FunctionBaseAI.h>
 
 #include <functional>
@@ -17,6 +19,7 @@ namespace DB
 {
 
 class IQueryTreeNode;
+class IStorage;
 
 /// Shared across the pipeline of one `EXPLAIN AI`.
 class AIUsageEstimator
@@ -50,12 +53,13 @@ public:
 
     struct Input
     {
-        UInt128 key;
-        UInt64 bytes;
+        UInt128 key{};
+        UInt64 bytes = 0;
         size_t row = 0;
     };
     using Inputs = VectorWithMemoryTracking<Input>;
-    void analyze(const IQueryTreeNode & root, bool short_circuit, const std::function<OutputLength()> & read_history);
+    void analyze(const IQueryTreeNode & root, const Settings & settings, const std::function<OutputLength()> & read_history,
+        const IStorage * view = nullptr);
     void add(const IFunctionAI & function, const FunctionBaseAI::AINamedCollectionConfig & collection,
         SipHash prefix, const Call & call, const Inputs & inputs);
 
@@ -119,9 +123,17 @@ private:
         void halveSample();
     };
 
+    struct ViewDependencies
+    {
+        NameSet columns;
+        bool rows = false;
+    };
+
     const UInt64 bytes_per_token;
     std::mutex mutex;
     OutputLength output TSA_GUARDED_BY(mutex);
+    size_t ai_calls TSA_GUARDED_BY(mutex) = 0;
+    UnorderedMapWithMemoryTracking<const IStorage *, ViewDependencies> views TSA_GUARDED_BY(mutex);
     UnorderedSetWithMemoryTracking<const IFunctionAI *> dependent_functions TSA_GUARDED_BY(mutex);
     MapWithMemoryTracking<UInt128, RequestGroup> groups TSA_GUARDED_BY(mutex);
 };
