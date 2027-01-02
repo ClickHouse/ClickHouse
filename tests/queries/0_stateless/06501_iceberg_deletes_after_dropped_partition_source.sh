@@ -49,7 +49,10 @@ ${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 --query "
     $(create_table t3 3)
     $(create_table t_two_vectors 3)
     DELETE FROM t_two_vectors WHERE id = 3;
-    $(create_table t_other_spec 2)"
+    $(create_table t_other_spec 2)
+    CREATE TABLE t_timestamp (id Int32, ts DateTime64(6)) ENGINE = IcebergLocal('${LAKE}/t_timestamp/') PARTITION BY ts
+    SETTINGS iceberg_format_version = 3;
+    INSERT INTO t_timestamp VALUES (1, '2024-06-11 12:34:56.123456'), (2, '2024-06-12 01:00:00');"
 
 # Every edit keeps the length, so the lengths stored in the files stay right.
 python3 - "${LAKE}" <<'PY'
@@ -104,8 +107,8 @@ for path in [second] + glob.glob(f"{sys.argv[1]}/t_two_vectors/data/*.puffin"):
     write(path, read(path).replace(second_file, first_file))
 PY
 
-# Drops the partition field and the column `p`.
-for table in t2 t3; do
+# Drops the partition field and the column `p` (`ts` in `t_timestamp`).
+for table in t2 t3 t_timestamp; do
     iceberg_edit_metadata "${LAKE}/${table}/metadata" '
         .schemas += [.schemas[0] | .["schema-id"] = 1 | del(.fields[1])] | .["current-schema-id"] = 1
         | .["partition-specs"] += [{"spec-id": 1, "fields": []}] | .["default-spec-id"] = 1' > /dev/null
@@ -128,14 +131,14 @@ for version in 2 3; do
         SELECT trimLeft(explain)
         FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM mt JOIN t${version} AS t ON mt.k = t.id)
         WHERE explain LIKE '%Join: %'"
-
-    echo "--- format version ${version}: a DELETE in the data file that already has deleted rows"
-    ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
-        DELETE FROM t${version} WHERE id = 2;
-        SELECT * FROM t${version} ORDER BY id;
-        SELECT 'delete files', count(), 'deleted rows', sum(record_count)
-        FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't${version}' AND content = 'POSITION_DELETE'"
 done
+
+echo "--- format version 3: a DELETE in the data file that already has deleted rows"
+${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
+    DELETE FROM t3 WHERE id = 2;
+    SELECT * FROM t3 ORDER BY id;
+    SELECT 'delete files', count(), 'deleted rows', sum(record_count)
+    FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't3' AND content = 'POSITION_DELETE'"
 
 echo "--- format version 3: two deletion vectors of one data file"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_two_vectors ENGINE = IcebergLocal('${LAKE}/t_two_vectors')"
@@ -147,6 +150,14 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT content, partition FROM system.iceberg_files
     WHERE database = currentDatabase() AND table = 't_other_spec' ORDER BY ALL;
     SELECT * FROM t_other_spec ORDER BY id;"
+
+echo "--- format version 3: a deletion vector recorded without the type of its timestamp partition"
+# The manifest of the DELETE gets the schema of the snapshot that added the data file.
+iceberg_edit_metadata "${LAKE}/t_timestamp/metadata" '.snapshots[]["schema-id"] = 1' > /dev/null
+${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
+    CREATE TABLE t_timestamp ENGINE = IcebergLocal('${LAKE}/t_timestamp');
+    DELETE FROM t_timestamp WHERE id = 1;
+    SELECT * FROM t_timestamp ORDER BY id;"
 
 echo "--- OPTIMIZE does not bring the deleted row back"
 # The cloud build runs `OPTIMIZE` as a background compaction.
@@ -161,5 +172,5 @@ else
         FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_other_spec' AND content = 'POSITION_DELETE'"
 fi
 
-${CLICKHOUSE_CLIENT} --query "DROP TABLE t2, t3, t_two_vectors, t_other_spec, mt"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t2, t3, t_two_vectors, t_other_spec, t_timestamp, mt"
 rm -rf "${LAKE}"

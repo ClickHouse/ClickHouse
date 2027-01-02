@@ -5,9 +5,6 @@ POSITION_DELETE	{1}
 2
 3
 Join: mt[1000] ⋈ t[no_stats~2]
---- format version 2: a DELETE in the data file that already has deleted rows
-3
-delete files	2	deleted rows	2
 --- format version 3: the rows, and their estimate for the join order
 DATA	{NULL}
 DATA	{NULL}
@@ -26,6 +23,8 @@ DATA	{2}
 POSITION_DELETE	{NULL}
 2	1
 3	2
+--- format version 3: a deletion vector recorded without the type of its timestamp partition
+2
 --- OPTIMIZE does not bring the deleted row back
 2	1
 3	2

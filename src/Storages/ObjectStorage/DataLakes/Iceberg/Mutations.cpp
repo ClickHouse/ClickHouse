@@ -1361,9 +1361,9 @@ void validateSnapshotForMutation(
             tryGetPartitionSpecs(metadata));
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
-        /// Position deletes carry the default spec id, and readers apply them only to data files of the
-        /// same spec id, even when another spec id has an identical layout. Deletion vectors are written
-        /// under the spec id of their data file, so they are not affected.
+        /// Position deletes carry the default spec id, and readers apply the ones for several data files only to
+        /// data files of the same spec id, even when another spec id has an identical layout. Deletion vectors are
+        /// written under the spec id of their data file, so they are not affected.
         if (!allow_deletion_vectors && manifest_list_entry.partition_spec_id != default_spec_id && !data_files.empty())
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
