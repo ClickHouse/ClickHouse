@@ -122,6 +122,12 @@ struct SharedResourcesExt
 
     RemoteReadCostModel remote_read_cost_model;
 
+    /// Memory of the `ColumnData` stage of all readers.
+    std::atomic<size_t> column_data_memory {0};
+    /// The part of it held by the readers that were created ahead and are not read yet. Any stream may take such a reader,
+    /// so this part counts against the shares of all streams equally.
+    std::atomic<size_t> column_data_memory_read_ahead {0};
+
     struct Limits
     {
         size_t memory_low_watermark;
@@ -129,6 +135,7 @@ struct SharedResourcesExt
         size_t parsing_threads;
     };
 
+    static SharedResourcesExt & get(const FormatParserSharedResources & parser_shared_resources);
     static Limits getLimitsPerReader(const FormatParserSharedResources & parser_shared_resources, double fraction);
     static double getMemoryFractionPerReader(const FormatParserSharedResources & parser_shared_resources, double fraction);
 };

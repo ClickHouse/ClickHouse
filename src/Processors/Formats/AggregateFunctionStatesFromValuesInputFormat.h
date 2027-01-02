@@ -56,6 +56,7 @@ public:
     }
     std::optional<size_t> getApproxTotalRowsToRead() const override { return underlying->getApproxTotalRowsToRead(); }
     void needOnlyCount() override { underlying->needOnlyCount(); }
+    void prefetch(bool start_reading_data) override { underlying->prefetch(start_reading_data); }
     void setQueryParameters(const NameToNameMap & parameters) override { underlying->setQueryParameters(parameters); }
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override { return underlying->getMatchedBuckets(); }
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override { return underlying->getTopKBestValuesOfBuckets(); }

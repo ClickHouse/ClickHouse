@@ -55,10 +55,12 @@ public:
     /// even better way.)
     /// `other_row_groups_are_read_by_other_readers` means that the row groups not in `row_groups_to_read_`
     /// are read by other readers of the same query, so they are not counted as pruned by this one.
+    /// If `defer_decoding`, nothing is decoded before the first `read`, see `deferTasks`.
     void init(
         FormatParserSharedResourcesPtr parser_shared_resources_,
         RowGroupSelection row_groups_to_read_,
-        bool other_row_groups_are_read_by_other_readers = false);
+        bool other_row_groups_are_read_by_other_readers = false,
+        bool defer_decoding = false);
 
     ~ReadManager();
 
@@ -179,6 +181,14 @@ private:
     /// Slots held by all row groups.
     std::atomic<size_t> column_data_read_ahead_count {0};
 
+    /// Cleared by the first `read` with `column_data_prefetch_mutex` locked, unless an exception is stored.
+    std::atomic<bool> decoding_deferred {false};
+    bool first_row_group_read_ahead = false;
+    /// Modified with `column_data_prefetch_mutex` locked.
+    bool first_row_group_read_ahead_done = false;
+    /// What this reader added to `SharedResourcesExt::column_data_memory_read_ahead`, until its first `read`.
+    size_t first_row_group_read_ahead_memory = 0;
+
     /// The rows and the estimated bytes of the row subgroups that were read but deliver no chunk, see
     /// `countReadWithoutChunk`. `read` adds them to the next chunk, or returns them at the end.
     std::atomic<size_t> rows_read_without_chunk {0};
@@ -207,7 +217,15 @@ private:
     PruningMemoryReservation pruningMemoryReservation(const MemoryUsageDiff & diff);
     void runBatchOfTasks(const VectorWithMemoryTracking<Task> & tasks) noexcept;
     void scheduleTasksIfNeeded(ReadStage stage_idx);
+    /// Whether the tasks of the stage wait for the first `read`. For `ColumnData`, reads the first row group ahead instead.
+    bool deferTasks(ReadStage stage_idx);
     void readAheadColumnData();
+    /// Called with `column_data_prefetch_mutex` locked.
+    void readAheadFirstRowGroup();
+    void addMemoryUsage(size_t stage_idx, ssize_t bytes);
+    /// With this reader's part of the memory of the readers created ahead.
+    [[nodiscard]] size_t getColumnDataMemoryUsage() const;
+    void releaseReadAheadMemory();
     void addColumnDataPrefetches(const Task & task, VectorWithMemoryTracking<PrefetchHandle *> & out);
     void finishRowGroupStage(size_t row_group_idx, ReadStage stage, MemoryUsageDiff & diff);
     void finishRowSubgroupStage(size_t row_group_idx, size_t row_subgroup_idx, ReadStage stage, size_t step_idx, MemoryUsageDiff & diff);

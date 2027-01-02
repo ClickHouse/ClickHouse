@@ -135,7 +135,7 @@ public:
 private:
     Chunk read() override;
 
-    void prefetch() override;
+    void prefetch(bool start_reading_data) override;
 
     void onCancel() noexcept override;
 
@@ -174,7 +174,7 @@ private:
     std::optional<size_t> approx_total_rows_to_read;
 
     void readFileFooterIfNeeded();
-    void initializeIfNeeded();
+    void initializeIfNeeded(bool defer_decoding = false);
     std::shared_ptr<ParquetFileBucketInfo> buckets_to_read;
     Parquet::RowGroupSelection rowGroupSelection() const;
 

@@ -2405,7 +2405,7 @@ void Reader::initializePrefetches()
                 else
                     column.offset_index_prefetch = prefetcher.registerRange(
                         size_t(column.meta->offset_index_offset),
-                        size_t(column.meta->offset_index_length), /*likely_to_be_used*/ true);
+                        size_t(column.meta->offset_index_length), /*likely_to_be_used*/ true, /*read_ahead=*/ false, /*is_page_index=*/ true);
             }
 
             /// Locate the pages holding `rows_to_read` from page headers: cheap in a local file, nothing to skip in one data page.
@@ -2441,7 +2441,7 @@ void Reader::initializePrefetches()
                         column_indexes_to_keep_bytes += column_index_bytes;
                     column.column_index_prefetch = prefetcher.registerRange(
                         size_t(column.meta->column_index_offset),
-                        size_t(column.meta->column_index_length), /*likely_to_be_used=*/ true);
+                        size_t(column.meta->column_index_length), /*likely_to_be_used=*/ true, /*read_ahead=*/ false, /*is_page_index=*/ true);
                 }
             }
 
@@ -4300,7 +4300,7 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             out.push_back(&page.prefetch); // this subgroup needs this page
         else if (page.end_row_idx > subgroup_end)
             break; // page continues in next row subgroup
-        else
+        else if (!page.prefetch.hasMemoryUsage()) // otherwise it was read ahead, and is freed when the column's decoding passes it
             page.prefetch = {}; // no subgroup needs this page
         ++column.data_pages_prefetch_idx;
     }

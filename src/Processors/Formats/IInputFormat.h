@@ -226,7 +226,9 @@ public:
 
     virtual void needOnlyCount() { need_only_count = true; }
 
-    virtual void prefetch() {}
+    /// Called in the background while the source reads the previous file, e.g. reads the footer. If `start_reading_data`,
+    /// may also start reading the first data, without decoding it.
+    virtual void prefetch(bool /*start_reading_data*/) {}
 
     virtual std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const { return std::nullopt; }
 

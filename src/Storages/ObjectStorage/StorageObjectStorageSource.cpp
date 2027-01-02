@@ -2280,7 +2280,7 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
             read_context));
 }
 
-StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
+StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format, bool prefetch_input_data)
 {
     /// One at a time: a task of the source may be creating a reader ahead, with the same members.
     std::lock_guard lock(create_reader_mutex);
@@ -2304,7 +2304,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         need_only_count,
         count_in_one_chunk,
         top_k_query_condition_cache_key,
-        prefetch_input_format);
+        prefetch_input_format,
+        prefetch_input_data);
 
     if (!result)
     {
@@ -2333,7 +2334,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     bool need_only_count,
     bool count_in_one_chunk,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
-    bool prefetch_input_format)
+    bool prefetch_input_format,
+    bool prefetch_input_data)
 {
     ObjectInfoPtr object_info;
     /// Replaced by `format_filter_info_tracking_best_values` of the TopK key for a file that uses the key.
@@ -3368,7 +3370,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             input_format->setBytesPerRowAddedAfterReading(bytesPerRowOfMaterializedConstants(*schema_transform));
 
         if (prefetch_input_format)
-            input_format->prefetch();
+            input_format->prefetch(prefetch_input_data);
 
         if (schema_transform.has_value())
         {
@@ -3562,10 +3564,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
 std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource::createReaderAsync()
 {
+    /// Not while the first file is read: a query with a small LIMIT often needs only that file.
+    bool prefetch_input_data = total_files_read > 1 && read_context->getReadSettings().remote_fs_settings.prefetch
+        && object_storage->isRemote();
     return create_reader_scheduler([=, this]
     {
         SCOPE_EXIT({ is_creating_reader_ahead.store(false, std::memory_order_relaxed); });
-        return createReader(/* prefetch_input_format */ true);
+        return createReader(/* prefetch_input_format */ true, prefetch_input_data);
     }, Priority{});
 }
 

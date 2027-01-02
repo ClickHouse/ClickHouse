@@ -51,9 +51,14 @@ void RemoteReadCostModel::addRead(size_t bytes, double total_seconds, double fir
     }
 }
 
+SharedResourcesExt & SharedResourcesExt::get(const FormatParserSharedResources & parser_shared_resources)
+{
+    return *static_cast<SharedResourcesExt *>(parser_shared_resources.opaque.get());
+}
+
 SharedResourcesExt::Limits SharedResourcesExt::getLimitsPerReader(const FormatParserSharedResources & parser_shared_resources, double fraction)
 {
-    const SharedResourcesExt & ext = *static_cast<const SharedResourcesExt *>(parser_shared_resources.opaque.get());
+    const SharedResourcesExt & ext = get(parser_shared_resources);
     fraction = getMemoryFractionPerReader(parser_shared_resources, fraction);
     return Limits {
         .memory_low_watermark = size_t(ext.total_memory_low_watermark * fraction),

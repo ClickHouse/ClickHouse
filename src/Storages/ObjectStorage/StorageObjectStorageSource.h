@@ -374,9 +374,10 @@ protected:
         bool need_only_count,
         bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
-        bool prefetch_input_format = false);
+        bool prefetch_input_format = false,
+        bool prefetch_input_data = false);
 
-    ReaderHolder createReader(bool prefetch_input_format = false);
+    ReaderHolder createReader(bool prefetch_input_format = false, bool prefetch_input_data = false);
 
     /// Writes `pending_top_k_query_condition_cache_entries` to the query condition cache.
     void writePendingTopKQueryConditionCacheEntries();
