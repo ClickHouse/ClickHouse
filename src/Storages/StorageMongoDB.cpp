@@ -1419,6 +1419,9 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
             }
             if (!column || !constant || !isString(removeNullable(column->getResultType())) || configuration.isOidColumn(column->getColumnName()))
                 continue;
+            /// Like the ordinary comparison handlers, only columns that MongoDB compares itself may be pushed down.
+            if (!isComparedByMongoDB(context, *column))
+                continue;
             if (!isString(constant->getResultType()) || constant->getValue().getType() != Field::Types::String)
                 continue;
 
