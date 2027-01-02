@@ -9891,12 +9891,22 @@ void MergeTreeData::checkLossyRecompressionIsPossible(
 
     for (const auto & index : metadata_snapshot->getSecondaryIndices())
     {
+        /// Analyze the index expression the same way as a `MATERIALIZED` expression, so that an explicit
+        /// `getSubcolumn(arr, 'size0')` counts as reading only the structural subcolumn, like `arr.size0`.
+        /// The expression is expanded the same way `getIndexFromAST` compiles it, with SQL UDFs and `ALIAS` columns replaced.
+        const auto index_expression_list = index.definition_ast
+            ? IndexDescription::getExpandedExpressionList(index.definition_ast, columns, getContext())
+            : nullptr;
+        const Names index_required_columns = index_expression_list
+            ? required_source_columns_expanded(index_expression_list)
+            : index.expression->getRequiredColumns();
+
         if (source_part && !task_may_build_any_dependent && !source_part->hasSecondaryIndex(index.name, metadata_snapshot)
             && !indices_built_by_task.contains(index.name)
-            && !reads_column_updated_by_task(index.expression->getRequiredColumns()))
+            && !reads_column_updated_by_task(index_required_columns))
             continue;
 
-        if (depends_on_recompressed_column(index.expression->getRequiredColumns()))
+        if (depends_on_recompressed_column(index_required_columns))
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "Cannot RECOMPRESS COLUMN `{}` with the lossy codec {}: index `{}` depends on this column, "
                 "and it is not rebuilt by the recompression, so it would keep describing the values as they "
