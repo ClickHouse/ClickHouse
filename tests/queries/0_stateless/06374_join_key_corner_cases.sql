@@ -24,12 +24,12 @@ ON l.a = r.k AND l.b = r.b AND l.t >= r.k
 ORDER BY l.a
 SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 
--- A key of `USING` that needs a conversion is not a key of a table of the `Join` engine.
+-- A key of `USING` that needs a conversion is not a key of a table of the `Join` engine. Only a native integer key works.
 DROP TABLE IF EXISTS t_join_converted_key;
-CREATE TABLE t_join_converted_key (x UInt32, v String) ENGINE = Join(ALL, FULL, x) SETTINGS join_use_nulls = 1;
+CREATE TABLE t_join_converted_key (x Float32, v String) ENGINE = Join(ALL, FULL, x) SETTINGS join_use_nulls = 1;
 
 SELECT r.x
-FROM (SELECT number AS x FROM numbers(2)) AS l
+FROM (SELECT toFloat64(number) AS x FROM numbers(2)) AS l
 FULL JOIN t_join_converted_key AS r USING (x)
 SETTINGS join_use_nulls = 1; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
 

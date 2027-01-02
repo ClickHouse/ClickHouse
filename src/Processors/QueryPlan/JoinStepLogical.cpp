@@ -905,6 +905,29 @@ struct JoinPlanningContext
     bool is_prebuilt_hash_join{};
 };
 
+/// Whether a left key converted to the storage key type matches nothing when its value is outside of that type.
+/// Holds for native integers only: `accurateCastOrNull` truncates for Decimal and date-like types and turns 2 into
+/// `true` for `Bool`, so either would fabricate matches.
+static bool canNarrowLeftKeyToStorageKey(const DataTypePtr & left_type, const DataTypePtr & right_type, const DataTypePtr & common_type)
+{
+    /// The storage key is not cast for such a pair, so the join works without the narrowing.
+    if (right_type->equals(*removeNullableOrLowCardinalityNullable(common_type)))
+        return false;
+
+    if (right_type->lowCardinality())
+        return false;
+
+    auto bare_right = removeNullable(right_type);
+    if (!isNativeInteger(bare_right) || bare_right->hasCustomName())
+        return false;
+
+    if (!isNativeInteger(removeLowCardinalityAndNullable(left_type)))
+        return false;
+
+    /// The left key is the wider one. `getLeastSupertype` drops `LowCardinality`, so it is removed from both types.
+    return removeLowCardinalityAndNullable(common_type)->equals(*removeLowCardinalityAndNullable(left_type));
+}
+
 /// The comparison functions compare `FixedString` with `String` as if the shorter value were padded with zero bytes,
 /// so values that differ only in trailing zero bytes are equal (`toFixedString('a', 3) = 'a'`). The cast to the common
 /// type `String` drops the trailing zero bytes of the `FixedString` operand; the `String` operand needs the same
@@ -1016,6 +1039,19 @@ static void predicateOperandsToCommonType(
             throw;
         }
         cast_to_subtype = true;
+    }
+
+    /// A `StorageJoin`'s hash table is keyed on the declared storage key type and cannot be rebuilt at query time.
+    /// `accurateCastOrNull` makes the left key `Nullable` even when the storage key is not: that NULL marks a left
+    /// value outside the storage key domain, never matches, and the join tolerates it up to `typesEqualUpToNullability`.
+    if (planning_context.is_prebuilt_hash_join && canNarrowLeftKeyToStorageKey(left_type, right_type, common_type))
+    {
+        auto target_type = removeNullable(right_type);
+        left_node = JoinActionRef::transform({left_node}, [&target_type](auto & dag, auto && nodes)
+        {
+            return &dag.addAccurateCastOrNull(*nodes.at(0), target_type, {}, nullptr);
+        });
+        return;
     }
 
     auto cast_transform = [&common_type, &planning_context, cast_to_subtype](auto & dag, auto && nodes)
@@ -2135,6 +2171,15 @@ static ActionsDAG::NodeRawConstPtrs getOriginsOfInputs(const ActionsDAG & clone,
     return result;
 }
 
+/// The column of a table of the `Join` engine that `action` converts after the join: x (Alias) -> toNullable(x) -> x (Input),
+/// or x (Alias) -> toNullable(x) -> x (Alias) -> _CAST(x) -> x (Input) for a key whose type `USING` changes.
+static const ActionsDAG::Node * getConvertedColumn(const ActionsDAG::Node * action)
+{
+    while (action->type != ActionsDAG::ActionType::INPUT)
+        action = action->children.at(0);
+    return action;
+}
+
 /// A predicate over the outputs of the pre-join actions. `input_origins` has, for each required column of `actions`,
 /// the node of the join expression that this column reads.
 static BoundJoinPredicate bindJoinPredicate(
@@ -3108,9 +3153,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     }
                     continue;
                 }
-                /// x (Alias) -> toNullable(x) -> x (Input)
-                action = action->children.at(0)->children.at(0);
-                /// toNullable(x) -> x (Input)
+                action = getConvertedColumn(action);
             }
             else
                 action = action->children.at(0);
@@ -3293,7 +3336,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     VectorWithMemoryTracking<JoinColumnSource> post_join_sources;
     /// With corrections: what each input of the post-join actions reads.
     VectorWithMemoryTracking<FilledJoinPostInput> post_join_inputs;
-    /// The pre-join column that each input of `right_type_correction_actions` reads.
+    /// The pre-join column that each of `right_type_corrections` converts.
     VectorWithMemoryTracking<JoinColumnSource> correction_sources;
     ActionsDAG right_type_correction_actions;
     if (right_type_corrections.empty())
@@ -3356,24 +3399,21 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     "Input {} of the post-join actions is not an output of the pre-join actions", input->result_name);
         }
 
-        ActionsDAG::NodeMapping copy_map;
-        auto corrections = ActionsDAG::cloneSubDAG(right_type_corrections, copy_map, /*remove_aliases=*/ false);
-        const auto correction_inputs = getOriginsOfInputs(corrections, copy_map);
-        for (const auto * origin : correction_inputs)
+        for (const auto * correction : right_type_corrections)
         {
-            correction_sources.push_back({JoinTableSide::Right, getPreJoinPosition(origin, JoinTableSide::Right, pre_join_columns)});
+            correction_sources.push_back(
+                {JoinTableSide::Right, getPreJoinPosition(getConvertedColumn(correction), JoinTableSide::Right, pre_join_columns)});
             post_join_sources.push_back(correction_sources.back());
         }
-        right_type_correction_actions = std::move(corrections);
     }
 
     /// Right keys of the Join engine whose output type is corrected after the join (USING
     /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
     /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
-    /// and must keep its storage type.
+    /// and must keep its storage type. A key corrected to a type that is not Nullable cannot carry such a NULL.
     VectorWithMemoryTracking<bool> using_promoted_right_keys(right_sample_block->columns(), false);
-    for (const auto & source : correction_sources)
-        using_promoted_right_keys[source.position] = true;
+    for (size_t i = 0; i < right_type_corrections.size(); ++i)
+        using_promoted_right_keys[correction_sources[i].position] = isNullableOrLowCardinalityNullable(right_type_corrections[i]->result_type);
 
     {
         auto spec = std::make_shared<JoinSpec>();
@@ -3390,6 +3430,21 @@ static QueryPlanNode buildPhysicalJoinImpl(
             spec->right_header = getRightHeaderOfStorageJoin(
                 *right_sample_block, right_storage_columns, prepared_join_storage.storage_join->getStorageHeader(),
                 using_promoted_right_keys, spec->kind, spec->clauses, *left_sample_block);
+
+        /// The table returns the types that it holds, not the ones it declares: with `join_use_nulls = 1` it holds
+        /// `Nullable` columns.
+        for (size_t i = 0; i < right_type_corrections.size(); ++i)
+        {
+            const auto & column = spec->right_header->getByPosition(correction_sources[i].position);
+            const auto & correction = *right_type_corrections[i];
+            const auto * output = &right_type_correction_actions.addInput(column.name, column.type);
+            if (!column.type->equals(*correction.result_type))
+                output = &right_type_correction_actions.addCast(*output, correction.result_type, {}, nullptr);
+            if (output->result_name != correction.result_name)
+                output = &right_type_correction_actions.addAlias(*output, correction.result_name);
+            right_type_correction_actions.getOutputs().push_back(output);
+        }
+
         spec->outputs = getJoinOutputs(post_join_sources, *left_sample_block, *right_sample_block);
         spec->result_header = getJoinResultHeader(spec->outputs, *left_sample_block, *spec->right_header);
         /// A table of the `Join` engine checks the join itself first, with its own errors.
