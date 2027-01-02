@@ -1,6 +1,6 @@
 <test>
 
-<!-- Rows of a few short fields, one of them quoted in `CSV`. Where the rows end is all of the work when the rows are
+<!-- Rows of a few short fields, one of them quoted in `CSV` and `JSONEachRow`. Where the rows end is all of the work when the rows are
      only counted (`count` without columns), and it is what one thread does for all the parsing threads
      when `CSV` data is split into segments for parallel parsing. -->
 
@@ -14,6 +14,7 @@
         <values>
             <value>TabSeparated</value>
             <value>CSV</value>
+            <value>JSONEachRow</value>
         </values>
     </substitution>
 </substitutions>

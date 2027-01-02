@@ -34,7 +34,6 @@ struct DeleteRowsWithPart
 using DeleteRowsByPart = std::vector<DeleteRowsWithPart>;
 using DeleteRowsByPartition = std::map<String, DeleteRowsByPart>;
 
-constexpr CSN INVALID_CSN = Tx::UnknownCSN;
 constexpr CSN UNBOUNDED_CSN = Tx::MaxCommittedCSN;
 
 /** Per-part delete bitmap — row positions (within a part, 0-based) that are

@@ -23,7 +23,7 @@ SELECT * FROM timeSeriesFindMetricFamilies(ts) ORDER BY ALL FORMAT TSVWithNamesA
 
 SELECT '--- one metric family';
 SELECT * FROM timeSeriesFindMetricFamilies(currentDatabase(), 'ts', metric_family = 'http_requests') ORDER BY ALL;
-SELECT count() FROM timeSeriesFindMetricFamilies(table = 'ts', metric_family = 'no_such_metric_family');
+SELECT count() FROM timeSeriesFindMetricFamilies(ts, metric_family = 'no_such_metric_family');
 
 SELECT '--- wrong arguments';
 SELECT * FROM timeSeriesFindMetricFamilies(ts, limit = 10); -- { serverError BAD_ARGUMENTS }

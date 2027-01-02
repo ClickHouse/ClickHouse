@@ -46,7 +46,8 @@ private:
     bool deserializeField(const DataTypePtr & type,
         const SerializationPtr & serialization, IColumn & column, size_t file_column);
 
-    bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number) override;
+    bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number,
+                                        bool is_row_between_delimiter_already_skipped) override;
     void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) override;
 
     bool isGarbageAfterField(size_t after_col_idx, ReadBuffer::Position pos) override;
@@ -68,8 +69,6 @@ private:
     const std::string row_between_delimiter;
 
     std::unique_ptr<TemplateFormatReader> format_reader;
-    /// Error recovery consumes the row-between delimiter before returning to normal row parsing.
-    bool row_between_delimiter_already_skipped = false;
 };
 
 class TemplateFormatReader
