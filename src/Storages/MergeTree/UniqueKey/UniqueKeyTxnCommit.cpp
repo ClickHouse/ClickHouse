@@ -6,6 +6,7 @@
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
@@ -646,11 +647,7 @@ protected:
             throw Exception(ErrorCodes::ABORTED, "Injected failure of a UNIQUE KEY merge before it publishes");
         });
 
-        MergeTreeData::Transaction transaction(storage, commit_txn.get());
-        storage.merger_mutator.renameMergedTemporaryPart(
-            own_part, request.source_parts, commit_txn, transaction);
-        transaction.commit();
-
+        request.publish(commit_txn);
         return *own_part;
     }
 
@@ -667,9 +664,23 @@ private:
 DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
 {
     const auto & sources = request.source_parts;
-    const auto & read_snapshot = request.read_snapshot;
-    const auto & offsets = request.merged_part_offsets;
     const IMergeTreeDataPart & merged_part = *request.merged_part;
+
+    /// A mutation has one source and keeps every row in place, dead ones too.
+    if (!request.merge_task)
+    {
+        const IMergeTreeDataPart & source = *sources.front();
+        if (merged_part.rows_count != source.rows_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
+                merged_part.name, merged_part.rows_count, source.name, source.rows_count);
+        auto kills = std::make_shared<DeleteBitmap>();
+        kills->merge(*delete_bitmap_store.readLatestBitmap(source.info));
+        return kills->empty() ? nullptr : kills;
+    }
+
+    const auto & read_snapshot = request.merge_task->getDeleteBitmapSnapshot();
+    const auto & offsets = request.merge_task->getUniqueKeyMergedPartOffsets();
 
     if (merged_part.rows_count == 0)
         return nullptr;
@@ -887,6 +898,14 @@ size_t UniqueKeyTxnCommit::deleteRows(StorageMergeTree & storage, DeleteRequest 
         request.partition_id, rows, request.rows_by_part.size());
 
     return rows;
+}
+
+void StorageMergeTree::publishUniqueKeyMerge(
+    MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn)
+{
+    MergeTreeData::Transaction transaction(*this, txn.get());
+    merger_mutator.renameMergedTemporaryPart(part, source_parts, txn, transaction);
+    transaction.commit();
 }
 
 }

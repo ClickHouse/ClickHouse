@@ -55,6 +55,26 @@ namespace
 {
     using BlockKind = DB::AdaptiveSpillStreams::BlockKind;
 
+    /// Records already contain the key bytes. Methods that differ only in how they read or serialize
+    /// input columns can share a reader as long as they use the same table and hash.
+    template <typename Method>
+    struct StagedRecordMethod
+    {
+        using Type = Method;
+    };
+
+    template <typename Table, bool nullable, bool prealloc>
+    struct StagedRecordMethod<AggregationMethodSerialized<Table, nullable, prealloc>>
+    {
+        using Type = AggregationMethodSerialized<Table>;
+    };
+
+    template <typename Table, bool nullable>
+    struct StagedRecordMethod<AggregationMethodFixedStringNoCache<Table, nullable>>
+    {
+        using Type = AggregationMethodStringNoCache<Table, nullable>;
+    };
+
     /// Applies `f` to the two-level method the variant currently holds. The destination of the adaptive merge is
     /// two-level, so any other type is a logical error.
     template <typename F>
@@ -65,7 +85,7 @@ namespace
         f(*variants.NAME);
 
         if (false) {} /// NOLINT
-        APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
         else
             throw DB::Exception(
@@ -395,7 +415,11 @@ template <typename Method>
 class Aggregator::AdaptiveMergeUnit
 {
     using Table = AdaptiveBucketTable<Method>;
+    using RecordMethod = typename StagedRecordMethod<Method>::Type;
     using TopK = GrowingCountTopK<typename Table::key_type, BucketTopK::max_limit>;
+
+    /// Both passes must copy keys that point into a spill block before the reader reuses the buffer.
+    static constexpr bool copy_spilled_keys = adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>;
 
 public:
     /// Splits the claimed buckets into equal runs of partitions, aiming for
@@ -488,8 +512,10 @@ public:
         template <typename F>
         size_t withFilter(F && f) const
         {
-            if (alive_bins)
-                return f(AliveBinRecords{*alive_bins});
+            /// A set has no aggregate to rank by, so all its records reach the merge.
+            if constexpr (MapAggregationMethod<Method>)
+                if (alive_bins)
+                    return f(AliveBinRecords{*alive_bins});
             return f(AllStagedRecords{});
         }
     };
@@ -676,6 +702,14 @@ private:
         }
     }
 
+    /// Out of line, so that the callers of `forEachSpilledBlock` share one copy per method.
+    void NO_INLINE checkStagedBlock(std::string_view block) const
+    {
+        visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
+            aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
+            [&](const auto & format) { checkStagedRecords(format, block); });
+    }
+
     /// Visits each partition's blocks in write order until cancelled. A block stays valid only
     /// during its callback because the next read reuses its buffer. The read stays out of line
     /// to keep the code for units that did not spill small.
@@ -693,6 +727,8 @@ private:
                 if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
                     throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
                 const std::string_view chunk(block.data(), block.size());
+                if (kind == BlockKind::StagedRecords)
+                    checkStagedBlock(chunk);
                 if (kind == BlockKind::NullGroup || streamed)
                     static_cast<void>(group_format.checkedEnd(chunk, kind == BlockKind::NullGroup, streamed != nullptr));
                 f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed);
@@ -909,14 +945,11 @@ size_t Aggregator::drainAdaptivePartition(
                     /// multiplicity. The walk has just read the record's key, which follows the multiplicity,
                     /// so the multiplicity costs no wait on memory here, while a pass over the records
                     /// afterwards would wait on each of them once more.
-                    if constexpr (Record::with_multiplicity)
+                    const UInt32 further_rows = format.multiplicity(record) - 1;
+                    if (further_rows)
                     {
-                        const UInt32 further_rows = format.multiplicity(record) - 1;
-                        if (further_rows)
-                        {
-                            for (const size_t aggregate : adaptive_row_selection->count_aggregates)
-                                getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
-                        }
+                        for (const size_t aggregate : adaptive_row_selection->count_aggregates)
+                            getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
                     }
                 });
 
@@ -980,7 +1013,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                skipped += aggregator.drainAdaptivePartition<Method, adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(
+                skipped += aggregator.drainAdaptivePartition<RecordMethod, copy_spilled_keys>(
                     table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
                 break;
             case BlockKind::Groups:
@@ -1056,7 +1089,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::mergeSelected(
 
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
     {
-        skipped += aggregator.drainAdaptivePartition<Method, /*copy_keys=*/false>(
+        skipped += aggregator.drainAdaptivePartition<RecordMethod, /*copy_keys=*/false>(
             table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
     });
 
@@ -1073,7 +1106,6 @@ template <typename Filter>
 size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     CountFirst & counts, Arena * arena, const Filter & filter, bool keep_null_key) const
 {
-    using Key = AdaptiveRecordKey<Method>;
     auto & counting_table = counts.table;
     auto * top_k = counts.top_k ? &*counts.top_k : nullptr;
     const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
@@ -1120,16 +1152,15 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     if (!session.spill_streams.hasSpilled())
         return pruned_records;
 
-    constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
     forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream *)
     {
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                count_staged.template operator()<copy_keys>(ranges);
+                count_staged.template operator()<copy_spilled_keys>(ranges);
                 break;
             case BlockKind::Groups:
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, group_format, top_k);
+                pruned_records += countPartitionGroups<copy_spilled_keys>(counting_table, arena, ranges, filter, group_format, top_k);
                 break;
             case BlockKind::NullGroup:
                 if (!keep_null_key)
@@ -1444,8 +1475,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         work = collectAdaptiveTableStatistics(*variants.NAME, variants.aggregates_pool, bins, max_rank_per_bucket, table_threshold);
 
     if (variants.empty()) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
     else
         throw Exception(

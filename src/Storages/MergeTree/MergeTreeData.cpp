@@ -1268,7 +1268,9 @@ MergeTreeData::MergeTreeData(
                               (*settings)[MergeTreeSetting::check_sample_column_is_correct] && sanity_checks);
     }
 
-    checkColumnFilenamesForCollision(metadata_.getColumns(), *settings, sanity_checks);
+    /// `RESTORE` only logs a collision in a projection, so that a backup of an older table stays restorable.
+    checkColumnFilenamesForCollision(
+        metadata_, *settings, sanity_checks, /*throw_on_projection_error=*/ sanity_checks && mode != LoadingStrictnessLevel::RESTORE);
     checkTTLExpressions(metadata_, metadata_);
 
     /// UNIQUE KEY — sidecar lifecycle helper. Constructed unconditionally;
@@ -7573,6 +7575,34 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands, co
     }
 }
 
+bool MergeTreeData::canAlterGranularitySettingForNewParts(const String & setting_name, const MergeTreeSettings & new_settings, ContextPtr local_context) const
+{
+    if (setting_name != "index_granularity" && setting_name != "index_granularity_bytes")
+        return false;
+
+    /// Replicated engines pin these in Keeper as immutable table-identity fields that every replica
+    /// must match, with no replicated path to change them; keep them readonly there.
+    if (supportsReplication())
+        return false;
+
+    /// A `Replicated` database applies the change to shared metadata on replicas that can hold different local parts
+    /// (e.g. after a non-replicated `ATTACH PARTITION ... FROM`), and retries a replay until it succeeds. The checks
+    /// below could pass on one replica and fail on another, stalling the database queue. Refuse uniformly instead.
+    /// Ordinary `ON CLUSTER` has no such transaction and needs none: each host's table is independent.
+    if (local_context->getZooKeeperMetadataTransaction())
+        return false;
+
+    /// New parts must be adaptive: a non-adaptive part takes its granule size from the live `index_granularity`.
+    /// Existing non-adaptive parts are checked from the parts themselves when the change is applied, not with
+    /// `has_non_adaptive_index_granularity_parts`, which stays set after such parts are gone.
+    if (!canUseAdaptiveGranularity())
+        return false;
+
+    /// Keep the table adaptive: with `index_granularity_bytes = 0` new parts get the non-adaptive mark
+    /// format. A RESET falls back to the configured default, which may be zero too.
+    return new_settings[MergeTreeSetting::index_granularity_bytes] != 0;
+}
+
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
 {
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
@@ -9097,7 +9127,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (check_unfinished_mutation_reads)
         checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, old_metadata, new_metadata, local_context);
 
-    checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true);
+    checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true, /*throw_on_projection_error=*/ !isSecondaryDDLReplay(local_context));
 
     /// `checkAlterIsPossible` runs before `changeSettings`, so the live settings still hold the OLD
     /// values. Reconstruct the effective post-ALTER settings the same way the real settings-update
@@ -9383,6 +9413,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkSettingsChange(
             old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
             new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            *alter_effective_settings,
             local_context,
             disk_setting_changed);
 
@@ -9740,7 +9771,12 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
     return false;
 }
 
-void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
+void MergeTreeData::checkSettingsChange(
+    SettingsChanges current_changes,
+    SettingsChanges new_changes,
+    const MergeTreeSettings & new_settings,
+    ContextPtr local_context,
+    bool disk_setting_changed) const
 {
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
@@ -9756,9 +9792,20 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = changed_setting.name;
         const auto & new_value = changed_setting.value;
         MergeTreeSettings::checkCanSet(setting_name, new_value);
-        const Field * current_value = current_changes.tryGet(setting_name);
 
-        if (check_readonly && (!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        /// A definition may state a setting more than once and the last occurrence is in effect, so a change is
+        /// compared with that one: the first could equal the new value while the effective one does not.
+        const Field * current_value = nullptr;
+        for (const auto & current_setting : current_changes)
+        {
+            if (current_setting.name == setting_name)
+                current_value = &current_setting.value;
+        }
+
+        if (check_readonly
+            && (!current_value || *current_value != new_value)
+            && isReadonlySetting(setting_name)
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -9795,7 +9842,8 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = current_setting.name;
         const Field * new_value = new_changes.tryGet(setting_name);
         /// Prevent unsetting readonly setting
-        if (check_readonly && isReadonlySetting(setting_name) && !new_value)
+        if (check_readonly && isReadonlySetting(setting_name) && !new_value
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -16377,7 +16425,8 @@ UInt64 MergeTreeData::estimateNumberOfRowsToRead(
     return total_rows;
 }
 
-void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const
+void MergeTreeData::checkColumnFilenamesForCollision(
+    const StorageInMemoryMetadata & metadata, bool throw_on_error, bool throw_on_projection_error) const
 {
     auto settings = getDefaultSettings();
     if (metadata.hasSettingsChanges())
@@ -16387,7 +16436,7 @@ void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetada
         settings->applyChangesLeavingDiskUnresolved(changes);
     }
 
-    checkColumnFilenamesForCollision(metadata.getColumns(), *settings, throw_on_error);
+    checkColumnFilenamesForCollision(metadata, *settings, throw_on_error, throw_on_projection_error);
 }
 
 namespace
@@ -16473,46 +16522,22 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     return {};
 }
 
+/// The arrays of a flattened Nested share the stream of their sizes, so they are checked as one column.
+NamesAndTypesList collectNestedColumns(const NamesAndTypesList & physical_columns)
+{
+    auto columns_list = Nested::collect(physical_columns);
+
+    /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
+    auto collected_names = columns_list.getNameSet();
+    for (const auto & column : physical_columns)
+        if (isNested(column.type) && !collected_names.contains(column.name))
+            columns_list.push_back(column);
+
+    return columns_list;
 }
 
-void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
+std::optional<String> findColumnFilenamesCollision(const NamesAndTypesList & columns_list, const MergeTreeSettings & settings)
 {
-    auto columns_list = columns.getAllPhysical();
-    if (settings[MergeTreeSetting::share_nested_offsets])
-    {
-        auto physical_columns = std::move(columns_list);
-        columns_list = Nested::collect(physical_columns);
-
-        /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
-        auto collected_names = columns_list.getNameSet();
-        for (const auto & column : physical_columns)
-            if (isNested(column.type) && !collected_names.contains(column.name))
-                columns_list.push_back(column);
-
-        /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
-        /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
-        auto physical_names = physical_columns.getNameSet();
-        for (const auto & column : columns_list)
-        {
-            if (!isNested(column.type) || physical_names.contains(column.name))
-                continue;
-
-            const auto & member_names = assert_cast<const DataTypeNestedCustomName &>(*column.type->getCustomName()).getNames();
-            if (std::ranges::find(member_names, "size0") == member_names.end())
-                continue;
-
-            String message = fmt::format(
-                "Column '{}' is named like the array sizes the columns of Nested '{}' share (setting 'share_nested_offsets'). "
-                "Reading the array sizes of the other columns of '{}' fails until it is renamed",
-                Nested::concatenateName(column.name, "size0"), column.name, column.name);
-
-            if (throw_on_error)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
-
-            LOG_ERROR(log, "Table definition is incorrect. {}", message);
-        }
-    }
-
     /// A part may be written with any combination of these versions: the `Map` version depends on whether the part is
     /// inserted or merged, the JSON shared data version on the size of the part. A collision under any
     /// combination corrupts the parts written with it. Checked separately, as parts of different configurations never
@@ -16546,7 +16571,7 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     }
 
     if (!collision)
-        return;
+        return {};
 
     String message = collision->other_column.has_value()
         ? fmt::format(
@@ -16567,10 +16592,91 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
             : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
               " (see setting 'replace_long_file_name_to_hash')";
 
-    if (throw_on_error)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+    return message;
+}
 
-    LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", message);
+}
+
+void MergeTreeData::checkColumnFilenamesForCollision(
+    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, bool throw_on_error, bool throw_on_projection_error) const
+{
+    const auto physical_columns = metadata.getColumns().getAllPhysical();
+    auto columns_list = physical_columns;
+    if (settings[MergeTreeSetting::share_nested_offsets])
+    {
+        columns_list = collectNestedColumns(physical_columns);
+
+        /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
+        /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
+        auto physical_names = physical_columns.getNameSet();
+        for (const auto & column : columns_list)
+        {
+            if (!isNested(column.type) || physical_names.contains(column.name))
+                continue;
+
+            const auto & member_names = assert_cast<const DataTypeNestedCustomName &>(*column.type->getCustomName()).getNames();
+            if (std::ranges::find(member_names, "size0") == member_names.end())
+                continue;
+
+            String message = fmt::format(
+                "Column '{}' is named like the array sizes the columns of Nested '{}' share (setting 'share_nested_offsets'). "
+                "Reading the array sizes of the other columns of '{}' fails until it is renamed",
+                Nested::concatenateName(column.name, "size0"), column.name, column.name);
+
+            if (throw_on_error)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+
+            LOG_ERROR(log, "Table definition is incorrect. {}", message);
+        }
+    }
+
+    if (auto message = findColumnFilenamesCollision(columns_list, settings))
+    {
+        if (throw_on_error)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *message);
+
+        LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", *message);
+    }
+
+    for (const auto & projection : metadata.projections)
+    {
+        MergeTreeSettings projection_settings(settings);
+        projection_settings.applyChanges(projection.settings_changes, getContext(), /*is_loading_from_existing_metadata=*/ true);
+
+        const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
+        const bool share_nested_offsets = projection_settings[MergeTreeSetting::share_nested_offsets];
+
+        auto columns_to_check = projection_columns;
+        if (share_nested_offsets)
+        {
+            /// Only a column of the table can be a member of a Nested. An expression is stored under its text, which can have a dot too,
+            /// as in `arrayDistinct(n.a)`.
+            NamesAndTypesList table_columns;
+            NamesAndTypesList expressions;
+            for (const auto & column : projection_columns)
+                (projection.stored_expressions.contains(column.name) ? expressions : table_columns).push_back(column);
+
+            columns_to_check = collectNestedColumns(table_columns);
+            columns_to_check.splice(columns_to_check.end(), expressions);
+        }
+
+        auto message = findColumnFilenamesCollision(columns_to_check, projection_settings);
+        if (!message)
+            continue;
+
+        if (share_nested_offsets)
+        {
+            projection_settings[MergeTreeSetting::share_nested_offsets] = false;
+            if (!findColumnFilenamesCollision(projection_columns, projection_settings))
+                *message += ". The projection works in a table created with 'share_nested_offsets = 0'";
+        }
+
+        if (throw_on_projection_error)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection {} is incorrect. {}", backQuoteIfNeed(projection.name), *message);
+
+        LOG_ERROR(log, "Projection {} is incorrect. {}. Queries that use it can return wrong results. Drop it with "
+            "ALTER TABLE ... DROP PROJECTION", backQuoteIfNeed(projection.name), *message);
+    }
 }
 
 bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
