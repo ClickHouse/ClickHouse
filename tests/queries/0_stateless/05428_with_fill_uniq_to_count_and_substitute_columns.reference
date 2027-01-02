@@ -1,0 +1,202 @@
+uniq, INTERPOLATE
+2
+102
+2
+1
+102
+202
+302
+2
+102
+202
+302
+2
+uniq, sort key
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
+3
+3
+3
+3
+3
+3
+uniq, sort key in two sets of one query
+0	1	1
+1	1	0
+2	1	0
+3	1	1
+4	1	0
+0	1	1
+1	0	1
+2	0	1
+3	1	1
+4	0	1
+uniq, sort key in a query sent to a shard
+0
+1
+2
+0
+1
+2
+uniq over rows that WITH FILL or arrayJoin adds after GROUP BY or DISTINCT
+3
+3
+3
+2
+2
+2
+2
+2
+2
+2
+2
+tuple in the sorting prefix, selected as a whole and by element
+(1,2)	1	2	0
+(1,2)	1	2	1
+(1,2)	1	2	2
+1	2	0
+1	2	1
+1	2	2
+(1,2)	0	1
+(0,0)	1	0
+(1,2)	2	1
+(1,2)	0	20
+(1,2)	1	21
+(1,2)	2	20
+tuple in the sorting prefix that is also an INTERPOLATE target
+(1,2)	0
+(11,2)	1
+(1,2)	2
+(1,2)	(1,2)	0
+(1,2)	(11,2)	1
+(1,2)	(1,2)	2
+(1,2)	0	20
+(1,2)	1	20
+(1,2)	2	20
+tuple in the sorting prefix, read in order
+__table1.a ASC, __table1.b ASC, tuple(__table1.a, __table1.b) ASC, __table1.g ASC WITH FILL
+Prefix sort description: __table1.a ASC, __table1.b ASC, __table1.g ASC WITH FILL
+Result sort description: __table1.a ASC, __table1.b ASC, __table1.g ASC WITH FILL
+Virtual row conversions
+negate(__table1.a) DESC, negate(__table1.b) DESC, tuple(negate(__table1.a), negate(__table1.b)) DESC, __table1.g ASC WITH FILL
+Prefix sort description: negate(__table1.a) DESC, negate(__table1.b) DESC, __table1.g ASC WITH FILL
+Result sort description: negate(__table1.a) DESC, negate(__table1.b) DESC, __table1.g ASC WITH FILL
+(1,2)	0
+(1,2)	1
+(1,2)	2
+(1,2)	3
+(1,2)	4
+(1,3)	1
+(1,2)	4
+(1,2)	3
+(1,2)	2
+(1,2)	1
+(1,2)	0
+(1,3)	3
+(1,5,2)	0
+(1,5,2)	1
+(2,5,1)	0
+(2,5,1)	1
+(2,5,1)	2
+(2,5,1)	3
+constraint substitution, sort key
+1	1
+5	5
+6	6
+7	7
+8	8
+5	6
+6	0
+7	0
+8	9
+5	0
+5	1
+5	2
+5	3
+8	0
+8	1
+8	2
+8	3
+0
+1
+2
+constraint substitution, the selected column and the sort key become equal later
+5
+6
+7
+8
+5
+0
+0
+8
+0
+1
+2
+5
+0
+0
+8
+5
+0
+0
+8
+0
+constraint substitution, GROUP BY key that is not selected
+0	5
+0	0
+0	0
+3	8
+constraint substitution, INTERPOLATE
+0	5
+1	105
+2	205
+3	8
+0	5	5
+1	10	0
+2	10	0
+3	8	8
+constraint substitution, the equal columns are filled differently
+5	5
+6	105
+7	205
+8	8
+5	0
+0	1
+0	2
+0	3
+0	0
+0	1
+0	2
+8	3
+0	5
+1	5
+2	5
+3	8
+constraint substitution, query-based parallel replicas
+5
+6
+7
+8
+0	5
+1	105
+2	205
+3	8
+1

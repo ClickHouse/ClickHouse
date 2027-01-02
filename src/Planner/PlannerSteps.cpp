@@ -1444,7 +1444,6 @@ void addMergeSortingStep(QueryPlan & query_plan,
 }
 
 void addWithFillStepIfNeeded(QueryPlan & query_plan,
-    const QueryAnalysisResult & query_analysis_result,
     SortAnalysisResult & sort_analysis_result,
     const PlannerContextPtr & planner_context,
     const QueryNode & query_node,
@@ -1458,7 +1457,10 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
 
     const auto & header = query_plan.getCurrentHeader();
 
-    for (const auto & description : query_analysis_result.sort_description)
+    /// `QueryAnalysisResult::sort_description` does not have the keys that do not affect the order, but their columns are filled too.
+    const auto sort_description = extractSortDescription(query_node.getOrderByNode(), *planner_context);
+
+    for (const auto & description : sort_description)
     {
         order_by_column_names.insert(description.column_name);
         if (description.with_fill)
@@ -1507,7 +1509,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
             const auto & target_column_names = sort_analysis_result.interpolate_target_column_names;
 
             /// `FillingTransform` rejects an ORDER BY column as an INTERPOLATE output by name, which a renamed target column no longer has.
-            for (const auto & description : query_analysis_result.sort_description)
+            for (const auto & description : sort_description)
                 for (const auto & name : {description.alias, description.column_name})
                     if (auto it = target_column_names.find(name); !name.empty() && it != target_column_names.end() && it->second != name)
                         throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
@@ -1576,7 +1578,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
     const Settings & settings = query_context->getSettingsRef();
     auto filling_step = std::make_unique<FillingStep>(
         query_plan.getCurrentHeader(),
-        query_analysis_result.sort_description,
+        sort_description,
         interpolate_description,
         settings[Setting::use_with_fill_by_sorting_prefix]);
     query_plan.addStep(std::move(filling_step));

@@ -93,7 +93,6 @@ void addMergeSortingStep(QueryPlan & query_plan,
     std::string_view description);
 
 void addWithFillStepIfNeeded(QueryPlan & query_plan,
-    const QueryAnalysisResult & query_analysis_result,
     SortAnalysisResult & sort_analysis_result,
     const PlannerContextPtr & planner_context,
     const QueryNode & query_node,

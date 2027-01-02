@@ -6,7 +6,10 @@
 #include <Planner/Utils.h>
 
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
 
 #include <Processors/QueryPlan/ShuffleStep.h>
 
@@ -20,6 +23,7 @@
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 
+#include <algorithm>
 #include <limits>
 #include <tuple>
 
@@ -73,6 +77,25 @@ std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ConstantNode & node)
         applyVisitor(FieldVisitorToString(), node.getValue()));
 }
 
+/// Whether the key is a tuple of the keys before it: rows equal by those keys are equal by the tuple too, so it does not affect the order.
+bool isTupleOfPreviousKeys(const QueryTreeNodes & sort_nodes, size_t index)
+{
+    const auto & sort_node = sort_nodes[index]->as<const SortNode &>();
+    const auto * tuple = sort_node.getExpression()->as<FunctionNode>();
+    if (!tuple || tuple->getFunctionName() != "tuple")
+        return false;
+
+    return std::ranges::all_of(tuple->getArguments().getNodes(), [&](const auto & element)
+    {
+        return std::any_of(sort_nodes.begin(), sort_nodes.begin() + index, [&](const auto & previous)
+        {
+            const auto & previous_sort_node = previous->template as<const SortNode &>();
+            return previous_sort_node.getCollator() == sort_node.getCollator()
+                && previous_sort_node.getExpression()->isEqualLocal(*element, {.compare_aliases = false});
+        });
+    });
+}
+
 }
 
 QueryAnalysisResult QueryAnalysisResult::create(const QueryTreeNodePtr & query_tree,
@@ -99,6 +122,15 @@ QueryAnalysisResult QueryAnalysisResult::create(const QueryTreeNodePtr & query_t
     result.query_has_with_totals_in_any_subquery_in_join_tree = queryHasWithTotalsInAnySubqueryInJoinTree(query_tree);
 
     result.sort_description = extractSortDescription(query_node.getOrderByNode(), *planner_context);
+
+    /// `OrderByTupleEliminationPass` keeps such a key only for `FillingStep`. In the sorting it would prevent reading in order.
+    if (std::ranges::any_of(result.sort_description, &SortColumnDescription::with_fill))
+    {
+        const auto & sort_nodes = query_node.getOrderBy().getNodes();
+        for (size_t i = sort_nodes.size(); i > 0; --i)
+            if (isTupleOfPreviousKeys(sort_nodes, i - 1))
+                result.sort_description.erase(result.sort_description.begin() + (i - 1));
+    }
 
     /// The sort description of `SHUFFLE` is used to merge the shuffled streams from remote servers by the internal
     /// key column, which is added only to the result of a shard (see `addShuffleStep`).

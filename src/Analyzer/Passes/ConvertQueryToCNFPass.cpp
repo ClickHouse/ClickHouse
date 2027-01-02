@@ -7,6 +7,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/Passes/CNF.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/HashUtils.h>
 
@@ -599,6 +600,12 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
     static constexpr UInt64 COLUMN_PENALTY = 10 * 1024 * 1024;
     static constexpr Int64 INDEX_PRICE = -1'000'000'000'000'000'000;
 
+    /// In the rows added by `WITH FILL`, a projection column has the filled value only if it is the same expression as a sort key
+    /// or an `INTERPOLATE` target. The passes that run later can still change that, for example fold `if(1, a, b)` to `a`,
+    /// so the projection of such a query keeps its columns.
+    const bool substitute_in_projection = std::ranges::none_of(query_node.getOrderBy().getNodes(),
+        [](const auto & node) { return node->template as<const SortNode &>().withFill(); });
+
     for (const auto & table_expression : table_expressions)
     {
         auto snapshot = getStorageSnapshot(table_expression);
@@ -622,7 +629,8 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
                     function(node);
             };
 
-            run_unless_subquery(query_node.getProjectionNode());
+            if (substitute_in_projection)
+                run_unless_subquery(query_node.getProjectionNode());
 
             if (query_node.hasWhere())
                 run_unless_subquery(query_node.getWhere());
@@ -645,6 +653,9 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
             ColumnNameCollectorVisitor column_name_collector{column_names, &query_node_to_component};
             column_name_collector.visit(node);
         });
+
+        if (!substitute_in_projection)
+            ColumnNameCollectorVisitor{column_names, nullptr}.visit(query_node.getProjectionNode());
 
         ColumnPriceByName column_prices;
         const auto primary_key = snapshot->metadata->getColumnsRequiredForPrimaryKey();
