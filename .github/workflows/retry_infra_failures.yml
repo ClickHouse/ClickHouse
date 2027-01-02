@@ -109,17 +109,23 @@ jobs:
             run_id="${run_entry%%:*}"
             run_attempt="${run_entry##*:}"
 
-            # Eligible = exactly one attempt executed. A fork PR's approval gate
-            # concludes attempt 1 as "action_required" with zero jobs, so attempt 2 is
-            # still its first real run; any other attempt-1 conclusion means a retry.
+            # Eligible = exactly one attempt executed. Attempt 1 executed nothing when it ran
+            # no job but "Config Workflow" and "Finish Workflow": a fork PR's approval gate
+            # (zero jobs), or the refusal of a PR without the `can be tested` label, which
+            # reruns the run once the label is added. Attempt 2 is then its first real run.
             if [ "$run_attempt" != "1" ]; then
-              attempt1_conclusion=$(gh api \
-                "repos/$GH_REPO/actions/runs/$run_id/attempts/1" --jq '.conclusion' \
-                2>/dev/null || echo "")
-              if [ "$attempt1_conclusion" != "action_required" ]; then
-                # An empty conclusion means the probe went unanswered, not that a retry was
-                # seen, and a fault skipping every fork candidate is invisible on a green run.
-                echo "::warning::Skipping run $run_id: attempt 1 conclusion '$attempt1_conclusion' is not the approval gate (empty = unreadable)."
+              attempt1_executed=""
+              if attempt1_jobs=$(gh api --paginate \
+                  "repos/$GH_REPO/actions/runs/$run_id/attempts/1/jobs?per_page=100" 2>/dev/null); then
+                attempt1_executed=$(echo "$attempt1_jobs" | jq -s '
+                  select(length > 0) | [.[].jobs[] | select(.conclusion != "skipped") |
+                   select(.name != "Config Workflow" and .name != "Finish Workflow")] | length
+                ' 2>/dev/null || echo "")
+              fi
+              if [ "$attempt1_executed" != "0" ]; then
+                # Empty means the probe went unanswered, not that a retry was seen, and a fault
+                # skipping every such candidate is invisible on a green run.
+                echo "::warning::Skipping run $run_id: attempt 1 executed '$attempt1_executed' jobs besides Config and Finish Workflow (empty = unreadable)."
                 continue
               fi
             fi
