@@ -320,7 +320,7 @@ Nullable
 
 message Message
 {
-    uint32 nullable = 1;
+    optional uint32 nullable = 1;
 }
 
 Enums
