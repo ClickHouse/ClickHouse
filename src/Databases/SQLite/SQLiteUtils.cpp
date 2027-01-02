@@ -42,7 +42,15 @@ bool isSchemaIntrospectionPragma(const char * name)
     if (!name)
         return false;
     static constexpr const char * allowed[]
-        = {"table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list", "page_count"};
+        = {"table_info",
+           "table_xinfo",
+           "table_list",
+           "index_list",
+           "index_info",
+           "index_xinfo",
+           "foreign_key_list",
+           "page_count",
+           "data_version"};
     for (const char * allowed_name : allowed)
         if (sqlite3_stricmp(name, allowed_name) == 0)
             return true;

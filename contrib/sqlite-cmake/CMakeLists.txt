@@ -10,6 +10,7 @@ set (LIBRARY_DIR "${ClickHouse_SOURCE_DIR}/contrib/sqlite-amalgamation")
 set(SRCS ${LIBRARY_DIR}/sqlite3.c)
 
 add_library(_sqlite ${SRCS})
+target_compile_definitions(_sqlite PRIVATE SQLITE_ENABLE_FTS5=1)
 # Without these, the 'localtime' and 'utc' modifiers of the SQLite date and time functions call `localtime`,
 # which base/harmful traps: SELECT * FROM sqlite('file.db', query('SELECT datetime(''now'', ''localtime'')'))
 # (Not for Windows: its C runtime has no `localtime_r` and `gmtime_r`, and base/harmful is not linked there.)
