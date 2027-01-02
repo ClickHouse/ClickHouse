@@ -102,110 +102,110 @@ FROM VALUES('id String', '99999999999999999999', '5', '18446744073709551616', '9
     '100000000000000000000', '9223372036854775807');
 
 SELECT '-- one label';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "instance")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "instance")', time = 3000);
 
 -- Within one `instance` the series are ordered by `job` and then by `group`; the tie-break alone would put `group` first.
 SELECT '-- two labels';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "instance", "job")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "instance", "job")', time = 3000);
 
 SELECT '-- three labels';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "job", "instance", "group")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "job", "instance", "group")', time = 3000);
 
 SELECT '-- desc one label';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, "instance")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, "instance")', time = 3000);
 
 SELECT '-- desc two labels';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, "instance", "job")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, "instance", "job")', time = 3000);
 
 SELECT '-- numbers';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(cpu_time_total, "cpu")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(cpu_time_total, "cpu")', time = 3000);
 
 SELECT '-- numbers desc';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(cpu_time_total, "cpu")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(cpu_time_total, "cpu")', time = 3000);
 
 SELECT '-- mixed pieces';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(node_uname_info, "instance")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(node_uname_info, "instance")', time = 3000);
 
 SELECT '-- versions';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(node_uname_info, "release")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(node_uname_info, "release")', time = 3000);
 
 SELECT '-- natural order';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(natural_order, "host")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(natural_order, "host")', time = 3000);
 
 SELECT '-- natural order desc';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(natural_order, "host")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(natural_order, "host")', time = 3000);
 
 SELECT '-- alternating pieces';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(alternating_pieces, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(alternating_pieces, "id")', time = 3000);
 
 SELECT '-- alternating pieces desc';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(alternating_pieces, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(alternating_pieces, "id")', time = 3000);
 
 SELECT '-- first character';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(first_character, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(first_character, "id")', time = 3000);
 
 -- Differs from Prometheus, which returns equal numbers (`7` and `0007`) in an order that depends on the order of its input.
 SELECT '-- leading zeros';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(leading_zeros, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(leading_zeros, "id")', time = 3000);
 
 SELECT '-- leading zeros desc';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(leading_zeros, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(leading_zeros, "id")', time = 3000);
 
 -- Differs from Prometheus, which compares a number above Int64 as text.
 SELECT '-- big numbers';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(big_numbers, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(big_numbers, "id")', time = 3000);
 
 SELECT '-- big numbers desc';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(big_numbers, "id")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(big_numbers, "id")', time = 3000);
 
 -- Without label names the series are ordered by all their labels.
 SELECT '-- no labels';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests)', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests)', time = 3000);
 
 SELECT '-- desc no labels';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests)', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests)', time = 3000);
 
 -- No series has a label with an empty name, so it decides nothing, as in Prometheus.
 SELECT '-- empty label name';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "")', time = 3000);
 
 SELECT '-- empty then label';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "", "instance")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "", "instance")', time = 3000);
 
 -- No series has the label `cpu`, so all the series are equal by it and are ordered by all their labels.
 SELECT '-- missing label';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "cpu")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "cpu")', time = 3000);
 
 -- Only the series of `cpu_time_total` have the label `cpu`. A series without the label goes first here.
 -- Prometheus returns such series in an order that depends on the order of its input.
 SELECT '-- partly missing label';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label({job=~"cpu|node_exporter"}, "cpu")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label({job=~"cpu|node_exporter"}, "cpu")', time = 3000);
 
 -- The series removed by the filter (and the one with NaN) are not in the result.
 SELECT '-- filtered';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests > 300, "instance")', 3000);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests > 300, "instance")', time = 3000);
 
 -- Not the root: `abs` is. Prometheus keeps the order of `sort_by_label_desc` here; this implementation orders by labels.
 SELECT '-- under abs';
-SELECT * FROM prometheusQuery('ts', 'abs(sort_by_label_desc(http_requests, "instance"))', 3000);
+SELECT * FROM prometheusQuery('ts', 'abs(sort_by_label_desc(http_requests, "instance"))', time = 3000);
 
 SELECT '-- in subquery';
-SELECT * FROM prometheusQuery('ts', 'last_over_time(sort_by_label_desc(http_requests, "instance")[5m:1m])', 3000);
+SELECT * FROM prometheusQuery('ts', 'last_over_time(sort_by_label_desc(http_requests, "instance")[5m:1m])', time = 3000);
 
 -- In a range query `sort_by_label*` has no effect and the rows stay ordered by labels, as in Prometheus.
 SELECT '-- range query';
-SELECT * FROM prometheusQueryRange('ts', 'sort_by_label_desc(http_requests, "instance")', 2400, 3000, 300);
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, "instance")', start_time = 2400, end_time = 3000, step = 300);
 
 -- The first argument must be an instant vector, and each other argument must be a string.
 SELECT '-- wrong arguments';
-SELECT * FROM prometheusQuery('ts', 'sort_by_label()', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc()', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(1)', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label("instance")', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests[5m], "instance")', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, 1)', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, instance)', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "instance", 1)', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, 1)', 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label()', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc()', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(1)', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label("instance")', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests[5m], "instance")', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, 1)', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, instance)', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label(http_requests, "instance", 1)', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'sort_by_label_desc(http_requests, 1)', time = 3000); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 DROP TABLE ts;

@@ -14,20 +14,20 @@ INSERT INTO rx (metric_name, tags, samples) VALUES
     ('m', {'pod':'gold.*'}, [(1000, 5.)]),
     ('m', {'pod':'zzz|1'}, [(1000, 6.)]);
 
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"zzz|gold.*"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"gold.*|zzz"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"^zzz|gold.*$"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"zzz|gold.*"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"zzz|gold.*"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"gold.*|zzz"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"^zzz|gold.*$"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"zzz|gold.*"}', time = 1000) ORDER BY value);
 
 SELECT '-- a quote without the end extends to the end of the regex';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"zzz|\\\\Qgold.*"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"zzz|\\\\Qgold.*"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"\\\\Qgold.*"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"zzz|\\\\Qgold.*"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"zzz|\\\\Qgold.*"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"\\\\Qgold.*"}', time = 1000) ORDER BY value);
 
 SELECT '-- alternatives inside a group, a character class or a quote are not wrapped';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"(zzz|gold)-1"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"zz[|z]"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"\\\\Qzzz|\\\\E.*"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"(zzz|gold)-1"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"zz[|z]"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"\\\\Qzzz|\\\\E.*"}', time = 1000) ORDER BY value);
 
 SELECT '-- generated regular expressions';
 
@@ -64,11 +64,11 @@ INSERT INTO rx (metric_name, tags, samples) VALUES
     ('m', {'pod':'gold\nother'}, [(1000, 5.)]),
     ('m', {'pod':'gold'}, [(1000, 6.)]),
     ('m', {'pod':'a'}, [(1000, 7.)]);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"[[:alpha:](]|gold.*"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"[[:alpha:](]|gold.*"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"[[:alpha:](]|gold.*"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"[[:alpha:](]|gold.*"}', time = 1000) ORDER BY value);
 
 SELECT '-- an inline multiline flag does not apply to the end anchor';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"(?m)gold"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"(?m)gold"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"(?m)gold$"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"(?m)gold"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod!~"(?m)gold"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'm{pod=~"(?m)gold$"}', time = 1000) ORDER BY value);
 DROP TABLE rx;

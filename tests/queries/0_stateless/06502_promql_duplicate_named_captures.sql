@@ -10,7 +10,7 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('m', map('job', 'east-api'), [(toDateTime64(100, 3), 2)]);
 
 -- Either alternative can supply the region.
-SELECT tags, value FROM prometheusQuery(ts, 'sum by (region) (label_replace(m, "region", "$r", "job", "api-(?P<r>.+)|(?P<r>.+)-api"))', 100)
+SELECT tags, value FROM prometheusQuery(ts, 'sum by (region) (label_replace(m, "region", "$r", "job", "api-(?P<r>.+)|(?P<r>.+)-api"))', time = 100)
 ORDER BY tags;
 
 DROP TABLE ts;
