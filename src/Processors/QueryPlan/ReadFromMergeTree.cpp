@@ -11,8 +11,10 @@
 #include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
+#include <Columns/ColumnVector.h>
 
 #include <Access/ContextAccess.h>
 #include <Analyzer/QueryNode.h>
@@ -22,6 +24,7 @@
 #include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
@@ -1310,43 +1313,110 @@ Pipe ReadFromMergeTree::readFromPool(
     return pipe;
 }
 
-/// The index of `part` if it has the first `num_key_columns` PK columns, `nullptr` otherwise.
+/// A column with the least (or the greatest) value of the type, `nullptr` if the type has no such value or it is not known here.
+static ColumnPtr getTypeBound(const DataTypePtr & type, bool greatest)
+{
+    auto column = type->createColumn();
+
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+    {
+        auto bound = getTypeBound(low_cardinality_type->getDictionaryType(), greatest);
+        if (!bound)
+            return nullptr;
+        column->insert((*bound)[0]);
+        return column;
+    }
+
+    const WhichDataType which(type);
+    if (which.isString())
+    {
+        if (greatest)
+            return nullptr;
+        column->insertDefault();
+        return column;
+    }
+
+    /// Compared as unsigned numbers or byte by byte.
+    if (which.isFixedString() || which.isUUID() || which.isIPv4() || which.isIPv6())
+    {
+        const String bytes(type->getSizeOfValueInMemory(), greatest ? '\xFF' : '\0');
+        column->insertData(bytes.data(), bytes.size());
+        return column;
+    }
+
+    const bool is_number = callOnBasicType<void, /*_int=*/ true, /*_float=*/ false, /*_decimal=*/ true, /*_datetime=*/ true>(
+        which.idx,
+        [&](const auto & types)
+        {
+            using T = typename std::decay_t<decltype(types)>::RightType;
+            using Limits = std::numeric_limits<NativeType<T>>;
+            assert_cast<ColumnVectorOrDecimal<T> &>(*column).insertValue(T(greatest ? Limits::max() : Limits::min()));
+            return true;
+        });
+    return is_number ? std::move(column) : nullptr;
+}
+
+/// Whether `dag` returns its input `column_name` as it is.
+static bool isPassedThrough(const ActionsDAG & dag, const String & column_name)
+{
+    for (const auto & node : dag.getNodes())
+        if (node.type != ActionsDAG::ActionType::ALIAS
+            && std::ranges::any_of(node.children, [&](const auto * child)
+            {
+                while (child->type == ActionsDAG::ActionType::ALIAS)
+                    child = child->children.front();
+                return child->type == ActionsDAG::ActionType::INPUT && child->result_name == column_name;
+            }))
+            return false;
+    return true;
+}
+
+/// The index of `part` if it can provide the virtual row, `nullptr` otherwise.
 /// `optimizeIndexColumns` may drop trailing PK columns, and a reverse read needs the final mark.
-static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(const IMergeTreeDataPart & part, size_t num_key_columns, bool read_in_reverse)
+static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(
+    const IMergeTreeDataPart & part, const ReadFromMergeTree::VirtualRowHeader & header, bool read_in_reverse)
 {
     if (read_in_reverse && !part.index_granularity->hasFinalMark())
         return nullptr;
     auto index = part.getIndex();
-    if (index->size() < num_key_columns)
+    if (index->empty())
         return nullptr;
+    for (size_t j = index->size(); j < header.type_bounds.size(); ++j)
+        if (!header.type_bounds[j])
+            return nullptr;
     return index;
 }
 
 /// PK values at the first mark of `ranges`, or the end mark for a reverse read.
 /// Returns `std::nullopt` if the index cannot provide them.
 static std::optional<Block> getVirtualRowBound(
-    const IMergeTreeDataPart & part, const MarkRanges & ranges, const Block & pk_header, bool read_in_reverse)
+    const IMergeTreeDataPart & part, const MarkRanges & ranges, const ReadFromMergeTree::VirtualRowHeader & header, bool read_in_reverse)
 {
-    const auto index = indexWithVirtualRowBound(part, pk_header.columns(), read_in_reverse);
+    const auto index = indexWithVirtualRowBound(part, header, read_in_reverse);
     if (!index || ranges.empty())
         return std::nullopt;
 
+    auto pk_columns = header.block.cloneEmptyColumns();
+    const size_t num_index_columns = std::min(index->size(), pk_columns.size());
+
     const size_t mark_pos = read_in_reverse ? ranges.back().end : ranges.front().begin;
-    for (size_t j = 0; j < pk_header.columns(); ++j)
+    for (size_t j = 0; j < num_index_columns; ++j)
         if ((*index)[j]->size() <= mark_pos)
             return std::nullopt;
 
     /// Insert via `Field`: the index may have the type before an `ALTER MODIFY COLUMN`
     /// (e.g. `String` vs `LowCardinality(String)`), because a mutation can keep the source part's index.
-    auto pk_columns = pk_header.cloneEmptyColumns();
-    for (size_t j = 0; j < pk_columns.size(); ++j)
+    for (size_t j = 0; j < num_index_columns; ++j)
         pk_columns[j]->insert((*(*index)[j])[mark_pos]);
-    return pk_header.cloneWithColumns(std::move(pk_columns));
+    for (size_t j = num_index_columns; j < pk_columns.size(); ++j)
+        pk_columns[j]->insertFrom(*header.type_bounds[j], 0);
+    return header.block.cloneWithColumns(std::move(pk_columns));
 }
 
-static std::optional<Block> getVirtualRowBound(const RangesInDataPart & part_with_ranges, const Block & pk_header, bool read_in_reverse)
+static std::optional<Block> getVirtualRowBound(
+    const RangesInDataPart & part_with_ranges, const ReadFromMergeTree::VirtualRowHeader & header, bool read_in_reverse)
 {
-    return getVirtualRowBound(*part_with_ranges.data_part, part_with_ranges.ranges, pk_header, read_in_reverse);
+    return getVirtualRowBound(*part_with_ranges.data_part, part_with_ranges.ranges, header, read_in_reverse);
 }
 
 /// Whether `lhs` comes before `rhs` in the table's order, reversed for a reverse read.
@@ -1366,12 +1436,15 @@ static bool virtualRowPrecedes(const Block & lhs, const Block & rhs, const std::
 /// The virtual row of a `FINAL` merge over `parts`: the least of the parts' bounds (the greatest for a reverse read).
 /// Returns `std::nullopt` if the index of some part does not have the bound.
 static std::optional<Block> getFinalMergeVirtualRow(
-    const RangesInDataParts & parts, const Block & pk_header, const std::vector<bool> & reverse_flags, bool read_in_reverse) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `KeyDescription::reverse_flags` is std::vector
+    const RangesInDataParts & parts,
+    const ReadFromMergeTree::VirtualRowHeader & header,
+    const std::vector<bool> & reverse_flags, // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `KeyDescription::reverse_flags` is std::vector
+    bool read_in_reverse)
 {
     std::optional<Block> bound;
     for (const auto & part : parts)
     {
-        auto part_bound = getVirtualRowBound(part, pk_header, read_in_reverse);
+        auto part_bound = getVirtualRowBound(part, header, read_in_reverse);
         if (!part_bound)
             return std::nullopt;
         if (!bound || virtualRowPrecedes(*part_bound, *bound, reverse_flags, read_in_reverse))
@@ -1560,7 +1633,8 @@ Pipe ReadFromMergeTree::readInOrder(
     const bool set_total_rows_approx
         = !lazy_materializing_rows && (!is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator());
 
-    const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
+    const auto virtual_row_header
+        = use_virtual_row ? makeVirtualRowHeader(read_type == ReadType::InReverseOrder) : VirtualRowHeader{};
 
     Pipes pipes;
     for (size_t i = 0; i < parts_with_ranges.size(); ++i)
@@ -1615,7 +1689,7 @@ Pipe ReadFromMergeTree::readInOrder(
         processor->addPartLevelToChunk(isQueryWithFinal());
 
         if (use_virtual_row_per_block)
-            processor->setVirtualRowConversions(virtual_row_conversion, pk_header, read_type == ReadType::InReverseOrder);
+            processor->setVirtualRowConversions(virtual_row_conversion, virtual_row_header.block, read_type == ReadType::InReverseOrder);
 
         Pipe pipe;
         if (seal_gate_refiner)
@@ -1645,7 +1719,7 @@ Pipe ReadFromMergeTree::readInOrder(
 
         if (use_virtual_row)
         {
-            if (auto pk_block = getVirtualRowBound(*part_with_ranges.data_part, *selected_ranges, pk_header, read_type == ReadType::InReverseOrder))
+            if (auto pk_block = getVirtualRowBound(*part_with_ranges.data_part, *selected_ranges, virtual_row_header, read_type == ReadType::InReverseOrder))
             {
                 pipe.addSimpleTransform([&](const SharedHeader & header)
                 {
@@ -2620,6 +2694,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
             num_streams,
             context,
             std::move(in_order_reading_step_getter),
+            in_order_column_names_to_read,
             true /*split_parts_ranges_into_intersecting_and_non_intersecting_final*/,
             true /*split_intersecting_parts_ranges_into_layers*/);
 
@@ -3184,7 +3259,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
     /// of a `FINAL` read are in order for its merges anyway, but without the request nothing downstream
     /// consumes virtual rows, and vertical `FINAL` may be on.
     const bool use_virtual_row = virtual_row_conversion && reader_settings.read_in_order;
-    const Block virtual_row_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
+    const auto virtual_row_header = use_virtual_row ? makeVirtualRowHeader(read_in_reverse) : VirtualRowHeader{};
     const auto reverse_flags = storage_snapshot->metadata->getSortingKeyReverseFlags();
 
     /// A whole range has to be kept in memory to read it in the reverse order, so split ranges into smaller ones.
@@ -3417,6 +3492,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                     max_layers,
                     context,
                     std::move(in_order_reading_step_getter),
+                    column_names,
                     split_parts_ranges_into_intersecting_and_non_intersecting_final,
                     split_intersecting_parts_ranges_into_layers);
 
@@ -3447,7 +3523,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                         {
                             const auto & border = borders[read_in_reverse ? i : (i - 1)];
                             virtual_row = tightenFinalMergeVirtualRow(
-                                std::move(virtual_row), border, virtual_row_header, reverse_flags, read_in_reverse);
+                                std::move(virtual_row), border, virtual_row_header.block, reverse_flags, read_in_reverse);
                         }
                         pipes_virtual_rows.push_back(std::move(virtual_row));
                     }
@@ -5465,24 +5541,33 @@ bool ReadFromMergeTree::everyPartHasVirtualRowBound(bool read_in_reverse) const
     if (!analyzed_result_ptr && !indexes)
         return false;
 
-    const size_t num_key_columns = virtual_row_conversion->getRequiredColumnsWithTypes().size();
+    const auto header = makeVirtualRowHeader(read_in_reverse);
     for (const auto & part : getPartsForPrewhere(/*selectivity_estimator_columns=*/ nullptr).parts)
-        if (!indexWithVirtualRowBound(*part.data_part, num_key_columns, read_in_reverse))
+        if (!indexWithVirtualRowBound(*part.data_part, header, read_in_reverse))
             return false;
     return true;
 }
 
-Block ReadFromMergeTree::makeVirtualRowHeader() const
+ReadFromMergeTree::VirtualRowHeader ReadFromMergeTree::makeVirtualRowHeader(bool read_in_reverse) const
 {
     /// The leading primary key columns the conversions read: the merge downstream compares nothing else.
     const auto & primary_key = storage_snapshot->metadata->primary_key;
     const size_t num_columns = virtual_row_conversion->getRequiredColumnsWithTypes().size();
 
-    ColumnsWithTypeAndName columns;
-    columns.reserve(num_columns);
+    const auto reverse_flags = storage_snapshot->metadata->getSortingKeyReverseFlags();
+
+    VirtualRowHeader header;
     for (size_t j = 0; j < num_columns; ++j)
-        columns.push_back({primary_key.data_types[j]->createColumn(), primary_key.data_types[j], primary_key.column_names[j]});
-    return Block(std::move(columns));
+    {
+        const auto & type = primary_key.data_types[j];
+        const auto & column_name = primary_key.column_names[j];
+        header.block.insert({type->createColumn(), type, column_name});
+
+        const bool is_descending = (!reverse_flags.empty() && reverse_flags[j]) != read_in_reverse;
+        header.type_bounds.push_back(
+            isPassedThrough(virtual_row_conversion->getActionsDAG(), column_name) ? getTypeBound(type, /*greatest=*/ is_descending) : nullptr);
+    }
+    return header;
 }
 
 

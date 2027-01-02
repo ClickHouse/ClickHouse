@@ -60,6 +60,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     size_t max_layers,
     ContextPtr context,
     ReadingInOrderStepGetter && in_order_reading_step_getter,
+    const Names & columns_to_read,
     bool split_parts_ranges_into_intersecting_and_non_intersecting,
     bool split_intersecting_parts_ranges_into_layers);
 
@@ -95,12 +96,16 @@ struct SplitPartsByRanges
     [[nodiscard]] size_t numStreams() const;
 };
 
+/// The borders can have key columns that some small parts do not have in memory. Then several layers read the same granules of these parts,
+/// and the size of `columns_to_read` shows whether this costs too much. Without `columns_to_read`, the borders have only the columns that all
+/// the parts have in memory.
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     RangesInDataParts ranges_in_data_parts,
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
-    const LoggerPtr & logger);
+    const LoggerPtr & logger,
+    const Names & columns_to_read = {});
 
 /// Whether `splitIntersectingPartsRangesIntoLayers` would likely read the parts like the streams of a plain read in order:
 /// parts overlap by at most a granule, and the key changes at the layer borders and between most neighbouring marks.

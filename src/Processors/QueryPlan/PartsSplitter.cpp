@@ -192,9 +192,8 @@ public:
     [[nodiscard]] Values getValue(size_t part_idx, size_t mark) const
     {
         const auto & index = indices[part_idx];
-        chassert(index->size() >= loaded_columns);
-        Values values(loaded_columns);
-        for (size_t i = 0; i < loaded_columns; ++i)
+        Values values(std::min(loaded_columns, index->size()));
+        for (size_t i = 0; i < values.size(); ++i)
         {
             index->at(i)->get(mark, values[i]);
             if (values[i].isNull())
@@ -263,6 +262,33 @@ public:
     {
         return parts[part_idx].data_part->index_granularity->getMarkRows(mark);
     }
+
+    [[nodiscard]] size_t getNumColumns() const { return loaded_columns; }
+
+    /// With more columns than some part has in memory, `getValue` returns only the columns that the part has.
+    void setNumColumns(size_t num_columns) { loaded_columns = num_columns; }
+
+    [[nodiscard]] bool hasAllColumns(size_t part_idx) const { return indices[part_idx]->size() >= loaded_columns; }
+
+    /// The most columns that the parts have in memory, without the parts with fewer columns that have at most `max_rows` rows together.
+    [[nodiscard]] size_t getNumColumnsWithoutSmallParts(size_t max_rows, size_t max_columns_in_index) const
+    {
+        MapWithMemoryTracking<size_t, size_t> rows_by_num_columns;
+        for (size_t part_idx = 0; part_idx < parts.size(); ++part_idx)
+            rows_by_num_columns[std::min(indices[part_idx]->size(), max_columns_in_index)] += parts[part_idx].getRowsCount();
+
+        size_t num_columns = loaded_columns;
+        size_t rows = 0;
+        for (const auto & [part_columns, part_rows] : rows_by_num_columns)
+        {
+            num_columns = part_columns;
+            rows += part_rows;
+            if (rows > max_rows)
+                break;
+        }
+        return num_columns;
+    }
+
 private:
     const RangesInDataParts & parts;
     VectorWithMemoryTracking<IMergeTreeDataPart::IndexPtr> indices;
@@ -829,12 +855,9 @@ bool canSplitIntoLayersLikeStreams(
     return equal_pairs * 8 < checked_pairs || checked_pairs == 0;
 }
 
-SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
-    RangesInDataParts ranges_in_data_parts,
-    size_t max_layers,
-    size_t max_columns_in_index,
-    bool in_reverse_order,
-    const LoggerPtr & logger)
+/// Splits the parts that have all the columns of `index_access` in memory.
+static SplitPartsByRanges splitIntoLayers(
+    const RangesInDataParts & ranges_in_data_parts, const IndexAccess & index_access, size_t max_layers, bool in_reverse_order)
 {
     /** We will advance the iterator pointing to the mark with the smallest PK value until
       * there will be not less than rows_per_layer rows in the current layer (roughly speaking).
@@ -844,13 +867,16 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
       * We use PartRangeIndex to track currently processing ranges, because after sort, RangeStart event is always placed
       * before Range End event and it is possible to encounter overlapping Range Start events for the same part.
       */
-    IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
-
     using PartsRangesIteratorWithIndex = std::pair<PartsRangesIterator, PartRangeIndex>;
     std::priority_queue<PartsRangesIteratorWithIndex, VectorWithMemoryTracking<PartsRangesIteratorWithIndex>, std::greater<>> parts_ranges_queue;
 
+    size_t total_intersecting_rows_count = 0;
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
     {
+        if (!index_access.hasAllColumns(part_index))
+            continue;
+
+        total_intersecting_rows_count += ranges_in_data_parts[part_index].getRowsCount();
         for (const auto & range : ranges_in_data_parts[part_index].ranges)
         {
             const auto & index_granularity = ranges_in_data_parts[part_index].data_part->index_granularity;
@@ -887,7 +913,6 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     VectorWithMemoryTracking<Values> borders;
     VectorWithMemoryTracking<RangesInDataParts> result_layers;
 
-    size_t total_intersecting_rows_count = ranges_in_data_parts.getRowsCountAllParts();
     const size_t rows_per_layer = std::max<size_t>(total_intersecting_rows_count / max_layers, 1);
 
     while (!parts_ranges_queue.empty())
@@ -958,12 +983,148 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
         result_layers.back() = std::move(current_layer_builder.getCurrentRangesInDataParts());
     }
 
-    size_t result_layers_size = result_layers.size();
+    return {.layers = std::move(result_layers), .borders = std::move(borders), .in_reverse_order = in_reverse_order, .streams = {}};
+}
+
+/// The least and the greatest average number of uncompressed bytes that `columns` can take in a row of `part`.
+/// They differ if the size of some column is not known: a compact part has only the size of all its columns together.
+static std::pair<Float64, Float64> getBytesPerRow(const IMergeTreeDataPart & part, const Names & columns)
+{
+    const size_t part_bytes = part.getBytesUncompressedOnDisk();
+    const auto column_sizes = part.getColumnSizes();
+
+    size_t bytes = 0;
+    bool all_sizes_are_known = true;
+    for (const auto & name : columns)
+    {
+        if (const auto it = column_sizes->find(name); it != column_sizes->end())
+            bytes += it->second.data_uncompressed;
+        else if (const auto column = part.tryGetColumn(name); column && column->type->haveMaximumSizeOfValue())
+            bytes += column->type->getMaximumSizeOfValueInMemory() * part.rows_count;
+        else
+            all_sizes_are_known = false;
+    }
+    bytes = std::min(bytes, part_bytes);
+
+    const auto rows = static_cast<Float64>(part.rows_count);
+    return {static_cast<Float64>(bytes) / rows, static_cast<Float64>(all_sizes_are_known ? bytes : part_bytes) / rows};
+}
+
+/// Adds the parts that `splitIntoLayers` skipped: to each layer, the granules that can have its rows, judging by the key columns that
+/// the part has in memory. The filters of the layers drop the other rows.
+/// Returns false if the layers would read more than `max_repeated_rows` rows again. Rows that are wider than the average row count as more
+/// rows, and a granule counts as at least `min_rows_per_granule` rows, because every read has to open the part.
+static bool addOtherPartsToLayers(
+    SplitPartsByRanges & split,
+    const RangesInDataParts & ranges_in_data_parts,
+    const IndexAccess & index_access,
+    size_t max_repeated_rows,
+    const Names & columns_to_read)
+{
+    static constexpr size_t min_rows_per_granule = 8192;
+
+    Float64 total_rows = 0;
+    Float64 total_bytes = 0;
+    for (const auto & part : ranges_in_data_parts)
+    {
+        const auto part_rows = static_cast<Float64>(part.getRowsCount());
+        total_rows += part_rows;
+        total_bytes += part_rows * getBytesPerRow(*part.data_part, columns_to_read).first;
+    }
+
+    Float64 max_rows = static_cast<Float64>(max_repeated_rows);
+    Float64 rows = 0;
+    for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
+    {
+        if (index_access.hasAllColumns(part_index))
+            continue;
+
+        const auto & part = ranges_in_data_parts[part_index];
+        const auto & index_granularity = part.data_part->index_granularity;
+        const Float64 bytes_per_row = getBytesPerRow(*part.data_part, columns_to_read).second;
+        const Float64 relative_width = std::max(1., bytes_per_row * total_rows / std::max(1., total_bytes));
+        const auto get_rows = [&](const MarkRange & range)
+        {
+            return std::max(
+                static_cast<Float64>(index_granularity->getRowsCountInRange(range)) * relative_width,
+                static_cast<Float64>(range.getNumberOfMarks() * min_rows_per_granule));
+        };
+
+        for (const auto & range : part.ranges)
+            max_rows += get_rows(range);
+
+        for (size_t i = 0; i < split.layers.size(); ++i)
+        {
+            RangesInDataPartsBuilder builder(ranges_in_data_parts);
+            for (const auto & range : part.ranges)
+            {
+                size_t begin = range.begin;
+                size_t end = range.end;
+
+                /// The rows of a granule are between the values at its mark and at the next mark.
+                if (i > 0)
+                {
+                    const bool value_is_defined_at_end_mark = range.end < index_granularity->getMarksCount();
+                    begin = index_access.findRightmostMarkLessThanValueInRange(
+                        part_index, split.borders[i - 1], begin, end + value_is_defined_at_end_mark, split.in_reverse_order).value_or(begin);
+                }
+                if (i < split.borders.size())
+                    end = index_access.findLeftmostMarkGreaterThanValueInRange(
+                        part_index, split.borders[i], range, split.in_reverse_order).value_or(end);
+
+                if (begin < end)
+                {
+                    builder.addRange(part_index, MarkRange(begin, end));
+                    rows += get_rows(MarkRange(begin, end));
+                }
+            }
+            std::ranges::move(builder.getCurrentRangesInDataParts(), std::back_inserter(split.layers[i]));
+        }
+
+        if (rows > max_rows)
+            return false;
+    }
+    return true;
+}
+
+SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
+    RangesInDataParts ranges_in_data_parts,
+    size_t max_layers,
+    size_t max_columns_in_index,
+    bool in_reverse_order,
+    const LoggerPtr & logger,
+    const Names & columns_to_read)
+{
+    IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
+    SplitPartsByRanges split;
+
+    /// A part where a key column changes in almost every mark does not have the next ones in memory (see
+    /// `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`). Usually it is a small part: it has the same values of the first
+    /// key column as a large part, but only a few rows for each of them. If the borders had only the columns of such a part, all the rows
+    /// with one value of the first column would be in one layer. So find the borders without such parts, if they have a small share of the rows.
+    const size_t common_columns = index_access.getNumColumns();
+    const size_t max_repeated_rows = ranges_in_data_parts.getRowsCountAllParts() / 4;
+    const size_t num_columns = index_access.getNumColumnsWithoutSmallParts(max_repeated_rows, max_columns_in_index);
+    if (num_columns > common_columns && !columns_to_read.empty())
+    {
+        index_access.setNumColumns(num_columns);
+        split = splitIntoLayers(ranges_in_data_parts, index_access, max_layers, in_reverse_order);
+        if (!addOtherPartsToLayers(split, ranges_in_data_parts, index_access, max_repeated_rows, columns_to_read))
+            split.layers.clear();
+    }
+
+    if (split.layers.empty())
+    {
+        index_access.setNumColumns(common_columns);
+        split = splitIntoLayers(ranges_in_data_parts, index_access, max_layers, in_reverse_order);
+    }
+
+    size_t result_layers_size = split.layers.size();
     LOG_TEST(logger, "Split intersecting ranges into {} layers", result_layers_size);
 
     for (size_t i = 0; i < result_layers_size; ++i)
     {
-        auto & layer = result_layers[i];
+        auto & layer = split.layers[i];
 
         /// No border values: logs can be sent to a client that may not read the key columns.
         LOG_TEST(logger, "Layer {} {}", i, layer.getDescriptions().describe());
@@ -974,7 +1135,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
             [](const auto & lhs, const auto & rhs) { return lhs.part_index_in_query < rhs.part_index_in_query; });
     }
 
-    return {.layers = std::move(result_layers), .borders = std::move(borders), .in_reverse_order = in_reverse_order, .streams = {}};
+    return split;
 }
 
 
@@ -1283,6 +1444,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     size_t max_layers,
     ContextPtr context,
     ReadingInOrderStepGetter && in_order_reading_step_getter,
+    const Names & columns_to_read,
     bool split_parts_ranges_into_intersecting_and_non_intersecting_final,
     bool split_intersecting_parts_ranges_into_layers)
 {
@@ -1337,7 +1499,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     }
 
     auto split_ranges = splitIntersectingPartsRangesIntoLayers(
-        intersecting_parts_ranges, max_layers, primary_key.column_names.size(), in_reverse_order, logger);
+        intersecting_parts_ranges, max_layers, primary_key.column_names.size(), in_reverse_order, logger, columns_to_read);
     result.borders = split_ranges.borders;
     result.merging_pipes = readByLayers(std::move(split_ranges), primary_key, create_merging_pipe, context);
     return result;
