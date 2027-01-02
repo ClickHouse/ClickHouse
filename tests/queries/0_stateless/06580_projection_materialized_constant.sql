@@ -12,8 +12,8 @@ INSERT INTO t_aggregate SELECT number % 10 FROM numbers(1000);
 CREATE TABLE t_partition (p UInt32) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
 INSERT INTO t_partition SELECT number % 5 FROM numbers(100);
 
-CREATE TABLE t_normal (v UInt32, id UInt32, PROJECTION p (SELECT v, id ORDER BY v)) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 100;
-INSERT INTO t_normal SELECT number % 1000, number FROM numbers(10000);
+CREATE TABLE t_normal (v UInt32, id UInt32, f FixedString(4), PROJECTION p (SELECT v, id, f ORDER BY v)) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 100;
+INSERT INTO t_normal SELECT number % 1000, number, 'abcd' FROM numbers(10000);
 
 CREATE TABLE t_where (v UInt32, s String, PROJECTION p (SELECT s, count() WHERE v = 3 GROUP BY s)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_where SELECT number % 10, toString(number % 2) FROM numbers(1000);
@@ -23,6 +23,9 @@ SELECT count(), sum(c) FROM (SELECT if(v < 100, v, intDiv(v, materialize(0))) AS
 
 SELECT 'aggregate projection, value';
 SELECT max(k) FROM (SELECT if(v < 100, v, 0) + 100 * isConstant(materialize(1)) AS k, count() FROM t_aggregate GROUP BY k);
+
+SELECT 'aggregate projection, constant of a function that reads a column';
+SELECT max(k) FROM (SELECT v + 100 * isConstant(materialize(ignore(v))) AS k, count() FROM t_aggregate GROUP BY k);
 
 SELECT '_minmax_count_projection';
 SELECT count(), sum(c) FROM (SELECT if(p < 100, p, toUInt32(materialize('abc'))) AS k, count() AS c FROM t_partition GROUP BY k);
@@ -40,6 +43,29 @@ FROM
     SELECT if(d = 0, 0, intDiv(v, d)) AS x
     FROM (SELECT v, 2 AS d FROM t_normal WHERE v < 10 UNION ALL SELECT v, 0 AS d FROM t_normal WHERE v < 10)
 );
+-- Both branches read the projection.
+SELECT count()
+FROM
+(
+    EXPLAIN SELECT if(d = 0, 0, intDiv(v, d)) AS x
+    FROM (SELECT v, 2 AS d FROM t_normal WHERE v < 10 UNION ALL SELECT v, 0 AS d FROM t_normal WHERE v < 10)
+)
+WHERE explain ILIKE '%ReadFromMergeTree (p)%';
+
+SELECT 'normal projection, length of FixedString in UNION ALL';
+SELECT count(), sum(x)
+FROM
+(
+    SELECT if(d = 4, 0, intDiv(100, d - 4)) AS x
+    FROM (SELECT v, length(f) AS d FROM t_normal WHERE v < 10 UNION ALL SELECT v, 5 AS d FROM t_normal WHERE v < 10)
+);
+SELECT count()
+FROM
+(
+    EXPLAIN SELECT if(d = 4, 0, intDiv(100, d - 4)) AS x
+    FROM (SELECT v, length(f) AS d FROM t_normal WHERE v < 10 UNION ALL SELECT v, 5 AS d FROM t_normal WHERE v < 10)
+)
+WHERE explain ILIKE '%ReadFromMergeTree (p)%';
 
 SELECT 'projection with WHERE';
 SELECT s, count()

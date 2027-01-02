@@ -2,6 +2,8 @@ aggregate projection, exception
 10	1000
 aggregate projection, value
 9
+aggregate projection, constant of a function that reads a column
+9
 _minmax_count_projection
 5	100
 1
@@ -9,5 +11,9 @@ DISTINCT
 10
 normal projection, constants of UNION ALL
 200	200
+2
+normal projection, length of FixedString in UNION ALL
+200	10000
+2
 projection with WHERE
 1	100

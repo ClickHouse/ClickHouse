@@ -3067,19 +3067,47 @@ const ActionsDAG::Node & ActionsDAG::materializeNode(const Node & node, bool mat
 
 void ActionsDAG::removeTrivialWrappers()
 {
-    auto is_constant = [](const Node * node)
-    {
-        return node->column || !anyReachableNode({node}, [](const Node * arg) { return arg->type == ActionType::INPUT; });
-    };
+    /// An unused function was never executed for a header, so it may throw below.
+    removeUnusedActions();
 
-    /// A function can fail or return another value when an argument becomes a constant.
-    auto is_trivial_wrapper = [&](const Node * node)
+    UnorderedSetWithMemoryTracking<const Node *> trivial_wrappers;
+    NodeRawConstPtrs materialize_nodes;
+    NodeRawConstPtrs materialize_arguments;
+    for (const auto & node : nodes)
     {
-        if (node->type != ActionType::FUNCTION || node->children.size() != 1)
-            return false;
-        const auto name = node->function_base->getName();
-        return name == "identity" || (name == "materialize" && !is_constant(node->children[0]));
-    };
+        if (node.type != ActionType::FUNCTION || node.children.size() != 1)
+            continue;
+
+        const auto name = node.function_base->getName();
+        if (name == "identity")
+            trivial_wrappers.insert(&node);
+        else if (name == "materialize")
+        {
+            materialize_nodes.push_back(&node);
+            materialize_arguments.push_back(node.children[0]);
+        }
+    }
+
+    /// A function can fail or return another value when an argument becomes a constant, so `materialize` stays over a constant
+    /// of the header. It can come from a function of a full column, e.g. `length` of a `FixedString`.
+    if (!materialize_nodes.empty())
+    {
+        IntermediateExecutionResult node_to_column;
+        for (const auto & node : nodes)
+        {
+            if (node.column)
+                node_to_column[&node] = {node.column->cloneResized(0), node.result_type, node.result_name};
+            else if (node.type == ActionType::INPUT)
+                node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
+        }
+
+        const auto argument_columns = evaluatePartialResult(node_to_column, materialize_arguments, /* input_rows_count= */ 0);
+        for (size_t i = 0; i < materialize_nodes.size(); ++i)
+            if (const auto & column = argument_columns[i].column; !column || !isColumnConst(*column))
+                trivial_wrappers.insert(materialize_nodes[i]);
+    }
+
+    auto is_trivial_wrapper = [&](const Node * node) { return trivial_wrappers.contains(node); };
 
     for (auto & node : nodes)
         for (auto & child : node.children)
