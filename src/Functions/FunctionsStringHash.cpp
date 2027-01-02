@@ -165,14 +165,17 @@ struct SimHashImpl
 
         Int64 finger_vec[64] = {};
 
-        while (word_end < end)
+        while (true)
         {
-            ExtractStringImpl::readOneUTF8Code(word_start, word_end);
-            ExtractStringImpl::readOneUTF8Code(word_end, end);
-
             size_t length = word_end - word_start;
             UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, word_start, length);
             updateFingerVector(finger_vec, hash_value);
+
+            if (word_end >= end)
+                break;
+
+            ExtractStringImpl::readOneUTF8Code(word_start, word_end);
+            ExtractStringImpl::readOneUTF8Code(word_end, end);
         }
 
         return getSimHash(finger_vec);
@@ -386,16 +389,19 @@ struct MinHashImpl
             ExtractStringImpl::readOneUTF8Code(word_end, end);
         }
 
-        while (word_end < end)
+        while (true)
         {
-            ExtractStringImpl::readOneUTF8Code(word_start, word_end);
-            ExtractStringImpl::readOneUTF8Code(word_end, end);
-
             size_t length = word_end - word_start;
             UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, word_start, length);
 
             min_heap.update(hash_value, BytesRef{word_start, length}, heap_size);
             max_heap.update(hash_value, BytesRef{word_start, length}, heap_size);
+
+            if (word_end >= end)
+                break;
+
+            ExtractStringImpl::readOneUTF8Code(word_start, word_end);
+            ExtractStringImpl::readOneUTF8Code(word_end, end);
         }
     }
 
