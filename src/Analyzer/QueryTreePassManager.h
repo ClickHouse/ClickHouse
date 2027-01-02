@@ -64,7 +64,7 @@ void addQueryTreeResolvePasses(
     bool allow_compound_table_identifier_qualification,
     bool header_must_not_change);
 
-void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryTreeNodePtr & resolved_query);
+void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryTreeNodePtr & resolved_query, bool only_analyze);
 
 /// Register the full list, including for `EXPLAIN QUERY TREE` with a specified pass number.
 void addQueryTreePasses(

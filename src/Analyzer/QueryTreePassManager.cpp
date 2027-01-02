@@ -65,6 +65,8 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
+#include <Storages/StorageView.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -350,6 +352,10 @@ bool canSkipQueryTreeRewrites(const QueryNode & query, const Settings & settings
     if (!table || table->isMaterializedCTE())
         return false;
 
+    /// `InverseDictionaryLookupPass` looks through the columns of a view, so a plain column of a view can hide `dictGet`.
+    if (typeid_cast<const StorageView *>(table->getStorage().get()))
+        return false;
+
     /// Only the projection, the table and an optional `WHERE` may be present.
     for (const auto & child : query.getChildren())
     {
@@ -384,7 +390,7 @@ bool canSkipQueryTreeRewrites(const QueryNode & query, const Settings & settings
 }
 
 /// Only include passes here that cannot change a query accepted by `canSkipQueryTreeRewrites`.
-void addQueryTreeRewritePasses(QueryTreePassManager & manager)
+void addQueryTreeRewritePasses(QueryTreePassManager & manager, bool only_analyze)
 {
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
@@ -423,7 +429,7 @@ void addQueryTreeRewritePasses(QueryTreePassManager & manager)
     /// and if `OptimizeDateOrDateTimeConverterWithPreimagePass` runs later it rewrites
     /// `toYear(d) = 2024` to a range on raw `d`. After aggregation only `toYear(d)` and
     /// `count()` remain, so the final projection would need `d` that is no longer present.
-    manager.addPass(std::make_unique<InverseDictionaryLookupPass>());
+    manager.addPass(std::make_unique<InverseDictionaryLookupPass>(only_analyze));
     manager.addPass(std::make_unique<OptimizeDateOrDateTimeConverterWithPreimagePass>());
     manager.addPass(std::make_unique<OptimizeComparisonsOfMonotonicFunctionsPass>());
     manager.addPass(std::make_unique<ComparisonTupleEliminationPass>());
@@ -457,12 +463,12 @@ void addQueryTreeRewritePasses(QueryTreePassManager & manager)
 
 }
 
-void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryTreeNodePtr & resolved_query)
+void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryTreeNodePtr & resolved_query, bool only_analyze)
 {
     const auto * query = resolved_query ? resolved_query->as<QueryNode>() : nullptr;
     const bool simple = query && canSkipQueryTreeRewrites(*query, manager.getContext()->getSettingsRef());
     if (!simple)
-        addQueryTreeRewritePasses(manager);
+        addQueryTreeRewritePasses(manager, only_analyze);
 
     /// Even comparisons of columns to constants can be redundant or contradict one another.
     if (!simple || query->hasWhere())
@@ -496,7 +502,7 @@ void addQueryTreePasses(
     addQueryTreeResolvePasses(
         manager, only_analyze, positional_arguments_already_resolved, std::move(replaced_storage),
         view_source_in_subqueries, allow_compound_table_identifier_qualification, header_must_not_change);
-    addQueryTreeOptimizationPasses(manager, nullptr);
+    addQueryTreeOptimizationPasses(manager, nullptr, only_analyze);
 }
 
 }
