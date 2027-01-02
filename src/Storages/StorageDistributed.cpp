@@ -2511,6 +2511,15 @@ void StorageDistributed::checkTableCanBeRenamed(const StorageID & new_name) cons
     if (getStorageID().hasUUID() && new_name.hasUUID())
         return;
 
+    /// Only replica recovery takes a table out of a Replicated database: it moves a table that differs from Keeper
+    /// to an Ordinary database, holding the exclusive table lock.
+    if (getStorageID().hasUUID())
+    {
+        const auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name);
+        if (database && database->getEngineName() == "Replicated")
+            return;
+    }
+
     /// The Ordinary-to-Atomic conversion assigns a UUID to each table and runs during startup.
     /// Requiring the acquired UUID keeps a startup script renaming within Ordinary out of the
     /// exemption, since startup scripts also run before the server is completely started.
@@ -2567,8 +2576,8 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
 
 void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
 {
-    /// Only reached when nothing else uses the table: `ATTACH ... FROM` under the exclusive table
-    /// lock, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
+    /// Only reached when nothing else uses the table: `ATTACH ... FROM` or Replicated database recovery under the
+    /// exclusive table lock, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
     /// were created from the old directory, and their pending files are absolute paths into it,
     /// so stop them before the move (the files stay on disk) and recreate them from the new
     /// directory afterwards, instead of repointing them.
