@@ -3463,6 +3463,8 @@ Since version 27.1, a codec that is applicable only to some data types, such as 
 
 Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check. For `TTL ... RECOMPRESS`, enabling `allow_suspicious_ttl_expressions` also skips it, together with the other checks of the TTL expression.
 
+`T64` needs the data type of the column to compress, like `PCO`. So `allow_suspicious_codecs` does not allow it in `default_compression_codec` or in `TTL ... RECOMPRESS CODEC(...)`. Since version 27.1, `T64` is also rejected in `marks_compression_codec` and `primary_key_compression_codec`.
+
 ## Related content {#related-content}
 
 - Blog: [Optimizing ClickHouse with Schemas and Codecs](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema)

@@ -3274,7 +3274,7 @@ alternatives must be applicable to any data type, and lossy codecs are not allow
 Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is
 rejected here unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
 `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte.
-Enabling `allow_suspicious_codecs` skips this check.
+Enabling `allow_suspicious_codecs` skips this check, except for `T64`, which cannot compress without the data type.
 
 Default value: an empty string (not defined).
 )", 0, \

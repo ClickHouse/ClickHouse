@@ -6,6 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A codec applicable only to some data types (`FPC`) as the `<merge_tree>` config default `default_compression_codec`:
 # CREATE rejects it, in both syntaxes, but a table that uses it without storing it still loads at startup.
+# A start of `clickhouse-local` is slow in a sanitizer build, so all cases share three starts.
 
 dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$dir"
@@ -16,24 +17,17 @@ function local_with_fpc_default()
     $CLICKHOUSE_LOCAL --path "$dir" "$@" -- --merge_tree.default_compression_codec=FPC
 }
 
-local_with_fpc_default --allow_suspicious_codecs 0 --query "CREATE TABLE t (f Float64) ENGINE = MergeTree ORDER BY tuple()" 2>&1 \
-    | grep -o -m1 'BAD_ARGUMENTS'
-local_with_fpc_default --allow_suspicious_codecs 1 --query "CREATE TABLE t (f Float64) ENGINE = MergeTree ORDER BY tuple()"
-local_with_fpc_default --query "INSERT INTO t SELECT number / 4 FROM numbers(1000)"
-local_with_fpc_default --query "SELECT count(), sum(f) FROM t"
-local_with_fpc_default --query "SELECT default_compression_codec FROM system.parts WHERE database = 'default' AND table = 't' AND active"
-
-# The legacy syntax takes the config default as well.
-local_with_fpc_default --allow_suspicious_codecs 0 --allow_deprecated_syntax_for_merge_tree 1 \
-    --query "CREATE TABLE legacy (d Date, s String) ENGINE = MergeTree(d, d, 8192)" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
-local_with_fpc_default --allow_suspicious_codecs 1 --allow_deprecated_syntax_for_merge_tree 1 \
-    --query "CREATE TABLE legacy (d Date, s String) ENGINE = MergeTree(d, d, 8192)"
-local_with_fpc_default --query "SELECT count() FROM legacy"
-
 # A refresh of a refreshable materialized view recreates its target from the stored definition. Tables stored with
 # such a codec as the config default, an explicit default or a TTL recompression codec, or with a codec that needed
 # a setting at CREATE, are refreshed after a restart.
-local_with_fpc_default --allow_suspicious_codecs 1 --enable_t64_codec_mask_variants 1 --multiquery --query "
+local_with_fpc_default --multiquery --query "
+    SET allow_suspicious_codecs = 0, allow_deprecated_syntax_for_merge_tree = 1;
+    CREATE TABLE t (f Float64) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+    CREATE TABLE legacy (d Date, s String) ENGINE = MergeTree(d, d, 8192); -- { serverError BAD_ARGUMENTS }
+
+    SET allow_suspicious_codecs = 1, allow_suspicious_ttl_expressions = 1, enable_t64_codec_mask_variants = 1;
+    CREATE TABLE t (f Float64) ENGINE = MergeTree ORDER BY tuple();
+    CREATE TABLE legacy (d Date, s String) ENGINE = MergeTree(d, d, 8192);
     CREATE DATABASE rmv ENGINE = Atomic;
     CREATE TABLE rmv.config_default (f Float64) ENGINE = MergeTree ORDER BY tuple();
     CREATE TABLE rmv.explicit_default (f Float64) ENGINE = MergeTree ORDER BY tuple() SETTINGS default_compression_codec = 'FPC';
@@ -56,17 +50,39 @@ local_with_fpc_default --allow_suspicious_codecs 1 --enable_t64_codec_mask_varia
     INSERT INTO rmv.explicit_default VALUES (11);
     INSERT INTO rmv.ttl VALUES ('2100-01-01', 11);
     INSERT INTO rmv.gated VALUES (11);"
+
+refreshes=""
 for table in config_default explicit_default ttl gated
 do
-    local_with_fpc_default --multiquery --query "
+    refreshes+="
         SYSTEM REFRESH VIEW rmv.${table}_mv;
         SYSTEM WAIT VIEW rmv.${table}_mv;
         SELECT '${table}', count() FROM rmv.${table};
         SELECT default_compression_codec FROM system.parts WHERE database = 'rmv' AND table = '${table}' AND active;"
 done
-local_with_fpc_default --query "SELECT engine_full LIKE '%RECOMPRESS CODEC(T64, LZ4)%' FROM system.tables WHERE database = 'rmv' AND name = 'ttl'"
-# The query of the view is still checked against the settings of the refresh.
-local_with_fpc_default --multiquery --query "SYSTEM REFRESH VIEW rmv.ratio_mv; SYSTEM WAIT VIEW rmv.ratio_mv;" 2>&1 \
-    | grep -o -m1 'enable_t64_codec_mask_variants'
+# The query of a view (`ratio_mv`) is still checked against the settings of the refresh.
+local_with_fpc_default --multiquery --query "
+    INSERT INTO t SELECT number / 4 FROM numbers(1000);
+    SELECT count(), sum(f) FROM t;
+    SELECT default_compression_codec FROM system.parts WHERE database = 'default' AND table = 't' AND active;
+    SELECT count() FROM legacy;
+    ${refreshes}
+    SELECT engine_full LIKE '%RECOMPRESS CODEC(T64, LZ4)%' FROM system.tables WHERE database = 'rmv' AND name = 'ttl';
+    SYSTEM REFRESH VIEW rmv.ratio_mv;
+    SYSTEM WAIT VIEW rmv.ratio_mv; -- { serverError REFRESH_FAILED }
+    SELECT extract(exception, 'enable_t64_codec_mask_variants') FROM system.view_refreshes WHERE database = 'rmv' AND view = 'ratio_mv';"
+
+# `T64` cannot compress without a data type, so as the config default of the marks codec it is rejected at CREATE. The tables
+# that take it from the config still load, a refresh still recreates its target, and a backup of such a table is restored.
+$CLICKHOUSE_LOCAL --path "$dir" --multiquery --query "
+    SYSTEM REFRESH VIEW rmv.gated_mv;
+    SYSTEM WAIT VIEW rmv.gated_mv;
+    SELECT count() FROM rmv.gated;
+    BACKUP TABLE t TO Memory('b') FORMAT Null;
+    RESTORE TABLE t AS restored FROM Memory('b') FORMAT Null;
+    SELECT 'restored', count() FROM restored;
+    SET allow_suspicious_codecs = 1;
+    CREATE TABLE t64_marks (x UInt64) ENGINE = MergeTree ORDER BY x; -- { serverError BAD_ARGUMENTS }
+" -- --merge_tree.marks_compression_codec=T64 --merge_tree.compress_marks=0
 
 rm -rf "$dir"

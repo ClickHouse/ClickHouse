@@ -121,7 +121,8 @@ public:
     /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form.
     /// With `reject_type_specific_codecs`, a codec applicable only to some data types is rejected unless `allow_suspicious_codecs` is set.
     void validateCodecString(
-        const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs) const;
+        const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs,
+        bool reject_codecs_requiring_column_type = true) const;
 
     /// Get codec by AST and possible column_type. Some codecs can use
     /// information about type to improve inner settings, but every codec should
@@ -225,13 +226,13 @@ private:
 
     ASTPtr validateCodecAndGetPreprocessedASTImpl(
         const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-        bool reject_type_specific_codecs) const;
+        bool reject_type_specific_codecs, bool reject_codecs_requiring_column_type) const;
 
     /// Validates `FirstApplicable` in the codec chain `ast`: every alternative must be a valid codec by itself, and
     /// the chain resolved for every substream of `column_type` (or for no type) must pass the usual validation.
     void validateCodecWithFirstApplicable(
         const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-        bool reject_type_specific_codecs) const;
+        bool reject_type_specific_codecs, bool reject_codecs_requiring_column_type) const;
 
     /// Validates an alternative of `FirstApplicable` by itself, without a data type. With `reject_lossy`, throws if it
     /// has a lossy codec: where the data type is unknown, the combinator is selected again for the type of every column,

@@ -841,6 +841,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// metadata transaction, so neither `mode` nor `is_ddl_replay` can tell it apart from user input.
     const bool is_stored_definition = args.getLocalContext()->isRecoveryFromStoredMetadata();
 
+    /// A refresh of a materialized view (a context with a parent table) re-creates its target from the stored definition.
+    const bool is_recreated_definition
+        = is_ddl_replay || is_stored_definition || args.getLocalContext()->getParentTable().has_value();
+
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Columns inferred from ZooKeeper describe an already existing table,
     /// so a new replica of a table predating this check still starts.
@@ -1092,7 +1096,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         if (args.storage_def->ttl_table)
         {
             metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
-                args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
+                args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode,
+                /*trust_recompression_codec=*/ is_recreated_definition);
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
@@ -1374,11 +1379,14 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         {
             if (codec.empty())
                 return;
-            /// A config default that existing tables already use keeps loading, even if it is applicable only to some data types.
+            /// A config default that existing tables already use keeps loading, even if it is applicable only to some data types
+            /// or needs the column type to compress.
             if (is_fresh_definition || !is_stored_in_definition(name))
                 CompressionCodecFactory::instance().validateCodecString(
                     codec, CodecValidationSettings(local_settings),
-                    /*reject_type_specific_codecs=*/ is_fresh_definition && name == "default_compression_codec");
+                    /*reject_type_specific_codecs=*/ is_fresh_definition && name == "default_compression_codec",
+                    /*reject_codecs_requiring_column_type=*/ is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE
+                        && !is_recreated_definition);
         };
 
         validate_codec_setting("marks_compression_codec", (*storage_settings)[MergeTreeSetting::marks_compression_codec].value);
