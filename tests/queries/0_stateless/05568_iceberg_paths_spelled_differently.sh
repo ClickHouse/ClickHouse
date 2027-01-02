@@ -65,12 +65,14 @@ for s in m['snapshots']:
 "
 local_query "SELECT x FROM icebergLocal('b/warehouse/db/t') ORDER BY x"
 
-# Another storage is read where the path names it, so the read fails on the missing bucket.
+# Another storage is read where the path names it, so the read fails on the missing bucket. The storage is the local
+# object storage of the tests, not AWS S3: retries of requests to an unreachable endpoint, or signed with a shifted
+# clock (the `clock offset` CI job), would outlast the test.
 echo "a path in another storage"
 edit_metadata d "
 m['location'] = 'file:///src/warehouse/db/t'
 for s in m['snapshots']:
-    s['manifest-list'] = 's3://bucket/x/' + s['manifest-list'].rsplit('/', 1)[1]
+    s['manifest-list'] = 'http://localhost:11111/missing-bucket-05568/x/' + s['manifest-list'].rsplit('/', 1)[1]
 "
 local_query "SELECT x FROM icebergLocal('d/warehouse/db/t')" 2>&1 | grep -qE '^Code: [0-9]+' && echo "error"
 
