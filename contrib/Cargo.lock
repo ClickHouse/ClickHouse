@@ -13,7 +13,12 @@ dependencies = [
 name = "_ch_rust_delta_kernel"
 version = "0.1.0"
 dependencies = [
+ "delta_kernel",
+ "delta_kernel_default_engine",
  "delta_kernel_ffi",
+ "humantime",
+ "reqwest",
+ "url",
 ]
 
 [[package]]

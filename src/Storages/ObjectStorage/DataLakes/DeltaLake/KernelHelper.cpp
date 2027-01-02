@@ -15,6 +15,7 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/RemoteHostFilter.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
@@ -41,11 +42,29 @@
 #include <azure/identity/managed_identity_credential.hpp>
 #endif
 
+extern "C" bool ch_delta_kernel_restrict_requests();
+extern "C" bool ch_delta_kernel_is_url_allowed(const char * url, size_t url_len) noexcept;
+
+/// Called from Rust, so no exception may escape: a URL that cannot be checked is refused.
+extern "C" bool ch_delta_kernel_is_url_allowed(const char * url, size_t url_len) noexcept
+{
+    try
+    {
+        const auto & filter = DB::Context::getGlobalContextInstance()->getRemoteHostFilter();
+        return filter.checkURL(Poco::URI(std::string(url, url_len)), /* throw_on_error = */ false);
+    }
+    catch (...)
+    {
+        DB::tryLogCurrentException("DeltaLake");
+        return false;
+    }
+}
 
 namespace DB::ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DB::S3AuthSetting
@@ -64,6 +83,13 @@ namespace DeltaLake
 
 namespace
 {
+
+void restrictKernelRequests()
+{
+    static const bool restricted = ch_delta_kernel_restrict_requests();
+    if (!restricted)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Failed to restrict the HTTP requests of delta-kernel-rs");
+}
 
 /// RAII guard that frees an engine builder unless released.
 /// `::builder_build` consumes the builder on success; if configuring the builder throws before
@@ -254,6 +280,7 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
+        restrictKernelRequests();
         /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
         /// the headers of the client against the current `http_forbid_headers`.
         const auto client = object_storage->getS3StorageClient();
@@ -634,6 +661,7 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
+        restrictKernelRequests();
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
@@ -739,6 +767,7 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
+        restrictKernelRequests();
         return KernelUtils::unwrapResult(
             ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
