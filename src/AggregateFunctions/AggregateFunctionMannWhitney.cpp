@@ -138,6 +138,7 @@ class AggregateFunctionMannWhitney final:
     public IAggregateFunctionDataHelper<MannWhitneyData, AggregateFunctionMannWhitney>
 {
 private:
+    SampleIndexReader sample_index;
     using Alternative = typename MannWhitneyData::Alternative;
     Alternative alternative;
     bool continuity_correction{true};
@@ -145,6 +146,7 @@ private:
 public:
     explicit AggregateFunctionMannWhitney(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<MannWhitneyData, AggregateFunctionMannWhitney> ({arguments}, params, createResultType())
+        , sample_index(arguments[1])
     {
         if (params.size() > 2)
             throw Exception(ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION, "Aggregate function {} require two parameter or less", getName());
@@ -220,7 +222,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         Float64 value = columns[0]->getFloat64(row_num);
-        bool is_second = columns[1]->getUInt(row_num);
+        const bool is_second = sample_index.isSecondSample(*columns[1], row_num);
 
         if (is_second)
             data(place).addY(value, arena);
