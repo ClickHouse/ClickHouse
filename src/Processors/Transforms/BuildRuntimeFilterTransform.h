@@ -25,7 +25,9 @@ public:
         String filter_key_,
         size_t filters_to_merge_,
         const RuntimeFilterBuildOptions & build_options_,
-        ContextPtr query_context_);
+        ContextPtr query_context_,
+        /// The same for all the streams of a filter with `bound_bloom_filter_build`.
+        RuntimeBloomFilterSaturationPtr bloom_filter_saturation_ = nullptr);
 
     String getName() const override { return "BuildRuntimeFilterTransform"; }
 

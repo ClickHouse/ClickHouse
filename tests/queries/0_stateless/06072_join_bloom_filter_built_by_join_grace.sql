@@ -68,7 +68,8 @@ SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grac
 
 -- The join builds the filter of `k`, the first key of the `ON` clause, and takes over only that column, so `k2` keeps a
 -- working stream Bloom filter: a disabled one would print `disabled`. Without `forced`, the planner keeps both stream filters,
--- because 64 KiB hold the 20,100 build keys of either column.
+-- because 64 KiB hold the 20,100 build keys of either column. The filter on the tuple of both keys
+-- (`join_runtime_filter_on_composite_key`) is a third stream filter, so it is disabled here.
 SELECT '-- the key column that the join does not build keeps its stream filter';
 SELECT extract(explain, 'Runtime filter \\(([^,:]+)') AS kind
 FROM
@@ -77,7 +78,7 @@ FROM
     SELECT count(), sum(cityHash64(p.m, b.v))
     FROM join_bloom_grace_probe AS p
     INNER JOIN join_bloom_grace_build AS b ON p.k = b.k AND p.k2 = b.k2
-    SETTINGS join_runtime_bloom_filter_built_by_join = 'forced', join_runtime_bloom_filter_bytes = 65536
+    SETTINGS join_runtime_bloom_filter_built_by_join = 'forced', join_runtime_bloom_filter_bytes = 65536, join_runtime_filter_on_composite_key = 0
 )
 WHERE explain LIKE '%Runtime filter (%'
 ORDER BY kind;
