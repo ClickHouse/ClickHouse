@@ -9,7 +9,9 @@ doc_type: 'guide'
 
 import SelfManaged from '/snippets/_self_managed_only_automated.mdx';
 
-<SelfManaged />
+<Note>
+  This page isn't applicable to [ClickHouse Cloud](https://clickhouse.com/cloud). The procedure documented here is automated in ClickHouse Cloud services. To run ClickHouse without managing Keeper, [get started free](https://clickhouse.cloud/signUp?loc=docs-selfhost-pilot-keeper).
+</Note>
 
 ClickHouse Keeper provides the coordination system for data [replication](/reference/engines/table-engines/mergetree-family/replication) and [distributed DDL](/reference/statements/distributed-ddl) queries execution. ClickHouse Keeper is compatible with ZooKeeper.
 
@@ -865,13 +867,11 @@ This guide provides simple and minimal settings to configure ClickHouse Keeper w
         <server_id>1</server_id>
         <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
         <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
-
         <coordination_settings>
             <operation_timeout_ms>10000</operation_timeout_ms>
             <session_timeout_ms>30000</session_timeout_ms>
             <raft_logs_level>warning</raft_logs_level>
         </coordination_settings>
-
         <raft_configuration>
             <server>
                 <id>1</id>
@@ -891,7 +891,6 @@ This guide provides simple and minimal settings to configure ClickHouse Keeper w
         </raft_configuration>
     </keeper_server>
     ```
-
     These are the basic settings used above:
 
     |Parameter |Description                   |Example              |
@@ -1043,18 +1042,14 @@ This guide provides simple and minimal settings to configure ClickHouse Keeper w
     SELECT *
     FROM db1.table1
     ```
-
     ```response
     Query id: 7ef1edbc-df25-462b-a9d4-3fe6f9cb0b6d
-
     ┌─id─┬─column1─┐
     │  1 │ abc     │
     │  2 │ def     │
     └────┴─────────┘
-
     2 rows in set. Elapsed: 0.006 sec.
     ```
-
     On `chnode2`:
 6.
     ```sql
@@ -1064,7 +1059,6 @@ This guide provides simple and minimal settings to configure ClickHouse Keeper w
 
     ```response
     Query id: c43763cc-c69c-4bcc-afbe-50e764adfcbf
-
     ┌─id─┬─column1─┐
     │  3 │ ghi     │
     │  4 │ jkl     │
@@ -1085,10 +1079,8 @@ This guide provides simple and minimal settings to configure ClickHouse Keeper w
     SELECT *
     FROM db1.dist_table
     ```
-
     ```response
     Query id: 495bffa0-f849-4a0c-aeea-d7115a54747a
-
     ┌─id─┬─column1─┐
     │  1 │ abc     │
     │  2 │ def     │
@@ -1097,7 +1089,6 @@ This guide provides simple and minimal settings to configure ClickHouse Keeper w
     │  3 │ ghi     │
     │  4 │ jkl     │
     └────┴─────────┘
-
     4 rows in set. Elapsed: 0.018 sec.
     ```
 
