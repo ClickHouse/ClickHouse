@@ -682,7 +682,7 @@ FilesPtr makeFilesOfS3([[maybe_unused]] const String & url, [[maybe_unused]] con
         /// The hosts that the server allows, and the name of the bucket.
         configuration->check(context);
 
-        object_storage = configuration->createObjectStorage(context, /* is_readonly */ true, std::nullopt);
+        object_storage = configuration->createObjectStorage(context, /* is_readonly */ true, /* credentials_provider */ nullptr);
         key_prefix = configuration->getRawPath().path;
     }
     catch (Exception & e)
