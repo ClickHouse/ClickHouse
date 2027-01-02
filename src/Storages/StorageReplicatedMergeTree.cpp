@@ -250,6 +250,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_replicated_sends_network_bandwidth;
     extern const MergeTreeSettingsUInt64 merge_selecting_sleep_ms;
     extern const MergeTreeSettingsFloat merge_selecting_sleep_slowdown_factor;
+    extern const MergeTreeSettingsUInt64 replicated_merge_selecting_partitions_batch_size;
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsUInt64 min_relative_delay_to_measure;
@@ -4674,6 +4675,32 @@ bool StorageReplicatedMergeTree::partIsAssignedToBackgroundOperation(const DataP
     return queue.isVirtualPart(part);
 }
 
+PartitionIdsHint StorageReplicatedMergeTree::pickMergeSelectingPartitionsBatch(size_t batch_size)
+{
+    /// Called under merge_selecting_mutex.
+    /// Rebuild the round-robin ring when it is exhausted (a full pass completed) or empty, so that
+    /// partitions created since the last pass are picked up and removed ones fall out.
+    if (merge_selecting_partitions_pos >= merge_selecting_partitions_ring.size())
+    {
+        auto partition_ids = getAllPartitionIds();
+        merge_selecting_partitions_ring.assign(partition_ids.begin(), partition_ids.end());
+        std::sort(merge_selecting_partitions_ring.begin(), merge_selecting_partitions_ring.end());
+        merge_selecting_partitions_pos = 0;
+        merge_selecting_mutations_checked_in_pass = false;
+    }
+
+    PartitionIdsHint batch;
+    const size_t remaining = merge_selecting_partitions_ring.size() - merge_selecting_partitions_pos;
+    const size_t count = std::min<size_t>(batch_size, remaining);
+    for (size_t i = 0; i < count; ++i)
+    {
+        batch.insert(merge_selecting_partitions_ring[merge_selecting_partitions_pos]);
+        ++merge_selecting_partitions_pos;
+    }
+
+    return batch;
+}
+
 static bool hasUncommittedUpdate(const CommittingBlocksSet & committing_blocks, Int64 min_block, Int64 max_block)
 {
     for (auto it = committing_blocks.upper_bound(min_block); it != committing_blocks.end() && it->number < max_block; ++it)
@@ -4703,6 +4730,10 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
         NeedRetry,
         Limited,
         CannotSelect,
+        /// Nothing was selected in the current batch of partitions, but the round-robin pass over
+        /// partitions is not complete yet (`replicated_merge_selecting_partitions_batch_size`).
+        /// The next batch is examined right away, and the idle backoff applies only once a whole pass found nothing.
+        ContinuePartitionsPass,
     };
 
     queue.clearPartsPostponeReasons();
@@ -4768,9 +4799,26 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             future_merged_part->uuid = UUIDHelpers::generateV4();
 
         bool can_assign_merge = max_source_parts_bytes_for_merge > 0;
+        bool partitions_pass_incomplete = false;
+        bool partitions_batch_picked = false;
         PartitionIdsHint partitions_to_merge_in;
         if (can_assign_merge)
         {
+            /// When partition-batch selection is enabled, bound the discovery scan to a round-robin
+            /// batch of partitions instead of examining all of them. Forced whole-partition merges rely
+            /// on statistics gathered from all partitions, so keep full discovery when they are enabled.
+            const UInt64 partitions_batch_size = (*storage_settings_ptr)[MergeTreeSetting::replicated_merge_selecting_partitions_batch_size];
+            const bool use_partitions_batch = partitions_batch_size > 0
+                && !(*storage_settings_ptr)[MergeTreeSetting::min_age_to_force_merge_on_partition_only];
+
+            std::optional<PartitionIdsHint> partitions_batch;
+            if (use_partitions_batch)
+            {
+                partitions_batch = pickMergeSelectingPartitionsBatch(partitions_batch_size);
+                partitions_batch_picked = true;
+                partitions_pass_incomplete = merge_selecting_partitions_pos < merge_selecting_partitions_ring.size();
+            }
+
             auto local_merge_pred = std::make_shared<ReplicatedMergeTreeLocalMergePredicate>(queue);
             partitions_to_merge_in = merger_mutator.getPartitionsThatMayBeMerged(
                 std::make_shared<ReplicatedMergeTreePartsCollector>(*this, local_merge_pred),
@@ -4781,7 +4829,8 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     /*aggressive_=*/false,
                     /*range_filter_=*/nullptr,
                     /*storage_id_=*/getStorageID()
-                ));
+                ),
+                partitions_batch);
 
             if (partitions_to_merge_in.empty())
                 can_assign_merge = false;
@@ -4865,10 +4914,21 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 (*storage_settings_ptr)[MergeTreeSetting::max_replicated_mutations_in_queue].value,
                 max_source_part_bytes_for_mutation_log_comment);
             queue.addPartsPostponeReasons(PostponeReasons::ALL_PARTS_KEY, PostponeReasons::NO_FREE_THREADS);
+
+            /// This limit only prevents assigning mutations, while merges in the remaining
+            /// partitions of the round-robin pass may still be possible: examine the next batch right away.
+            if (partitions_pass_incomplete)
+                return AttemptStatus::ContinuePartitionsPass;
+
             return AttemptStatus::Limited;
         }
 
-        if (queue.countMutations() > 0)
+        /// The search for parts to mutate is table-wide: it does not depend on the batch of partitions. When it has
+        /// already found nothing to assign during the current round-robin pass, do not repeat it (with its scan of
+        /// all parts and its Keeper requests) for every batch of the pass, e.g. for a table retaining finished mutations.
+        /// It runs again in the next pass, or in the next batch if it has assigned a mutation in this one.
+        const bool skip_mutations_in_batch = partitions_batch_picked && merge_selecting_mutations_checked_in_pass;
+        if (!skip_mutations_in_batch && queue.countMutations() > 0)
         {
             /// We don't need the list of committing blocks to choose a part to mutate
             if (!merge_predicate)
@@ -4935,6 +4995,12 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             }
         }
 
+        if (partitions_batch_picked)
+            merge_selecting_mutations_checked_in_pass = true;
+
+        if (partitions_pass_incomplete)
+            return AttemptStatus::ContinuePartitionsPass;
+
         return AttemptStatus::CannotSelect;
     };
 
@@ -4959,7 +5025,7 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
         (*storage_settings_ptr)[MergeTreeSetting::merge_selecting_sleep_ms],
         (*storage_settings_ptr)[MergeTreeSetting::max_merge_selecting_sleep_ms]);
 
-    if (result == AttemptStatus::EntryCreated)
+    if (result == AttemptStatus::EntryCreated || result == AttemptStatus::ContinuePartitionsPass)
         merge_selecting_task->schedule();
     else
     {
