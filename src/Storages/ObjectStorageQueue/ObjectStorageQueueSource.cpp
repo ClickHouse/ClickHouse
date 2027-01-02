@@ -120,6 +120,14 @@ void insertIntoDomainEntry(Map & map, const typename Map::key_type & domain, Ins
     map.emplace(domain, std::move(entry));
 }
 
+/// Whether the entry of `domain` in a per-domain map of ordered paths has a path smaller than `path`.
+template <typename Map>
+bool hasSmallerPathInDomain(const Map & map, const typename Map::key_type & domain, const std::string & path)
+{
+    const auto it = map.find(domain);
+    return it != map.end() && !it->second.empty() && *it->second.begin() < path;
+}
+
 }
 
 ObjectStorageQueueSource::ObjectStorageQueueObjectInfo::ObjectStorageQueueObjectInfo(
@@ -931,8 +939,15 @@ ObjectInfos ObjectStorageQueueSource::FileIterator::takeDueForeignProcessingRech
         bool take = is_due[i];
         if (take && !smallest_not_due_per_domain.empty())
         {
-            const auto it = smallest_not_due_per_domain.find(getOrderingDomain(path));
-            take = it == smallest_not_due_per_domain.end() || path < it->second;
+            const auto is_before_not_due = [&](const OrderingDomain & domain)
+            {
+                const auto it = smallest_not_due_per_domain.find(domain);
+                return it == smallest_not_due_per_domain.end() || path < it->second;
+            };
+            /// A file of a partition is also ordered behind the files without a partition key, see `OrderingDomain`.
+            const auto domain = getOrderingDomain(path);
+            const auto shared_domain = getSharedPointerDomain(domain);
+            take = is_before_not_due(domain) && (!shared_domain || is_before_not_due(*shared_domain));
         }
         if (!take)
             continue;
@@ -1078,9 +1093,22 @@ ObjectStorageQueueSource::FileIterator::takeForeignProcessingRechecksToInherit()
     /// The files of other domains are not inherited: the next listing pass rechecks them in order.
     /// The inherited replays become foreign-processing rechecks in the next iterator, so the
     /// domains are inherited whole only while they fit into `max_foreign_processing_rechecks`.
+    /// A partition is ordered behind the files without a partition key of its bucket as well (see
+    /// `OrderingDomain`), so it is inherited only if that domain satisfies the same conditions and,
+    /// if it has pending rechecks, is inherited too.
     std::unordered_set<std::string> pending_paths;
     for (const auto & pending : foreign_processing_files_to_recheck)
         pending_paths.insert(pending.object->getPath());
+
+    const auto is_inheritable = [&](const OrderingDomain & domain) TSA_REQUIRES(next_mutex)
+    {
+        const auto held = foreign_held_files_per_domain.find(domain);
+        if (held != foreign_held_files_per_domain.end()
+            && !std::ranges::all_of(held->second, [&](const std::string & path) { return pending_paths.contains(path); }))
+            return false;
+        return !blocked_files_per_domain.contains(domain) && !dropped_blocked_files_per_domain.contains(domain)
+            && !in_flight_replays_per_domain.contains(domain) && !unresolved_set_processing_per_domain.contains(domain);
+    };
 
     std::map<OrderingDomain, std::optional<size_t>> inheritable_count_per_domain;
     for (const auto & pending : foreign_processing_files_to_recheck)
@@ -1089,12 +1117,8 @@ ObjectStorageQueueSource::FileIterator::takeForeignProcessingRechecksToInherit()
         auto [it, inserted] = inheritable_count_per_domain.try_emplace(domain, 0);
         if (inserted)
         {
-            const auto held = foreign_held_files_per_domain.find(domain);
-            if (held != foreign_held_files_per_domain.end()
-                && !std::ranges::all_of(held->second, [&](const std::string & path) { return pending_paths.contains(path); }))
-                it->second.reset();
-            if (blocked_files_per_domain.contains(domain) || dropped_blocked_files_per_domain.contains(domain)
-                || in_flight_replays_per_domain.contains(domain) || unresolved_set_processing_per_domain.contains(domain))
+            const auto shared_domain = getSharedPointerDomain(domain);
+            if (!is_inheritable(domain) || (shared_domain && !is_inheritable(*shared_domain)))
                 it->second.reset();
         }
 
@@ -1102,11 +1126,21 @@ ObjectStorageQueueSource::FileIterator::takeForeignProcessingRechecksToInherit()
             ++*it->second;
     }
 
+    /// The map is ordered, so the domain without a partition key of a bucket is decided before its partitions.
     size_t inherited_count = 0;
     for (auto & [domain, count] : inheritable_count_per_domain)
     {
         if (!count)
             continue;
+        if (const auto shared_domain = getSharedPointerDomain(domain))
+        {
+            const auto shared = inheritable_count_per_domain.find(*shared_domain);
+            if (shared != inheritable_count_per_domain.end() && !shared->second)
+            {
+                count.reset();
+                continue;
+            }
+        }
         if (inherited_count + *count > max_foreign_processing_rechecks)
             count.reset();
         else
@@ -1201,13 +1235,26 @@ std::optional<time_t> ObjectStorageQueueSource::FileIterator::earliestForeignPro
         deadlines_per_domain[getOrderingDomain(pending.object->getPath())].emplace_back(
             pending.object->getPath(), getRecheckDeadline(pending, ttl_sec));
 
-    std::optional<time_t> earliest;
     for (auto & [domain, deadlines] : deadlines_per_domain)
-    {
         std::ranges::sort(deadlines);
+
+    std::optional<time_t> earliest;
+    for (const auto & [domain, deadlines] : deadlines_per_domain)
+    {
+        /// A file of a partition is also taken only after the smaller pending files without
+        /// a partition key of its bucket are due, see `OrderingDomain`.
+        const std::vector<std::pair<std::string, time_t>> * shared_deadlines = nullptr;
+        if (const auto shared_domain = getSharedPointerDomain(domain))
+            if (const auto shared = deadlines_per_domain.find(*shared_domain); shared != deadlines_per_domain.end())
+                shared_deadlines = &shared->second;
+
         time_t actionable_time = std::numeric_limits<time_t>::min();
+        size_t shared_pos = 0;
         for (const auto & [path, deadline] : deadlines)
         {
+            if (shared_deadlines)
+                for (; shared_pos < shared_deadlines->size() && (*shared_deadlines)[shared_pos].first < path; ++shared_pos)
+                    actionable_time = std::max(actionable_time, (*shared_deadlines)[shared_pos].second);
             actionable_time = std::max(actionable_time, deadline);
             if (!earliest.has_value() || actionable_time < *earliest)
                 earliest = actionable_time;
@@ -1284,6 +1331,15 @@ ObjectStorageQueueSource::FileIterator::getOrderingDomain(const std::string & pa
               path, buckets_num, metadata->getBucketingMode(), metadata->getPartitioningMode(), metadata->getFilenameParser())
         : 0;
     return {bucket, ObjectStorageQueueOrderedFileMetadata::getPartitionKeyForPath(path, metadata->getPartitioningMode(), metadata->getFilenameParser())};
+}
+
+std::optional<ObjectStorageQueueSource::FileIterator::OrderingDomain>
+ObjectStorageQueueSource::FileIterator::getSharedPointerDomain(const OrderingDomain & domain) noexcept
+{
+    /// Without partitioning every domain has the empty key: it is the bucket-level pointer itself.
+    if (domain.second.empty())
+        return std::nullopt;
+    return OrderingDomain{domain.first, std::string{}};
 }
 
 void ObjectStorageQueueSource::FileIterator::recordForeignHeldFile(const std::string & path)
@@ -1426,7 +1482,11 @@ void ObjectStorageQueueSource::FileIterator::rememberBlockedFile(ObjectInfoPtr o
         return;
 
     const auto & path = object->getPath();
-    const auto domain = getOrderingDomain(path);
+    /// The file is retained under the domain whose barrier blocks it: when that barrier resolves,
+    /// `recheckBlockedFilesForDomain` replays it, and the replay checks it against both domains again.
+    /// A file which is not blocked any more (it is not expected here) is retained under its own domain,
+    /// where it blocks the later files of the domain until it is replayed with them.
+    const auto domain = findBlockingDomain(path).value_or(getOrderingDomain(path));
 
     /// This domain already dropped a smaller file: everything from that path on is blocked
     /// until a fresh listing pass lists it again, so retaining this one would only replay it
@@ -1576,10 +1636,27 @@ bool ObjectStorageQueueSource::FileIterator::isBlockedByForeignHeldFile(const st
     if (foreign_held_files_per_domain.empty() && dropped_blocked_files_per_domain.empty() && blocked_files_per_domain.empty())
         return false;
 
-    const auto domain = getOrderingDomain(path);
+    return findBlockingDomain(path).has_value();
+}
 
-    const auto it = foreign_held_files_per_domain.find(domain);
-    if (it != foreign_held_files_per_domain.end() && *it->second.begin() < path)
+std::optional<ObjectStorageQueueSource::FileIterator::OrderingDomain>
+ObjectStorageQueueSource::FileIterator::findBlockingDomain(const std::string & path)
+{
+    auto domain = getOrderingDomain(path);
+    if (isBlockedInDomain(domain, path))
+        return domain;
+
+    /// A smaller file without a partition key which is not processed yet is skipped forever
+    /// once a file of a partition of its bucket is committed past it, see `OrderingDomain`.
+    if (auto shared_domain = getSharedPointerDomain(domain); shared_domain && isBlockedInDomain(*shared_domain, path))
+        return shared_domain;
+
+    return std::nullopt;
+}
+
+bool ObjectStorageQueueSource::FileIterator::isBlockedInDomain(const OrderingDomain & domain, const std::string & path) const
+{
+    if (hasSmallerPathInDomain(foreign_held_files_per_domain, domain, path))
         return true;
 
     /// The files this pass dropped at the replay cap are not covered by it any more, so
@@ -1668,8 +1745,11 @@ bool ObjectStorageQueueSource::FileIterator::isBehindPendingReplay(const std::st
     if (mode != ObjectStorageQueueMode::ORDERED || pending_replays_per_domain.empty())
         return false;
 
-    const auto it = pending_replays_per_domain.find(getOrderingDomain(path));
-    return it != pending_replays_per_domain.end() && *it->second.begin() < path;
+    const auto domain = getOrderingDomain(path);
+    if (hasSmallerPathInDomain(pending_replays_per_domain, domain, path))
+        return true;
+    const auto shared_domain = getSharedPointerDomain(domain);
+    return shared_domain && hasSmallerPathInDomain(pending_replays_per_domain, *shared_domain, path);
 }
 
 void ObjectStorageQueueSource::FileIterator::forgetInFlightReplay(const std::string & path)
@@ -1689,8 +1769,11 @@ bool ObjectStorageQueueSource::FileIterator::isBehindInFlightReplay(const std::s
     if (mode != ObjectStorageQueueMode::ORDERED || in_flight_replays_per_domain.empty())
         return false;
 
-    const auto it = in_flight_replays_per_domain.find(getOrderingDomain(path));
-    return it != in_flight_replays_per_domain.end() && *it->second.begin() < path;
+    const auto domain = getOrderingDomain(path);
+    if (hasSmallerPathInDomain(in_flight_replays_per_domain, domain, path))
+        return true;
+    const auto shared_domain = getSharedPointerDomain(domain);
+    return shared_domain && hasSmallerPathInDomain(in_flight_replays_per_domain, *shared_domain, path);
 }
 
 void ObjectStorageQueueSource::FileIterator::registerUnresolvedSetProcessingOrInvalidate(const ObjectInfoPtr & object)
@@ -1788,8 +1871,11 @@ bool ObjectStorageQueueSource::FileIterator::hasSmallerUnresolvedSetProcessing(c
     if (unresolved_set_processing_per_domain.empty())
         return false;
 
-    const auto it = unresolved_set_processing_per_domain.find(getOrderingDomain(path));
-    return it != unresolved_set_processing_per_domain.end() && !it->second.empty() && *it->second.begin() < path;
+    const auto domain = getOrderingDomain(path);
+    if (hasSmallerPathInDomain(unresolved_set_processing_per_domain, domain, path))
+        return true;
+    const auto shared_domain = getSharedPointerDomain(domain);
+    return shared_domain && hasSmallerPathInDomain(unresolved_set_processing_per_domain, *shared_domain, path);
 }
 
 ObjectStorageQueueSource::FileIterator::OrderingDomainGate

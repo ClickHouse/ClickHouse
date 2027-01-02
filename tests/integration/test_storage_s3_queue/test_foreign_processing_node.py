@@ -285,6 +285,79 @@ def test_later_files_do_not_advance_past_foreign_held_file_in_ordered_mode(start
         )
 
 
+def test_partitions_do_not_advance_past_foreign_held_file_without_partition_key(started_cluster):
+    """A foreign-held file without a partition key blocks the later files of every partition.
+
+    With partitioning, a file whose name does not match `partition_regex` has no partition key:
+    it is ordered by the bucket-level `processed` pointer, and every commit of a partitioned file
+    of the bucket advances that pointer as well. So while such a file is held by a foreign
+    processor, committing a later file of a partition would declare it processed forever.
+    """
+    node = started_cluster.instances["instance"]
+
+    table_name = f"test_foreign_processing_node_partition_gap_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+
+    # `0.csv` and `a.csv` do not match the regex, `b_1.csv` is in the partition `b`.
+    files = [(f"{files_path}/0.csv", 0), (f"{files_path}/a.csv", 1), (f"{files_path}/b_1.csv", 2)]
+    generate_random_files(started_cluster, files_path, len(files), row_num=1, files=files)
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_processing_threads_num": 1,
+            "s3queue_max_processed_files_before_commit": 1,
+            "s3queue_processing_state_cache_ttl_seconds": 1,
+            "s3queue_polling_min_timeout_ms": 100,
+            "s3queue_polling_max_timeout_ms": 1000,
+        },
+        partitioning_mode="regex",
+        partition_regex=r"^(?P<p>b)_[0-9]+[.]csv$",
+        partition_component="p",
+    )
+
+    conflict_file = f"{files_path}/a.csv"
+    conflict_node = node.query(f"SELECT sipHash64('{conflict_file}')").strip()
+    zk = started_cluster.get_kazoo_client("zoo1")
+    zk.ensure_path(f"{keeper_path}/processing")
+    zk.create(f"{keeper_path}/processing/{conflict_node}", b"another processor")
+
+    try:
+        create_mv(node, table_name, dst_table_name)
+
+        def get_count():
+            return int(node.query(f"SELECT count() FROM {dst_table_name}").strip())
+
+        run_with_retry(lambda x: x == 1, get_count)
+        run_with_retry(
+            lambda x: x,
+            lambda: node.contains_in_log(
+                f"Skipping file {files_path}/b_1.csv: a smaller file of its ordering domain is processed by another processor"
+            ),
+        )
+        assert get_count() == 1
+
+        # The foreign processor released the file without committing it.
+        zk.delete(f"{keeper_path}/processing/{conflict_node}")
+
+        run_with_retry(lambda x: x == len(files), get_count)
+        assert_each_file_inserted_once(node, dst_table_name, len(files))
+    finally:
+        node.query(
+            f"""
+        DROP TABLE IF EXISTS {dst_table_name};
+        DROP TABLE IF EXISTS {table_name};
+        """
+        )
+
+
 def test_cached_state_updated_when_foreign_processor_commits(started_cluster):
     """A file committed by another processor must not stay cached as `Processing`.
 

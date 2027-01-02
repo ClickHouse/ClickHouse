@@ -186,6 +186,11 @@ public:
 
         /// Ordered mode only. An ordering domain is the scope of one `processed` pointer:
         /// a bucket, and a partition within it when partitioning is used.
+        /// The files without a partition key (an unmatched `REGEX` name, a `HIVE` path without a
+        /// partition) form the domain with the empty key. It is not independent of the partitions
+        /// of its bucket: these files are ordered by the bucket-level `processed` pointer, which every
+        /// commit of a partitioned file of the bucket advances as well. So every barrier of that domain
+        /// also blocks the later files of all partitions of the bucket, see `getSharedPointerDomain`.
         using OrderingDomain = std::pair<Bucket, std::string>;
 
         /// Ordered mode only. Later files dropped while a smaller foreign-held file
@@ -262,6 +267,15 @@ public:
         std::condition_variable set_processing_resolved_cv;
 
         [[nodiscard]] OrderingDomain getOrderingDomain(const std::string & path) const;
+        /// For the domain of a partition, the domain of the files without a partition key in the same
+        /// bucket: its barriers block the files of the partition as well, because committing a file of
+        /// the partition advances the bucket-level `processed` pointer which orders that domain.
+        /// `std::nullopt` for a domain without a partition key. Does not allocate.
+        [[nodiscard]] static std::optional<OrderingDomain> getSharedPointerDomain(const OrderingDomain & domain) noexcept;
+        /// The domain whose barrier keeps the file from being processed: its own one, or the shared
+        /// pointer domain of its bucket. `std::nullopt` if the file is not blocked.
+        std::optional<OrderingDomain> findBlockingDomain(const std::string & path) TSA_REQUIRES(next_mutex);
+        bool isBlockedInDomain(const OrderingDomain & domain, const std::string & path) const TSA_REQUIRES(next_mutex);
         void recordForeignHeldFile(const std::string & path) TSA_REQUIRES(next_mutex);
         /// Whether one more ordering barrier fits into `max_ordering_barriers`. If not, blocks
         /// the rest of the listing pass, see `ordering_barriers_overflowed`.
