@@ -2542,6 +2542,31 @@ void KeyCondition::reportOwnedLeavesAsFalse(const UpdatePartialDisjunctionResult
             update_partial_disjunction_result_fn(*element.position_in_filter_rpn, false, false);
 }
 
+std::vector<std::pair<size_t, KeyCondition>> KeyCondition::getAtomConditionsWithPositions() const
+{
+    std::vector<std::pair<size_t, KeyCondition>> res;
+    std::optional<KeyCondition> without_rpn;
+
+    for (const auto & element : rpn)
+    {
+        if (!element.position_in_filter_rpn || !isOwnedLeaf(element))
+            continue;
+
+        if (!without_rpn)
+        {
+            without_rpn.emplace(*this);
+            without_rpn->rpn.clear();
+        }
+
+        KeyCondition atom = *without_rpn;
+        atom.rpn.push_back(element);
+        if (!atom.alwaysUnknownOrTrue())
+            res.emplace_back(*element.position_in_filter_rpn, std::move(atom));
+    }
+
+    return res;
+}
+
 
 DataTypePtr getArgumentTypeOfMonotonicFunction(const IFunctionBase & func);
 
