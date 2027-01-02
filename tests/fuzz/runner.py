@@ -54,6 +54,15 @@ UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .
 # after it is its finding, not one of the UBSan reports printed before it.
 OTHER_ERROR_REPORT = re.compile(r"^==\d+==\s*ERROR: (?!UndefinedBehaviorSanitizer)")
 
+# The reports of the LOGICAL_ERRORs that a target continues after (`src/Fuzzers/LogicalErrorReporter.cpp`), collected
+# for the same reason. A report is this line with the format string, a line with the input and the stack of the throw,
+# which ends with an empty line.
+LOGICAL_ERRORS_FILE = "logical_errors.txt"
+LOGICAL_ERRORS_MINI_FILE = "logical_errors_mini.txt"
+LOGICAL_ERROR_REPORT = "LOGICAL_ERROR, the fuzzer continues: "
+LOGICAL_ERROR_FRAME = re.compile(r"^    #\d+ (0x[0-9a-f]+) \((.+)\+(0x[0-9a-f]+)\)$")
+SYMBOLIZER_TIMEOUT = 1200
+
 # The fuzzer output is only useful if somebody can read it. Keep the whole file
 # when the run produced findings, otherwise keep the head and the tail so that a
 # long run cannot upload hundreds of megabytes of libFuzzer progress lines.
@@ -164,6 +173,69 @@ def collect_ubsan_reports(output_log: Path, reports_path: Path):
         file.write("location\tstate\tcheck\tmessage\tcount\n")
         for (location, message, check, state), count in sorted(reports.items()):
             file.write(f"{location}\t{state}\t{check}\t{message}\t{count}\n")
+
+
+def collect_logical_errors(output_log: Path, reports_path: Path):
+    """Copy the reports of the LOGICAL_ERRORs that the target continued after."""
+    lines = []
+    in_report = False
+    with open(output_log, "r", encoding="utf-8", errors="replace") as file:
+        for line in file:
+            in_report = in_report or line.startswith(LOGICAL_ERROR_REPORT)
+            if in_report:
+                lines.append(line)
+                in_report = line != "\n"
+    if lines:
+        reports_path.write_text("".join(lines), encoding="utf-8")
+
+
+def symbolize_logical_errors():
+    """Symbolize the stacks in the reports of all targets at once, so that the debug info is loaded only once."""
+    reports = {
+        path: path.read_text(encoding="utf-8").splitlines()
+        for name in (LOGICAL_ERRORS_FILE, LOGICAL_ERRORS_MINI_FILE)
+        for path in Path(OUTPUT).glob(f"*.results/{name}")
+    }
+    matches = [LOGICAL_ERROR_FRAME.match(line) for lines in reports.values() for line in lines]
+    places = list(dict.fromkeys(match.group(2, 3) for match in matches if match))
+    if not places:
+        return
+    try:
+        output = subprocess.run(
+            [os.getenv("ASAN_SYMBOLIZER_PATH", "llvm-symbolizer")],
+            input="".join(f'CODE "{module}" {offset}\n' for module, offset in places),
+            stdout=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=SYMBOLIZER_TIMEOUT,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        logging.info("The LOGICAL_ERRORs are not symbolized: %s", e)
+        return
+
+    # The answer for an address: a line with the function and a line with the place in the source, first for the
+    # functions inlined there, then an empty line. The sanitizers print the places without the `./` too.
+    functions = {}
+    for place, answer in zip(places, output.split("\n\n")):
+        lines = answer.splitlines()
+        functions[place] = [
+            f"{function} {source.removeprefix('./')}" for function, source in zip(lines[::2], lines[1::2])
+        ]
+
+    for path, lines in reports.items():
+        symbolized = []
+        number = 0
+        for line in lines:
+            match = LOGICAL_ERROR_FRAME.match(line)
+            if not match:
+                symbolized.append(line)
+                number = 0
+                continue
+            for function in functions.get(match.group(2, 3), []):
+                symbolized.append(f"    #{number} {match.group(1)} in {function}")
+                number += 1
+        path.write_text("\n".join(symbolized) + "\n", encoding="utf-8")
 
 
 def write_stats(stats_path: str, stats: dict):
@@ -401,6 +473,8 @@ def run_fuzzer(fuzzer: str, timeout: int):
 
     env_common = {
         "UBSAN_OPTIONS": ":".join(filter(None, [DEFAULT_UBSAN_OPTIONS, os.environ.get("UBSAN_OPTIONS", "")])),
+        # One LOGICAL_ERROR does not hide the others. The job fails for each of them.
+        "FUZZER_CONTINUE_AFTER_LOGICAL_ERROR": "1",
     }
 
     path = Path(options_file)
@@ -563,6 +637,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         # Before `truncate_output` below can cut them out of the output.
         if Path(out_path).exists():
             collect_ubsan_reports(Path(out_path), Path(results_path) / UBSAN_REPORTS_MINI_FILE)
+            collect_logical_errors(Path(out_path), Path(results_path) / LOGICAL_ERRORS_MINI_FILE)
 
         if merge_ok:
             with open(status_path, "w", encoding="utf-8") as status:
@@ -745,6 +820,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         write_stats(f"{results_path}/stats.txt", stats)
         logging.info("Fuzzing statistics for %s: %s", fuzzer, json.dumps(stats, sort_keys=True))
         collect_ubsan_reports(output_log, Path(results_path) / UBSAN_REPORTS_FILE)
+        collect_logical_errors(output_log, Path(results_path) / LOGICAL_ERRORS_FILE)
         if read_status_line(status_path) == "OK":
             truncate_output(output_log)
 
@@ -780,6 +856,8 @@ def main():
             except Exception as exc:
                 logging.info("Thread for %s generated an exception: %s", fuzzer, exc)
                 traceback.print_exc()
+
+    symbolize_logical_errors()
 
     subprocess.check_call(f"ls -al {OUTPUT}", shell=True)
 

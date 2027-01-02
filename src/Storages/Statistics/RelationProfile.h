@@ -50,6 +50,8 @@ struct RelationProfile
 {
     UInt64 rows = 0;
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
+    /// The rows rest on a default selectivity: no statistic decided some condition of the filter.
+    bool selectivity_uses_default = false;
 };
 
 }

@@ -5,6 +5,7 @@
 #include <optional>
 #include <string_view>
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/Credentials.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
@@ -1968,6 +1969,14 @@ void TCPHandler::processTablesStatusRequest()
     for (const QualifiedTableName & table_name: request.tables)
     {
         auto resolved_id = context_to_resolve_table_names->tryResolveStorageID({table_name.database, table_name.table});
+        /// `ContextAccess::isGranted` would add every requested name to the session's `QueryPrivilegesInfo`,
+        /// which is shared between all sessions and queries, so check the access rights directly.
+        if (!is_interserver_mode
+            && (!resolved_id || !resolved_id.hasDatabase()
+                || !context_to_resolve_table_names->getAccess()->getAccessRightsWithImplicit()->isGranted(
+                AccessType::SHOW_TABLES, resolved_id.getDatabaseName(), resolved_id.getTableName())))
+            continue;
+
         StoragePtr table = DatabaseCatalog::instance().tryGetTable(resolved_id, context_to_resolve_table_names);
         if (!table)
             continue;
@@ -3115,11 +3124,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
-    /// Other servers send plans as secondary queries, also without a `secret`, so a step header mismatch in them stays
-    /// `LOGICAL_ERROR`. `query_kind` is declared by the client and is used here only to choose the error code.
-    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context),
-        /* skip_data */ false,
-        /* external_data */ !is_interserver_authenticated && query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
     state.at_packet_boundary = true;
     LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 

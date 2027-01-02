@@ -28,6 +28,7 @@ namespace DB
 {
 
 class ColumnsDescription;
+class UnionNode;
 
 /// Dump query plan
 String dumpQueryPlan(const QueryPlan & query_plan);
@@ -35,8 +36,13 @@ String dumpQueryPlan(const QueryPlan & query_plan);
 /// Dump query plan result pipeline
 String dumpQueryPipeline(const QueryPlan & query_plan);
 
-/// Build common header for UNION query
-Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUnionMode union_mode, bool use_variant_as_common_type);
+/// Build common header for UNION query.
+/// The common types are the ones that the analyzer declared for `union_node`, or are computed from the headers without it.
+Block buildCommonHeaderForUnion(
+    const SharedHeaders & queries_headers,
+    SelectUnionMode union_mode,
+    bool use_variant_as_common_type,
+    const UnionNode * union_node = nullptr);
 
 /// Add converting to common header actions if needed for each plan
 void addConvertingToCommonHeaderActionsIfNeeded(

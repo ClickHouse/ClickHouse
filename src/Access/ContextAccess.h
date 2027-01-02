@@ -32,6 +32,7 @@ struct Settings;
 struct SettingsProfilesInfo;
 class SettingsChanges;
 class AccessControl;
+struct ImplicitExpansionSettings;
 struct IAccessEntity;
 class Context;
 struct QueryPrivilegesInfo;
@@ -196,7 +197,7 @@ public:
     bool isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const;
 
     static AccessRights addImplicitAccessRights(
-        const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants = false);
+        const AccessRights & access, const ImplicitExpansionSettings & settings, bool limited_by_authentication_grants = false);
 
     ContextAccess(const AccessControl & access_control_, const Params & params_);
     ~ContextAccess();

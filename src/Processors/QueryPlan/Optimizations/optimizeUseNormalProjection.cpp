@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/FilterTransform.h>
@@ -833,7 +834,11 @@ UseProjectionsResult optimizeUseNormalProjections(
                         projection_query_info.prewhere_info->remove_prewhere_column);
                 });
         }
-        projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+        /// A distributed plan ships its steps, and a prepared source cannot be shipped.
+        if (optimization_settings.make_distributed_plan)
+            projection_reading = ReadNothingStep::create(pipe.getSharedHeader());
+        else
+            projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
         projection_replaced_with_prepared_source = true;
     }
 
@@ -852,26 +857,22 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     if (query.dag)
     {
-        /// The expression passes through the read columns that are not its inputs, after its outputs. Consume the ones
-        /// the replaced steps did not pass through (e.g. a column read only to count rows), so that their header is kept.
+        /// Read columns that are not inputs pass through after the outputs, which is not their order in the replaced header.
         const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
         const auto & read_header = *projection_reading_node.step->getOutputHeader();
         const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
-        UnorderedMapWithMemoryTracking<std::string_view, Int64> to_consume;
+        auto & outputs = query.dag->getOutputs();
         for (size_t i = 0; i < read_header.columns(); ++i)
             if (read_by.passesThrough(i))
-                ++to_consume[read_header.getByPosition(i).name];
-        for (size_t i = query.dag->getOutputs().size(); i < replaced_header.columns(); ++i)
-            --to_consume[replaced_header.getByPosition(i).name];
-        for (size_t i = 0; i < read_header.columns(); ++i)
-        {
-            const auto & column = read_header.getByPosition(i);
-            if (read_by.passesThrough(i) && to_consume[column.name] > 0)
-            {
-                query.dag->addInput(column.name, column.type);
-                --to_consume[column.name];
-            }
-        }
+                outputs.push_back(&query.dag->addInput(read_header.getByPosition(i)));
+
+        const auto positions = ActionsDAG::bindInputsByNames(outputs, replaced_header);
+        ActionsDAG::NodeRawConstPtrs ordered_outputs(replaced_header.columns());
+        for (size_t i = 0; i < outputs.size(); ++i)
+            if (positions[i])
+                ordered_outputs[*positions[i]] = outputs[i];
+        std::erase(ordered_outputs, nullptr);
+        outputs = std::move(ordered_outputs);
 
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));

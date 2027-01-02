@@ -1,5 +1,7 @@
 -- Tags: long, no-msan
--- long: 640 000 rows of JSON, and the tag keeps the randomized index_granularity at 100 or above.
+-- Random settings limits: index_granularity=(1000, None)
+-- index_granularity: every granule has a cost in every query; with 157 rows per granule the test took 632 s under TSan.
+-- long: 640 000 rows of JSON.
 -- no-msan: about 500 s under MSan against 15 s in a debug build, too close to the 600 s per-test timeout;
 -- the test still runs under ASan, UBSan and TSan.
 
@@ -8,6 +10,9 @@
 -- type, the granularity and the read settings come from the CI randomization; half of the queries pin many threads and
 -- small tasks, the other half leaves them to it. Every line prints the row count and two
 -- order-independent hashes of the result from the SHARED table and from the plain-type twin, and whether they are equal.
+
+-- By default a read task has at least 8 granules, so one thread would read a whole table of a few large granules.
+SET merge_tree_min_read_task_size = 1;
 
 DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS p;
 CREATE TABLE t (x UInt64, json JSON(SHARED a UInt64, SHARED b Int32, SHARED s String, SHARED arr Array(UInt8), SHARED n Nullable(UInt32), SHARED lc LowCardinality(String), SHARED d.x UInt64, SHARED d.y String, max_dynamic_paths = 4)) ENGINE = MergeTree ORDER BY x;

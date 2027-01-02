@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/types.h>
-#include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Common/HyperLogLogBiasEstimator.h>
 #include <Common/CompactArray.h>
@@ -158,15 +157,14 @@ private:
 };
 
 /// Returns ∑ rank_count[i] * 2^-i, i < size, rounded once to T: the sum times 2^(size - 1) is an integer below 2^(32 + size).
-/// The UInt32 counts may be unaligned (`Denominator` is packed).
 template <typename T, size_t size>
-T sumRankCountsAsInteger(const void * rank_count)
+T sumRankCountsAsInteger(const UInt32 * rank_count)
 {
     static_assert(size - 1 < 64);
     using Sum = std::conditional_t<32 + size <= 64, UInt64, unsigned __int128>;
     Sum sum = 0;
     for (size_t i = 0; i < size; ++i)
-        sum = (sum << 1) + unalignedLoad<UInt32>(static_cast<const char *>(rank_count) + i * sizeof(UInt32));
+        sum = (sum << 1) + rank_count[i];
     static constexpr T scale = static_cast<T>(1.0 / static_cast<double>(1ULL << (size - 1)));
     return static_cast<T>(sum) * scale;
 }
@@ -174,9 +172,10 @@ T sumRankCountsAsInteger(const void * rank_count)
 /// Fully-functional version of expression's denominator for HyperLogLog algorithm.
 /// Spends more space that lightweight version. Estimates will always be stable.
 /// Used when rank storage is big.
+/// Must not be packed: on s390x under QEMU, each in-place update of a misaligned count stops all threads of the process.
 template <UInt8 precision, int max_rank, typename HashValueType, typename DenominatorType, DenominatorMode denominator_mode>
 requires (details::isBigRankStore(precision)) && (denominator_mode == DenominatorMode::StableIfBig)
-class __attribute__((__packed__)) Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>
+class Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>
 {
 public:
     Denominator(DenominatorType initial_value) /// NOLINT

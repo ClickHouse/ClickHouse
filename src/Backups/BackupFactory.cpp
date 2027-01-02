@@ -80,6 +80,16 @@ void BackupFactory::checkRemoteSourcesAllowed(const BackupInfo & backup_info, Co
         context->getAccess()->checkRemoteSourcesAllowed();
 }
 
+void BackupFactory::checkNewLocator(const BackupInfo & backup_info, ContextPtr context) const
+{
+    auto it = engines.find(backup_info.backup_engine_name);
+    if (it == engines.end())
+        throw Exception(ErrorCodes::BACKUP_ENGINE_NOT_FOUND, "Not found backup engine '{}'", backup_info.backup_engine_name);
+
+    if (it->second.new_locator_check)
+        it->second.new_locator_check(backup_info, context);
+}
+
 void BackupFactory::checkSourceAccessForMetadataLocation(
     const ContextPtr & context,
     AccessTypeObjects::Source source,
@@ -140,11 +150,14 @@ void BackupFactory::registerBackupEngine(
     const CreatorFn & creator_fn,
     const DestinationIdentityFn & destination_identity_fn,
     const SourceAccessFn & source_access_fn,
-    SecretArgumentsSpec secret_arguments)
+    SecretArgumentsSpec secret_arguments,
+    const NewLocatorCheckFn & new_locator_check_fn)
 {
     if (engines.contains(engine_name))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup engine '{}' was registered twice", engine_name);
-    engines.emplace(engine_name, RegisteredEngine{creator_fn, destination_identity_fn, source_access_fn, std::move(secret_arguments)});
+    engines.emplace(
+        engine_name,
+        RegisteredEngine{creator_fn, destination_identity_fn, source_access_fn, std::move(secret_arguments), new_locator_check_fn});
 }
 
 const SecretArgumentsSpec * BackupFactory::tryGetSecretArgumentsSpec(const String & engine_name) const

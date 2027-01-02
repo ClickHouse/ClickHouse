@@ -382,10 +382,10 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     setImpersonateUserAllowed(config_.getBool("access_control_improvements.allow_impersonate_user", config_.getBool("allow_impersonate_user", true)));
     setReadonlyRestrictsSetRole(config_.getBool("access_control_improvements.readonly_restricts_set_role", true));
     setThrowOnAmbiguousUserOrRoleNames(config_.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", true));
+    setInheritTableSecretsRequiresGrant(config_.getBool("access_control_improvements.inherit_table_secrets_requires_grant", true));
 
     /// The default values of the following improvements are false because we need to be compatible with earlier access configurations
     setTableEnginesRequireGrant(config_.getBool("access_control_improvements.table_engines_require_grant", false));
-    setInheritTableSecretsRequiresGrant(config_.getBool("access_control_improvements.inherit_table_secrets_requires_grant", false));
     setEnableReadWriteGrants(config_.getBool("access_control_improvements.enable_read_write_grants", false));
     setThrowOnUnmatchedRowPolicies(config_.getBool("access_control_improvements.throw_on_unmatched_row_policies", false));
 

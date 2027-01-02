@@ -88,7 +88,7 @@ void abortOnFailedAssertion(const String & description)
 }
 
 bool terminate_on_any_exception = false;
-std::atomic_bool abort_on_logical_error = false;
+std::atomic_bool abort_on_logical_error = USE_FUZZING_MODE;
 static int terminate_status_code = 128 + SIGABRT;
 std::function<void(std::string_view format_string, int code, bool remote, const Exception::Trace & trace)> Exception::callback = {};
 
@@ -127,7 +127,8 @@ size_t Exception::handleErrorCode(
     // Log the message before we fail.
     if (code == ErrorCodes::LOGICAL_ERROR && !remote)
     {
-        if (debug_or_sanitizer_build || abort_on_logical_error.load(std::memory_order_relaxed))
+        /// A fuzzer can turn `abort_on_logical_error` off to continue (`src/Fuzzers/LogicalErrorReporter.h`).
+        if ((debug_or_sanitizer_build && !USE_FUZZING_MODE) || abort_on_logical_error.load(std::memory_order_relaxed))
             abortOnFailedAssertion(msg, format_string, trace.data(), 0, trace.size());
     }
 
