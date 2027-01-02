@@ -3168,7 +3168,7 @@ void StorageMergeTree::loadDeduplicationLog()
         /// heartbeat) instead of enabling writes with a partial deduplication history.
         new_deduplication_log->load(/* throw_on_broken_log = */ (*settings)[MergeTreeSetting::leader_election]);
 
-        /// Reconcile the loaded log with the part set. An active *empty* part is a covering
+        /// Reconcile the loaded log with the part set. An active *empty* part may be a covering
         /// part: all data in its range was dropped (`DROP`/`DETACH`/`TRUNCATE`/`REPLACE
         /// PARTITION` retire partitions by publishing covering empty parts under
         /// `leader_election`). If the previous leader died — or its lease went stale — after
@@ -3188,28 +3188,48 @@ void StorageMergeTree::loadDeduplicationLog()
         /// leader may publish a log after it has lost the lease (the upload was in flight), with `ADD` records that the
         /// leaders after it have never loaded, so they have not written `DROP` records when they removed the data, and
         /// the covering empty part may have been removed too. Such a record must not deduplicate a retry of the insert.
+        ///
+        /// An empty part is not always a covering part: a mutation that deletes all rows of a part publishes an empty
+        /// result, which keeps the block ids of the inserted part, as without `leader_election` (with `remove_empty_parts = 0`
+        /// for as long as the table exists). A covering part always has a higher level than the part it covers (see
+        /// `initCoverageWithNewEmptyParts`), and so does a merge, while a mutation keeps the level and the block range. So an
+        /// empty part with the level and the block range of the logged part is a result of mutations of that very part, and
+        /// it keeps its block ids. An empty mutation result of a merged part cannot be told apart from a covering part by its
+        /// name, and its block ids are dropped, as the cleanup of empty parts would drop them (`remove_empty_parts`).
         if ((*settings)[MergeTreeSetting::leader_election])
         {
             const auto active_parts = getDataPartsVectorForInternalUsage();
-            for (const auto & part : active_parts)
-                if (part->rows_count == 0)
-                    new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
 
-            std::unordered_map<String, std::vector<MergeTreePartInfo>> non_empty_parts_by_partition;
+            std::unordered_map<String, std::vector<const IMergeTreeDataPart *>> active_parts_by_partition;
             for (const auto & part : active_parts)
-                if (part->rows_count != 0)
-                    non_empty_parts_by_partition[part->info.getPartitionId()].push_back(part->info);
+                active_parts_by_partition[part->info.getPartitionId()].push_back(part.get());
 
             for (const auto & logged_part : new_deduplication_log->getPartInfos())
             {
-                bool covered = false;
-                if (auto it = non_empty_parts_by_partition.find(logged_part.getPartitionId()); it != non_empty_parts_by_partition.end())
-                    covered = std::ranges::any_of(it->second, [&](const MergeTreePartInfo & info) { return info.contains(logged_part); });
-
-                if (!covered)
+                const IMergeTreeDataPart * covering_part = nullptr;
+                if (auto it = active_parts_by_partition.find(logged_part.getPartitionId()); it != active_parts_by_partition.end())
                 {
-                    LOG_INFO(log, "Removing the block ids of part {} from the deduplication log: no active part covers it (leader_election)",
-                        logged_part.getPartNameForLogs());
+                    for (const auto * part : it->second)
+                    {
+                        if (part->info.contains(logged_part))
+                        {
+                            covering_part = part;
+                            break;
+                        }
+                    }
+                }
+
+                const bool keep = covering_part
+                    && (covering_part->rows_count != 0
+                        || (covering_part->info.level == logged_part.level
+                            && covering_part->info.min_block == logged_part.min_block
+                            && covering_part->info.max_block == logged_part.max_block));
+
+                if (!keep)
+                {
+                    LOG_INFO(log, "Removing the block ids of part {} from the deduplication log: {} (leader_election)",
+                        logged_part.getPartNameForLogs(),
+                        covering_part ? fmt::format("it is covered by the empty part {}", covering_part->name) : "no active part covers it");
                     new_deduplication_log->dropPart(logged_part, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
                 }
             }
