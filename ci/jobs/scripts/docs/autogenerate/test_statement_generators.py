@@ -135,8 +135,7 @@ def main():
             generator,
             binary="unused",
             docs_dir=str(docs),
-            repo_root=root,
-            lk=object(),
+            repo_root=root
         )
         assert len(artifacts) == 1
         assert artifacts[0].path == page
