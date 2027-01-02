@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <base/arithmeticOverflow.h>
@@ -33,6 +34,13 @@ inline size_t roundUpToMultiple(size_t num, size_t multiple)
         throw std::overflow_error("FileCacheUtils::roundUpToMultiple: rounded-up value does not fit in size_t");
 
     return result;
+}
+
+/// `ratio` of `total`, rounded to the nearest integer. It never exceeds `total`, because `ratio` is below 1.
+inline size_t getRatio(size_t total, double ratio)
+{
+    chassert(ratio > 0 && ratio < 1);
+    return static_cast<size_t>(std::round(static_cast<double>(total) * ratio));
 }
 
 }

@@ -1,5 +1,6 @@
 #include <Interpreters/FileCache/FileCacheUtils.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -49,4 +50,15 @@ TEST(FileCacheUtils, RoundUpToMultipleOverflow)
 
     /// `num = SIZE_MAX - 1`, `multiple = 4`: the next multiple of 4 above `num` is past SIZE_MAX.
     EXPECT_THROW(FileCacheUtils::roundUpToMultiple(SIZE_MAX - 1, 4), std::overflow_error);
+}
+
+TEST(FileCacheUtils, GetRatio)
+{
+    EXPECT_EQ(FileCacheUtils::getRatio(5, 0.5), 3u);
+    EXPECT_EQ(FileCacheUtils::getRatio(SIZE_MAX, 0.75), 13835058055282163712ULL);
+
+    /// `static_cast<double>` rounds these limits up, down, and past the range of `long`.
+    const size_t totals[] = {9007199254740995ULL, 9007199254740993ULL, SIZE_MAX};
+    for (const size_t total : totals)
+        EXPECT_LE(FileCacheUtils::getRatio(total, std::nextafter(1.0, 0.0)), total);
 }
