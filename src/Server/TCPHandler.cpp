@@ -534,7 +534,11 @@ void TCPHandler::runImpl()
     {
         /// We don't really have session in interserver mode, new one is created for each query. It's better to reset it now.
         if (is_interserver_mode)
+        {
             session.reset();
+            /// The next query on this connection can be from another user.
+            extractConnectionSettingsFromContext(server.context());
+        }
 
         /// We are waiting for a packet from the client. Thus, every `poll_interval` seconds check whether we need to shut down.
         {

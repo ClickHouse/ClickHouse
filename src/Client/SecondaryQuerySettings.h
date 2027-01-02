@@ -23,6 +23,8 @@ struct Settings;
 ///   the shard otherwise takes the parser from the effective `dialect` of the authenticated user, which
 ///   its own profile may default to Kusto or PromQL. Sending a value the user already has is a no-op for
 ///   settings constraints, so this does not trip a profile that pins `dialect` as read-only.
+/// - `idle_connection_timeout` and `poll_interval` are not sent. The receiver would keep them for the
+///   connection after the query, and the connection goes back to a pool that other users share.
 ///
 /// The demotion runs first, so the `dialect` override is marked changed afterwards.
 void prepareSecondaryQuerySettings(Settings & settings);

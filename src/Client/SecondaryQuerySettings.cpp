@@ -16,6 +16,8 @@ namespace Setting
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
+    extern const SettingsUInt64 idle_connection_timeout;
+    extern const SettingsUInt64 poll_interval;
 }
 
 namespace
@@ -33,6 +35,9 @@ void prepareSecondaryQuerySettings(Settings & settings)
 {
     settings.markSettingsChangedByCompatibilityAsUnchanged();
     settings[Setting::dialect] = Dialect::clickhouse;
+
+    settings[Setting::idle_connection_timeout].changed = false;
+    settings[Setting::poll_interval].changed = false;
 }
 
 void markAggregationMethodSettingsChanged(Settings & settings)
