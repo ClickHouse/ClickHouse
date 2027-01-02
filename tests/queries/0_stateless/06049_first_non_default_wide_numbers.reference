@@ -1,0 +1,10 @@
+-2.34	Nullable(Decimal(18, 2))
+0	Nullable(Decimal(18, 2))
+1.25	Nullable(Decimal(18, 2))
+\N	Nullable(Decimal(18, 2))
+0
+42
+18446744073709551617
+-0.001	Decimal(18, 3)
+0	Decimal(18, 3)
+0.01	Decimal(18, 3)

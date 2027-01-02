@@ -1,0 +1,118 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <short_circuit_function_evaluation>enable</short_circuit_function_evaluation>
+    </settings>
+
+    <create_query>CREATE TABLE first_non_default_casts (a UInt32, b Float64, c UInt32, na Nullable(UInt32)) ENGINE = Memory</create_query>
+    <fill_query>
+        INSERT INTO first_non_default_casts
+        SELECT number % 2, number % 3, number % 5, if(number % 2 = 0, NULL, toNullable(toUInt32(1)))
+        FROM numbers(50000000)
+    </fill_query>
+
+    <!-- Hash every row for a stable measurement when the regex is skipped entirely. -->
+    <query>
+        SELECT sum(firstNonDefault(
+            bitOr(cityHash64(toString(number)), toUInt64(1)),
+            length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
+        FROM numbers(3000000)
+    </query>
+
+    <!-- The second argument is needed for 10% of the rows. -->
+    <query>
+        SELECT sum(firstNonDefault(
+            toUInt64(number % 10 != 0),
+            length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
+        FROM numbers(3000000)
+    </query>
+
+    <!-- The second argument is needed for every row. -->
+    <query>
+        SELECT sum(firstNonDefault(
+            materialize(toUInt64(0)),
+            length(replaceRegexpAll(repeat(toString(number), 12), '[0-9]', 'x'))))
+        FROM numbers(3000000)
+    </query>
+
+    <!-- The first argument supplies every row. -->
+    <query>
+        SELECT sum(firstNonDefault(toUInt32(number + 1), toUInt32(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toFloat64(number + 1), toFloat64(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <!-- Half the rows need a cheap numeric conversion. -->
+    <query>
+        SELECT sum(firstNonDefault(toUInt32(number % 2), toUInt32(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toUInt32(number % 2), toUInt32(toNullable(number % 3))))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(NULL, toUInt32(number % 2), toUInt32(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toFloat64(number % 2), toFloat64(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <!-- Keep the potentially throwing cast lazy and measure the cost of selecting its rows. -->
+    <query>SELECT sum(firstNonDefault(a, toUInt32(b))) FROM first_non_default_casts</query>
+    <query>SELECT sum(firstNonDefault(a, toUInt32(b), c)) FROM first_non_default_casts</query>
+    <query>SELECT sum(firstNonDefault(na, toUInt32(b))) FROM first_non_default_casts</query>
+
+    <!-- Division with a variable divisor on the rows where the first argument is default. -->
+    <query>
+        SELECT sum(firstNonDefault(toUInt64(number % 2), intDiv(toUInt64(50000000), number + 1)))
+        FROM numbers(50000000)
+    </query>
+
+    <!-- Mixed rows with wide integers and scaled decimals. -->
+    <query>
+        SELECT sum(firstNonDefault(toUInt128(number % 2), toUInt128(number % 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toDecimal64(number % 2, 2), toDecimal64(number % 3, 2)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toDecimal64(number % 2, 2), toDecimal64(number % 3, 3)))
+        FROM numbers(50000000)
+    </query>
+
+    <query>
+        SELECT sum(firstNonDefault(toDecimal32(number % 2, 2), toDecimal64(number % 3, 2)))
+        FROM numbers(50000000)
+    </query>
+
+    <!-- Tuple elements must be selected together from the same argument. -->
+    <query>
+        SELECT sum(tupleElement(firstNonDefault(
+            tuple(toUInt32(number % 2)),
+            tuple(toUInt32(number % 3))), 1))
+        FROM numbers(10000000)
+    </query>
+
+    <query>
+        SELECT sum(tupleElement(firstNonDefault(
+            tuple(toUInt32(number % 2), toUInt32(number % 3)),
+            tuple(toUInt32(number % 5), toUInt32(number % 7))), 2))
+        FROM numbers(10000000)
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS first_non_default_casts</drop_query>
+</test>
