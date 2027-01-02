@@ -52,6 +52,7 @@
 #include "config.h"
 #if USE_PARQUET
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
+#include <Processors/QueryPlan/ParquetReadEstimator.h>
 #endif
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/FormatParserSharedResources.h>
@@ -3552,9 +3553,63 @@ bool ReadFromFile::supportsMinMaxFromStatistics() const
         && info.formatReturnsColumnsUnchanged(*getOutputHeader());
 }
 
+std::optional<FileReadEstimate> ReadFromFile::estimateRead() const
+{
+#if USE_PARQUET
+    if (storage->use_table_fd || storage->archive_info || storage->distributed_processing
+        || !ParquetReadEstimator::canEstimate(*this, storage->format_name, storage->format_settings))
+        return std::nullopt;
+
+    /// `applyFilters` prepares the iterator with the path and Hive partition predicates.
+    /// If selection is deferred, we do not yet know which files the query will read.
+    const auto selected_files = files_iterator ? files_iterator->tryGetFiles() : std::nullopt;
+    if (files_iterator && !selected_files)
+        return std::nullopt;
+    const auto & files = selected_files ? *selected_files : paths_snapshot;
+    if (files.size() > ParquetReadEstimator::max_files)
+        return std::nullopt;
+
+    ParquetReadEstimator estimator(*this, info, storage->format_settings);
+    const auto & settings = context->getSettingsRef();
+    /// Wait for a concurrent `INSERT` to finish writing the footer, as in `trySplitSingleFile`.
+    auto read_lock = storage->lockRwlock(RWLockImpl::Read, context);
+    for (const auto & path : files)
+    {
+        struct stat file_stat{};
+        if (platformStat(path, file_stat) != 0)
+        {
+            if (errno == ENOENT && settings[Setting::engine_file_empty_if_not_exists])
+                continue;
+            return std::nullopt;
+        }
+        if (!S_ISREG(file_stat.st_mode))
+            return std::nullopt;
+        if (file_stat.st_size == 0 && settings[Setting::engine_file_skip_empty_files])
+            continue;
+        if (file_stat.st_size == 0 || chooseCompressionMethod(path, storage->compression_method) != CompressionMethod::None)
+            return std::nullopt;
+
+        PlatformFileVersion version;
+        if (platformFileVersion(path, version) != 0)
+            return std::nullopt;
+        const auto token = computeFileCacheVersionToken(version);
+        auto buf = selectReadBuffer(path, /*use_table_fd=*/ false, /*table_fd=*/ -1, file_stat, context);
+        if (!fileCacheVersionTokenHoldsForReadBuffer(*buf, path, token))
+            return std::nullopt;
+
+        /// Use the same cache key as `StorageFileSource`, only for a settled file version.
+        if (!estimator.addFile(*buf, path, isFileCacheVersionTokenSettled(version.mtime_sec) ? std::optional(token) : std::nullopt))
+            return std::nullopt;
+    }
+    return estimator.finish();
+#else
+    return std::nullopt;
+#endif
+}
+
 void ReadFromFile::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+    ReadFromFilesStep::applyFilters(std::move(added_filter_nodes));
 
     const ActionsDAG::Node * predicate = nullptr;
     if (filter_actions_dag)
@@ -3574,6 +3629,7 @@ void ReadFromFile::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_valu
     info = updateFormatPrewhereInfo(info, prewhere_info_value);
     query_info.prewhere_info = prewhere_info_value;
     output_header = std::make_shared<const Block>(info.source_header);
+    resetReadEstimate();
 }
 
 bool ReadFromFile::canRemoveUnusedColumns() const
@@ -3591,6 +3647,7 @@ ReadFromFile::removeUnusedColumns(
 
     query_info.prewhere_info = info.prewhere_info;
     output_header = std::make_shared<const Block>(info.source_header);
+    resetReadEstimate();
     return {true, std::move(*dropped_output_positions)};
 }
 

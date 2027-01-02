@@ -296,7 +296,7 @@ void ManifestColumnStatistics::subtractDeletedRows(UInt64 rows)
     deleted_rows += std::min(rows, total_rows - deleted_rows);
 }
 
-void ManifestColumnStatistics::finalize(DataLakeReadEstimate & estimate)
+void ManifestColumnStatistics::finalize(FileReadEstimate & estimate)
 {
     const UInt64 live_rows = total_rows - deleted_rows;
     estimate.rows = live_rows;

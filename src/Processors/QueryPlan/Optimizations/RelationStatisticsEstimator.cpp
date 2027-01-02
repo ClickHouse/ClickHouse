@@ -26,7 +26,7 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
+#include <Processors/QueryPlan/ReadFromFilesStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
@@ -395,7 +395,7 @@ void addDistinctValuesFromMetadata(
     }
 }
 
-void markDistinctValuesFromMetadata(const DataLakeReadEstimate & estimate, RelationStats & stats)
+void markDistinctValuesFromMetadata(const FileReadEstimate & estimate, RelationStats & stats)
 {
     for (const auto & column_name : estimate.distinct_values_from_metadata)
         if (auto it = stats.column_stats.find(column_name); it != stats.column_stats.end())
@@ -817,24 +817,24 @@ std::optional<RelationStats> estimateDirectRelationStats(
         return stats;
     }
 
-    if (const auto * reading = typeid_cast<const ReadFromObjectStorageStep *>(step))
+    if (const auto * reading = dynamic_cast<const ReadFromFilesStep *>(step))
     {
-        const auto estimate = reading->getOrCreateDataLakeReadEstimate();
+        const auto estimate = reading->getOrCreateReadEstimate();
         if (!estimate)
             return RelationStats{};
 
         /// No rows, as `RelationStats{}`, so the join order is the same; but the metadata was read, so it names the table
-        /// and its source: `EXPLAIN` shows `t[no_stats~?]` and the data lake hint line lists it.
+        /// and its source: `EXPLAIN` shows `t[no_stats~?]` and the metadata hint lists it.
         RelationStats stats{
             .estimated_rows = {},
-            .table_name = reading->getStorageID().getTableName(),
+            .table_name = reading->getStorageSnapshot()->storage.getStorageID().getTableName(),
             .imprecise_estimate = true,
-            .source = RowEstimateSource::DataLakeMetadata};
+            .source = RowEstimateSource::FileMetadata};
         if (!estimate->rows)
             return stats;
         const UInt64 rows = *estimate->rows;
 
-        /// The manifest statistics describe every row of the remaining files, deleted rows included.
+        /// The statistics describe every row of the selected files, including any deleted rows.
         const ReadCoverage coverage{
             .may_drop_rows = estimate->has_delete_files || reading->getFilterActionsDAG() || reading->getPrewhereInfo()
                 || reading->getRowLevelFilter() || mayStopReadingEarly(reading->getQueryInfo()),

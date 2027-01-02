@@ -4,14 +4,13 @@
 
 #include <Core/Settings.h>
 #include <Formats/FormatSettings.h>
-#include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadBuffer.h>
 #include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
 #include <Processors/Formats/Impl/Parquet/Reader.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
-#include <Storages/ObjectStorage/IObjectIterator.h>
 
 #include <Poco/String.h>
 
@@ -24,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <type_traits>
 
@@ -102,6 +102,7 @@ struct LeafColumn
     size_t index = 0;
     /// A `REQUIRED` column has no NULLs, and writers may omit its NULL count.
     bool required = false;
+    bool is_integer = false;
     /// The order of `min_value` / `max_value`; nullopt if they have no defined order.
     std::optional<ParquetValueOrder> order;
 };
@@ -221,12 +222,19 @@ UnorderedMapWithMemoryTracking<String, LeafColumn> getTopLevelLeafColumns(const 
         {
             const Int32 repetition = element.__isset.repetition_type ? thriftEnumValue(element.repetition_type) : -1;
             if (is_top_level && element.__isset.type && repetition != parq::FieldRepetitionType::REPEATED)
+            {
+                const Int32 converted = element.__isset.converted_type ? thriftEnumValue(element.converted_type) : -1;
+                const bool is_integer = element.__isset.logicalType
+                    ? element.logicalType.__isset.INTEGER
+                    : !element.__isset.converted_type || (converted >= parq::ConvertedType::UINT_8 && converted <= parq::ConvertedType::INT_64);
                 result.emplace(
                     case_insensitive ? Poco::toLower(element.name) : element.name,
                     LeafColumn{
                         .index = leaf_index,
                         .required = repetition == parq::FieldRepetitionType::REQUIRED,
+                        .is_integer = is_integer,
                         .order = getValueOrder(metadata, element, leaf_index)});
+            }
             ++leaf_index;
         }
         else
@@ -240,6 +248,44 @@ UnorderedMapWithMemoryTracking<String, LeafColumn> getTopLevelLeafColumns(const 
     return result;
 }
 
+}
+
+std::pair<Field, Field> ParquetColumnSummary::getIntegerBounds(TypeIndex type) const
+{
+    if (!is_integer || !order)
+        return {};
+
+    auto bounds = [this]<typename T>() -> std::pair<Field, Field>
+    {
+        T minimum = std::numeric_limits<T>::max();
+        T maximum = std::numeric_limits<T>::lowest();
+        for (const auto & group : row_groups)
+        {
+            if (!group.non_null_rows)
+                continue;
+            if (!group.bounds)
+                return {};
+            const auto lower = readStatisticsValue<T>(group.bounds->first);
+            const auto upper = readStatisticsValue<T>(group.bounds->second);
+            if (!lower || !upper || *lower > *upper)
+                return {};
+            minimum = std::min(minimum, *lower);
+            maximum = std::max(maximum, *upper);
+        }
+        if (minimum > maximum)
+            return {};
+        return {minimum, maximum};
+    };
+
+    if (*order == ParquetValueOrder::UnsignedInt64 && type == TypeIndex::UInt64)
+        return bounds.operator()<UInt64>();
+    if (*order == ParquetValueOrder::SignedInt64 && type == TypeIndex::Int64)
+        return bounds.operator()<Int64>();
+    if (*order == ParquetValueOrder::UnsignedInt32 && type == TypeIndex::UInt32)
+        return bounds.operator()<UInt32>();
+    if (*order == ParquetValueOrder::SignedInt32 && type == TypeIndex::Int32)
+        return bounds.operator()<Int32>();
+    return {};
 }
 
 std::optional<int> compareParquetStatisticsValues(ParquetValueOrder order, std::string_view lhs, std::string_view rhs)
@@ -408,8 +454,9 @@ UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distin
 }
 
 std::optional<ParquetFileSummary> summarizeParquetFile(
-    ReadBufferFromFileBase & buf,
-    const RelativePathWithMetadata & object,
+    ReadBuffer & buf,
+    const String & path,
+    const std::optional<String> & cache_token,
     const FormatSettings & format_settings,
     const ContextPtr & context,
     const Names & column_names,
@@ -430,12 +477,8 @@ std::optional<ParquetFileSummary> summarizeParquetFile(
     if (context->getSettingsRef()[Setting::use_parquet_metadata_cache])
         metadata_cache = context->tryGetParquetMetadataCache();
     std::shared_ptr<const Parquet::FileFooter> footer;
-    if (metadata_cache && object.metadata && object.metadata->getContentCacheToken())
-        footer = metadata_cache
-                     ->getOrSetMetadata(
-                         ParquetMetadataCache::createKey(object.getPath(), object.metadata->getContentCacheToken().value_or(object.metadata->etag)),
-                         read_footer)
-                     .first->footer;
+    if (metadata_cache && cache_token)
+        footer = metadata_cache->getOrSetMetadata(ParquetMetadataCache::createKey(path, *cache_token), read_footer).first->footer;
     else
         footer = read_footer();
 
@@ -462,13 +505,14 @@ std::optional<ParquetFileSummary> summarizeParquetFile(
     Parquet::deserializeColumnChunks(footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets, column_indices, parsed);
 
     const bool written_by_old_duckdb = metadata.created_by == "DuckDB";
-    const size_t file_size = buf.getFileSize();
+    const size_t file_size = prefetcher.getFileSize();
     size_t k = 0;
     for (const auto & [index, column] : columns_by_index)
     {
         const auto & [column_name, leaf] = column;
         auto & summary = result.columns[column_name];
         summary.order = leaf->order;
+        summary.is_integer = leaf->is_integer;
         auto & chunks = parsed[k].chunks;
         ++k;
         /// The column chunks without `statistics.distinct_count` with their positions in `summary.row_groups`.

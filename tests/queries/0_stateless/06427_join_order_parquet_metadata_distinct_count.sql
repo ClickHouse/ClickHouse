@@ -31,3 +31,17 @@ SELECT 'The number of distinct values from distinct_count';
 SELECT round(1 / toFloat64OrZero(extract(arrayStringConcat(groupArray(explain), '\n'), 'Selectivity: estimated \\(NDV\\) ([0-9.e+-]+)')))
 FROM (EXPLAIN SELECT count() FROM s3(s3_conn, filename = '06427_plain_with_distinct_count.parquet', format = Parquet, structure = 'id Int64, k Int64') AS a
 JOIN s3(s3_conn, filename = '06427_plain_with_distinct_count.parquet', format = Parquet, structure = 'id Int64, k Int64') AS b ON a.k = b.k);
+
+-- The same footer is available to `url` when the server supports range requests.
+SET http_make_head_request = 1, input_format_allow_seeks = 1, use_hash_table_stats_for_join_reordering = 0;
+SELECT extract(plan, 'Left: rows estimated ([^\n]+)'),
+    round(1 / toFloat64OrZero(extract(plan, 'Selectivity: estimated \\(NDV\\) ([0-9.e+-]+)')))
+FROM
+(
+    SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM
+    (
+        EXPLAIN SELECT count()
+        FROM url('http://localhost:11111/test/06427_plain_with_distinct_count.parquet', Parquet, 'id Int64, k Int64') AS a
+        JOIN url('http://localhost:11111/test/06427_plain_with_distinct_count.parquet', Parquet, 'id Int64, k Int64') AS b ON a.k = b.k
+    )
+);

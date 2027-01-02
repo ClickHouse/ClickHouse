@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/ReadFromFilesStep.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -15,7 +15,7 @@ using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRe
 struct ObjectStorageTopKQueryConditionCacheKey;
 struct DeferredObjectSplit;
 
-class ReadFromObjectStorageStep : public SourceStepWithFilter
+class ReadFromObjectStorageStep : public ReadFromFilesStep
 {
 public:
     ReadFromObjectStorageStep(
@@ -38,12 +38,7 @@ public:
 
     std::string getName() const override { return STEP_NAME; }
 
-    StorageMetadataPtr getStorageMetadata() const { return storage_snapshot->metadata; }
     const StorageID & getStorageID() const { return storage_id; }
-
-    /// Rows of this read estimated from the data lake metadata, pruned by the step's filter. nullptr when the storage gives
-    /// no estimate and with distributed processing.
-    std::shared_ptr<const DataLakeReadEstimate> getOrCreateDataLakeReadEstimate() const;
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
@@ -129,10 +124,6 @@ private:
     /// Its subset on the keys the format returns unchanged, for the format.
     std::shared_ptr<const RuntimeFilterPruningPredicate> format_join_runtime_filter_predicate;
 
-    /// Memoized `getOrCreateDataLakeReadEstimate`, which walks the manifests; reset when the filter changes.
-    /// A storage without an estimate returns nullptr without any work, so nullptr is not memoized.
-    mutable std::shared_ptr<const DataLakeReadEstimate> data_lake_read_estimate;
-
     /// Lazy materialization: set iff keepOnlyRequiredColumnsAndCreateLazyReadStep was called.
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry;
 
@@ -171,8 +162,7 @@ private:
     /// Returns the iterator that splits a single object into buckets for `num_sources` sources on the first read, or nullptr.
     std::shared_ptr<DeferredObjectSplit> tryDeferSplitSingleObject(const FormatFilterInfoPtr & format_filter_info, size_t num_sources);
 
-    /// The estimate of a read of plain Parquet files from their footers, see the setting `use_parquet_metadata_statistics`.
-    std::optional<DataLakeReadEstimate> estimatePlainParquetRead() const;
+    std::optional<FileReadEstimate> estimateRead() const override;
 
     std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> makeTopKQueryConditionCacheKey() const;
 

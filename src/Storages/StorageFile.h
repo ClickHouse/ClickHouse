@@ -8,7 +8,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/LazilyReadFromFile.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/ReadFromFilesStep.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
 #include <Storages/RowsToReadTotal.h>
@@ -540,7 +540,7 @@ private:
     RWLockImpl::LockHolder read_lock;
 };
 
-class ReadFromFile : public SourceStepWithFilter
+class ReadFromFile : public ReadFromFilesStep
 {
 public:
     std::string getName() const override { return "ReadFromFile"; }
@@ -575,7 +575,7 @@ public:
         const bool need_only_count_,
         size_t max_block_size_,
         size_t num_streams_)
-        : SourceStepWithFilter(std::make_shared<const Block>(info_.source_header), column_names_, query_info_, storage_snapshot_, context_)
+        : ReadFromFilesStep(std::make_shared<const Block>(info_.source_header), column_names_, query_info_, storage_snapshot_, context_)
         , storage(std::move(storage_))
         , paths_snapshot(storage->getPathsSnapshot())
         , info(std::move(info_))
@@ -597,6 +597,7 @@ public:
     LazyFileRegistryPtr getLazyRowIndexRegistry() const { return lazy_row_index_registry; }
 
 private:
+    std::optional<FileReadEstimate> estimateRead() const override;
     StorageFileSource::TopKQueryConditionCacheKeyPtr makeTopKQueryConditionCacheKey() const;
 
     /// If the query reads a single file that can be split into buckets, returns the buckets to read by

@@ -4,7 +4,9 @@
 
 #if USE_PARQUET
 
+#include <Core/Field.h>
 #include <Core/Names.h>
+#include <Core/TypeId.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 
@@ -17,9 +19,8 @@
 namespace DB
 {
 
-class ReadBufferFromFileBase;
+class ReadBuffer;
 struct FormatSettings;
-struct RelativePathWithMetadata;
 
 /// The order in which the `min_value` / `max_value` statistics of a column are defined (parquet.thrift, `TYPE_ORDER`).
 enum class ParquetValueOrder : uint8_t
@@ -66,8 +67,13 @@ struct ParquetColumnSummary
     bool has_distinct_values = true;
     /// The order of the bounds of the row groups; nullopt if they are not usable.
     std::optional<ParquetValueOrder> order;
+    /// The physical integer has no logical conversion, such as a timestamp or a decimal.
+    bool is_integer = false;
     /// By the row groups that have the column.
     VectorWithMemoryTracking<ParquetRowGroupColumnSummary> row_groups;
+
+    /// Bounds for estimating range predicates, only when the file and requested integer types agree.
+    [[nodiscard]] std::pair<Field, Field> getIntegerBounds(TypeIndex type) const;
 };
 
 /// The number of equally frequent values `D` of a column of `population_rows` rows of which a random sample of
@@ -106,8 +112,9 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
 /// size (e.g. an HTTP response without `Content-Length`); the read itself then reads the whole file sequentially, and
 /// doing that at planning only for an estimate is not worth it.
 std::optional<ParquetFileSummary> summarizeParquetFile(
-    ReadBufferFromFileBase & buf,
-    const RelativePathWithMetadata & object,
+    ReadBuffer & buf,
+    const String & path,
+    const std::optional<String> & cache_token,
     const FormatSettings & format_settings,
     const ContextPtr & context,
     const Names & column_names,
