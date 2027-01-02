@@ -1,8 +1,10 @@
 -- After an insert into a `Join` table fails, the row count that a trivial `count` reads must still match a scan, also
 -- after a later insert. The insert can fail before any key goes in, or partway, after some keys are in.
+-- Only a non-persistent table inserts blocks directly into the live state: a persistent insert
+-- stages its blocks in a backup file and is rolled back as a whole when it fails.
 
 DROP TABLE IF EXISTS join_partial_insert;
-CREATE TABLE join_partial_insert (k UInt64) ENGINE = Join(ANY, LEFT, k);
+CREATE TABLE join_partial_insert (k UInt64) ENGINE = Join(ANY, LEFT, k) SETTINGS persistent = 0;
 
 -- The tables of the round do not fit in memory, so no key goes in.
 INSERT INTO join_partial_insert SELECT number FROM numbers(4000000)
@@ -30,7 +32,7 @@ DROP TABLE join_partial_insert;
 
 DROP TABLE IF EXISTS join_partial_insert_limit;
 CREATE TABLE join_partial_insert_limit (k UInt64) ENGINE = Join(ANY, LEFT, k)
-    SETTINGS max_rows_in_join = 5, join_overflow_mode = 'throw';
+    SETTINGS max_rows_in_join = 5, join_overflow_mode = 'throw', persistent = 0;
 
 -- One row per block. The block that takes the table over 5 keys throws after its key is in, and the blocks after it are
 -- not inserted.

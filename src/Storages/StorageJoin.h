@@ -52,6 +52,13 @@ public:
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
 
+    /// The query id the `Join` engine locks under. Prefer the initial query id, so that every part
+    /// of a distributed query counts as the same query, but fall back to the current one when it is
+    /// empty: an empty id is `RWLockImpl::NO_QUERY`, which disables the self-deadlock detection that
+    /// `INSERT INTO join_table SELECT ... JOIN join_table` relies on. Every lock taken on this
+    /// storage - read and write - must use it, otherwise the two sides do not recognise each other.
+    static String getLockQueryId(const Context & context);
+
     /// Return instance of HashJoin holding lock that protects from insertions to StorageJoin.
     /// HashJoin relies on structure of hash table that's why we need to return it with locked mutex.
     /// `query_parameters` describe the join of the query, with the columns of this table in `right_storage_columns`.
@@ -61,6 +68,7 @@ public:
         std::chrono::milliseconds acquire_timeout) const;
 
     /// Get result type for function "joinGet(OrNull)"
+    /// Takes `rwlock` for read: `join` can be replaced concurrently.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const;
 
     /// Execute function "joinGet(OrNull)" on the key columns.
@@ -69,6 +77,8 @@ public:
     ColumnPtr joinGet(Chunk keys, const NameAndTypePair & result_column, ContextPtr context) const;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override;
+
+    void checkInsertIsPossible(ContextPtr context) const override;
 
     bool optimize(
         const ASTPtr & /*query*/,
@@ -118,18 +128,36 @@ private:
     /// Lock is stored in HashJoin instance during query and blocks concurrent insertions.
     mutable RWLock rwlock = RWLockImpl::create();
 
-    mutable std::mutex mutate_mutex;
-
     void insertBlock(const Block & block, ContextPtr context) override;
     void finishInsert() override {}
     size_t getSize(ContextPtr context) const override;
+    void publishBackup(const String & backup_file_path, ContextPtr context) override;
+
+    /// Build a fresh state from the committed backups without touching `join`, optionally skipping
+    /// one backup file by name. The caller decides when and under which lock the result is
+    /// published.
+    HashJoinPtr buildFromBackups(const String & exclude_file_name = {}) const;
+
+    /// Set under the write lock when the rollback of a failed INSERT could not restore `join`, so
+    /// that it holds some rows of that insert. Readers fail while it is set, and the next operation
+    /// under the write lock rebuilds `join` from the backup files first.
+    bool live_state_lost = false;
+    void checkLiveStateIsAvailable() const;
+    /// Must be called under the write lock.
+    void rebuildLiveStateIfLost(const String & exclude_file_name = {});
+
+    /// Where `mutate` moves the backups of the pre-mutation generation until the mutation commits.
+    static constexpr auto mutation_backups_dir = "tmp/mut_backups/";
+    /// Finishes or rolls back a rewrite of the backup files by `mutate` that was interrupted.
+    void recoverInterruptedMutation();
     /// The lock is keyed on the initial query id, which other queries of one distributed query and other threads share,
     /// so a request refused on RWLock's same-query fast path is reported as `DEADLOCK_AVOIDED`, not as recursion.
     RWLockImpl::LockHolder lockTimed(
         const RWLock & lock, RWLockImpl::Type type, const String & query_id, std::chrono::milliseconds acquire_timeout) const;
     RWLockImpl::LockHolder tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const;
-    /// Same as tryLockTimedWithContext, but returns `nullptr` if lock is already acquired by current query.
-    static RWLockImpl::LockHolder tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context);
+    /// Acquires the write lock to update the live state from an `INSERT`. Returns `nullptr` if the
+    /// current query already reads from this table, or if the lock cannot be acquired in time.
+    static RWLockImpl::LockHolder tryLockForInsertTimedWithContext(const RWLock & lock, ContextPtr context);
 
     /// An empty hash join that accepts the blocks of the table.
     HashJoinPtr createEmptyJoin() const;
