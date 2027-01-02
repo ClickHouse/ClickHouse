@@ -59,6 +59,12 @@ VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryT
 
     for (const auto & range : highlights)
     {
+        if (range.highlight == Highlight::builtin_name)
+        {
+            result.push_back({range.begin, range.end, Highlight::identifier});
+            continue;
+        }
+
         if (range.highlight != Highlight::string
             && range.highlight != Highlight::string_like
             && range.highlight != Highlight::string_similar_to

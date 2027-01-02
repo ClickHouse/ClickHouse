@@ -854,6 +854,27 @@ ASTPtr parseQueryFromText(IParser & parser, std::string_view query)
 }
 
 
+bool parseQueriesForHighlighting(IParser & parser, IParser::Pos & pos, ASTPtr & ast, Expected & expected)
+{
+    bool parsed = false;
+
+    while (!pos->isEnd())
+    {
+        parsed = parser.parse(pos, ast, expected);
+        if (!parsed)
+            break;
+
+        if (!pos->isEnd() && pos->type != TokenType::Semicolon)
+            return false;
+
+        while (pos->type == TokenType::Semicolon)
+            ++pos;
+    }
+
+    return parsed;
+}
+
+
 std::pair<const char *, bool> splitMultipartQuery(
     const std::string & queries,
     Strings & queries_list,

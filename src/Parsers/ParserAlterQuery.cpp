@@ -155,7 +155,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         /* allow_empty = */ false);
     ParserSetQuery parser_settings(true);
     ParserList parser_reset_setting(
-        std::make_unique<ParserIdentifier>(), std::make_unique<ParserToken>(TokenType::Comma),
+        std::make_unique<ParserIdentifier>(false, Highlight::builtin_name), std::make_unique<ParserToken>(TokenType::Comma),
         /* allow_empty = */ false);
 
     ParserExpressionList parser_add_enum_values(false);
@@ -1111,7 +1111,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             {
                 command->type = ASTAlterCommand::EXECUTE_COMMAND;
 
-                ParserIdentifier command_name_parser;
+                ParserIdentifier command_name_parser(false, Highlight::builtin_name);
                 ASTPtr command_name_ast;
                 if (!command_name_parser.parse(pos, command_name_ast, expected))
                     return false;

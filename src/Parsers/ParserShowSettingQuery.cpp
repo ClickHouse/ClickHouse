@@ -15,7 +15,7 @@ bool ParserShowSettingQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
         return false;
 
     ASTPtr setting_name_identifier;
-    if (!ParserIdentifier().parse(pos, setting_name_identifier, expected))
+    if (!ParserIdentifier(false, Highlight::builtin_name).parse(pos, setting_name_identifier, expected))
         return false;
 
     node = make_intrusive<ASTShowSettingQuery>(getIdentifierName(setting_name_identifier));

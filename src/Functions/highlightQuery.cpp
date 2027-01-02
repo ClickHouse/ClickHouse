@@ -4,6 +4,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/TokenIterator.h>
+#include <Parsers/parseQuery.h>
 #include <Common/Exception.h>
 
 
@@ -55,18 +56,7 @@ struct HighlightQueryImpl
 
         try
         {
-            while (!token_iterator->isEnd())
-            {
-                bool res = parser.parse(token_iterator, ast, expected);
-                if (!res)
-                    break;
-
-                if (!token_iterator->isEnd() && token_iterator->type != TokenType::Semicolon)
-                    break;
-
-                while (token_iterator->type == TokenType::Semicolon)
-                    ++token_iterator;
-            }
+            parseQueriesForHighlighting(parser, token_iterator, ast, expected);
         }
         catch (const Exception & e)
         {

@@ -222,6 +222,7 @@ private:
                 && type_parser.parse(pos, shared_type, expected))
             {
                 shared = true;
+                expected.highlight({begin->begin, begin->end, Highlight::builtin_name});
                 identifier = std::move(shared_identifier);
                 type = std::move(shared_type);
             }
@@ -270,7 +271,7 @@ private:
 /// Not inlined, to keep its variables out of the frame of `ParserDataType::parseImpl`, which can recurse on a small coroutine stack.
 NO_INLINE bool parseTypeName(IParser::Pos & pos, String & type_name, String & type_name_upper, Expected & expected)
 {
-    ParserIdentifier name_parser;
+    ParserIdentifier name_parser{false, Highlight::builtin_name};
     ASTPtr identifier;
     if (!name_parser.parse(pos, identifier, expected))
         return false;
@@ -607,7 +608,7 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             if (arg_num == (have_version_of_aggregate_function ? 1 : 0))
             {
                 ParserFunction function_parser;
-                ParserIdentifier identifier_parser;
+                ParserIdentifier identifier_parser{false, Highlight::builtin_name};
                 function_parser.parse(pos, arg, expected)
                     || identifier_parser.parse(pos, arg, expected);
             }

@@ -1,7 +1,10 @@
+#include <Parsers/IParser.h>
 #include <Parsers/Lexer.h>
+#include <Parsers/obfuscateQueries.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -332,6 +335,56 @@ void normalizeQueryToPODArray(const char * begin, const char * end, PaddedPODArr
             break;
 
         res_data.insert(token.begin, token.end);
+    }
+}
+
+void renameIdentifiers(
+    const char * begin,
+    const char * end,
+    const SetWithMemoryTracking<HighlightedRange> & highlights,
+    PaddedPODArray<UInt8> & res_data,
+    const std::function<void(const Token &)> & on_token)
+{
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> numbers;
+    auto range = highlights.begin();
+    Lexer lexer(begin, end);
+
+    for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
+    {
+        on_token(token);
+
+        const bool is_quoted = token.type == TokenType::QuotedIdentifier;
+        bool is_identifier = false;
+
+        if (is_quoted || token.type == TokenType::BareWord)
+        {
+            /// The ranges are sorted and do not overlap.
+            while (range != highlights.end() && range->end <= token.begin)
+                ++range;
+
+            if (range != highlights.end() && range->begin <= token.begin)
+                /// `{name:Identifier}` is marked as an identifier, but it is a query parameter.
+                is_identifier = (range->highlight == Highlight::identifier || range->highlight == Highlight::alias) && *range->begin != '{';
+            else
+                is_identifier = is_quoted
+                    || ((token.end == end || *token.end != '(')
+                        && !getObfuscateKeywords().contains(toUpperCopyASCII({token.begin, token.end})));
+        }
+
+        if (!is_identifier)
+        {
+            res_data.insert(token.begin, token.end);
+            continue;
+        }
+
+        /// The Unicode quotes “ and ” have three bytes.
+        const size_t quote_size = !is_quoted ? 0 : (*token.begin == '\xE2' ? 3 : 1);
+        const std::string_view name(token.begin + quote_size, token.size() - 2 * quote_size);
+        const std::string new_name = "id" + std::to_string(numbers.try_emplace(name, numbers.size() + 1).first->second);
+
+        res_data.insert(token.begin, token.begin + quote_size);
+        res_data.insert(new_name.begin(), new_name.end());
+        res_data.insert(token.end - quote_size, token.end);
     }
 }
 

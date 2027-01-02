@@ -538,6 +538,7 @@ private:
 bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserIdentifier element_parser(options.allow_query_parameter, options.highlight);
+    ParserIdentifier json_dynamic_type_parser(options.allow_query_parameter, Highlight::builtin_name);
     ParserTokenSequence json_dynamic_type_delimiter(TokenType::Dot, TokenType::Colon);
     ParserTokenSequence json_prefix_delimiter(TokenType::Dot, TokenType::Caret);
     ParserTokenSequence json_combined_delimiter(TokenType::Dot, TokenType::At);
@@ -562,7 +563,8 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     while (true)
     {
         ASTPtr element;
-        if (!element_parser.parse(pos, element, expected)
+        auto & part_parser = last_special_delimiter == SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE ? json_dynamic_type_parser : element_parser;
+        if (!part_parser.parse(pos, element, expected)
             || (last_special_delimiter != SpecialDelimiter::NONE && element->as<ASTIdentifier>()->isParam()))
         {
             if (is_first)
@@ -2553,7 +2555,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
 
         if (!lambda)
         {
-            if (!ParserIdentifier().parse(pos, func_name, expected))
+            if (!ParserIdentifier(false, Highlight::builtin_name).parse(pos, func_name, expected))
                 return false;
 
             if (pos->type == TokenType::OpeningRoundBracket)
@@ -3210,7 +3212,7 @@ bool ParserInterpolateElement::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
 
 bool ParserFunctionWithKeyValueArguments::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    ParserIdentifier id_parser;
+    ParserIdentifier id_parser{false, Highlight::builtin_name};
     ParserKeyValuePairsList pairs_list_parser;
 
     ASTPtr identifier;
@@ -3377,7 +3379,7 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
 bool ParserIdentifierWithOptionalParameters::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    ParserIdentifier non_parametric;
+    ParserIdentifier non_parametric{false, Highlight::builtin_name};
     ParserIdentifierWithParameters parametric;
 
     if (parametric.parse(pos, node, expected))

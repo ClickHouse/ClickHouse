@@ -1,0 +1,55 @@
+SELECT id1, id2, id1
+SELECT id1, id2, id1
+\N
+SELECT a, b, a FROM t WHERE x1234 IN (1, 2)	SELECT a, b, a FROM t WHERE `?` IN (?..)	1	1
+SELECT 1 AS `a b`	SELECT ? AS `?`	1	1
+		1	1
+SELECT \'not closed	SELECT 	1	1
+SELECT id1, id2, id3, id4, id5 FROM id6 WHERE id4 > today() AND id7 = ?
+SELECT id1, count(), count(id1), id2, INTERVAL ? DAY, id3::Date, DATE ?, id4 FROM id5
+SELECT id1.id2, `id2`, "id3" AS `id4`, id5, “id2”, “id3” FROM id1
+SELECT id1"id2"FROM"id3"
+SELECT id1.*, id2.?, id2.id3.:Int64, id2.^id3, id2[id3], COLUMNS(id3, id4) FROM id5.id1
+SELECT id1, id2, id1, id3 AS `id4`
+1	1	0
+SELECT CAST(id1 AS UInt64), id1::Date, count (id1), quantile(?)(id1), * APPLY(sum), * APPLY(quantile(?)) FROM numbers(?)
+CREATE TABLE id1.id2 (id3 UInt64 CODEC(Delta, ZSTD(?)), id4 Nested(id5 String, id6 Array(Nullable(Int8))), id7 AggregateFunction(sum, UInt64), id8 AggregateFunction(quantiles(?), UInt64), INDEX id9 id3 TYPE minmax, INDEX id10 id3 TYPE set(?)) ENGINE = MergeTree ORDER BY (id3, id4.id5) SETTINGS index_granularity = ?
+CREATE TABLE id1 (id2 UInt64) ENGINE = ReplicatedMergeTree(?..) ORDER BY id2
+CREATE DICTIONARY id1 (id2 UInt64, id3 String) PRIMARY KEY id2 SOURCE(CLICKHOUSE(HOST ? PORT ? USER id4 TABLE id5)) LAYOUT(HASHED(SHARDS ?)) LIFETIME(MIN ? MAX ?)
+ALTER TABLE id1 MODIFY SETTING index_granularity = ?; ALTER TABLE id1 RESET SETTING max_part_loading_threads
+CREATE USER id1 SETTINGS max_threads = ? MIN ? MAX ?; ALTER USER id1 DROP SETTINGS max_threads; SHOW SETTING max_threads
+SELECT id1 FROM id2 SETTINGS max_threads = ?, custom_x = ? FORMAT JSONEachRow
+INSERT INTO id1 (id2, id3) FORMAT CSV id4,id5
+CREATE FUNCTION my_func AS (id1) -> id1 + other_func(id1)
+DROP FUNCTION my_func; SYSTEM RELOAD FUNCTION my_func
+CREATE FUNCTION f LANGUAGE WASM ARGUMENTS (id1 Int32) RETURNS UInt64 FROM ? ABI ROW_DIRECT
+CREATE FUNCTION f ARGUMENTS (id1 Int32) RETURNS Int32 ENGINE = Driver(image = ?) AS ?
+ALTER TABLE id1 EXECUTE expire_snapshots(?)
+COPY id1 (id2) TO STDOUT WITH (FORMAT csv, HEADER true)
+COPY id1 FROM STDIN CSV
+COPY id1 (id2, id3) TO STDOUT WITH (FORMAT csv, FORCE_QUOTE (id2, id4), HEADER true)
+COPY id1 FROM STDIN CSV FORCE NOT NULL id2, id3
+COPY id1 FROM STDIN WITH (FORMAT csv) WHERE (id2 > ? AND lower(id3) = ?)
+SELECT ARRAY[id1, id2]
+CREATE TABLE id1 (id2 JSON(SHARED id3.id4 UInt8))
+CREATE WORKLOAD id1 IN id2 SETTINGS max_io_requests = ? FOR id3, weight = ?
+CREATE NAMED COLLECTION id1 AS url = ?, my_key = ?; SELECT * FROM db.v(id2 = ?)
+WITH id1 AS (SELECT ? AS id2) SELECT id1.id2, arrayMap(id3 -> id3 + id2, id4), sum(id2) OVER id5 FROM id1 JOIN (SELECT id6 FROM id7) AS id8 USING (id6) WINDOW id5 AS (PARTITION BY id9)
+SELECT {p:UInt8}, {p:Array(String)}, id1 FROM {t:Identifier} AS {a:Identifier}; SET param_p = ?
+SELECT id1 FROM id2; SELECT id3, id1
+SELECT id1, ?.., id2 
+SELECT id1 FROM id2 WHERE id3 =
+[?.., id1]
+name = id1
+SELECT id1 FROM id2 WHERE (id3 = ? ORDER BY id4, f(id1)
+SELECT id1 FROM id2 WHERE id3 = 
+
+SET param_ = ?; SELECT id1
+SELECT id1 FROM id2 LIMIT ? WITH TIES
+CREATE USER id1 HOST IP ?; SELECT id2
+3010	0	1
+SELECT id1, id2, id1	SELECT id1, id2, id1	SELECT id1, id2, id1	SELECT id1, id2, id1
+SELECT id1
+
+SELECT id1, id2
+[('CREATE','keyword'),('TABLE','keyword'),('t','identifier'),('a','identifier'),('UInt64','identifier'),('ENGINE','keyword'),('Memory','identifier'),('SETTINGS','keyword'),('x','identifier'),('1','number')]

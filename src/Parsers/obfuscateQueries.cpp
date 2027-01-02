@@ -28,9 +28,6 @@ namespace ErrorCodes
 }
 
 
-namespace
-{
-
 const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 {
     auto initialize = []()
@@ -111,7 +108,11 @@ const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 
     static UnorderedSetWithMemoryTracking<std::string> instance = initialize();
     return instance;
-};
+}
+
+
+namespace
+{
 
 /// We want to keep some words inside quotes. For example we want to keep HOUR inside:
 /// Select now() + INTERVAL '1 HOUR'

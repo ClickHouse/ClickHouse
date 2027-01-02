@@ -13,7 +13,7 @@ bool ParserDropFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expec
     ParserKeyword s_function(Keyword::FUNCTION);
     ParserKeyword s_if_exists(Keyword::IF_EXISTS);
     ParserKeyword s_on(Keyword::ON);
-    ParserIdentifier function_name_p;
+    ParserIdentifier function_name_p(false, Highlight::builtin_name);
 
     String cluster_str;
     bool if_exists = false;

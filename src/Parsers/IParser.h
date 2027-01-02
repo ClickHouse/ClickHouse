@@ -33,7 +33,7 @@ namespace ErrorCodes
 
 /// Highlight types for syntax highlighting of parsed queries.
 /// APPLY_FOR_HIGHLIGHTS lists the publicly visible types (used in the output of `highlightQuery`).
-/// string_like, string_similar_to, and string_regexp are internal types used by the parser before expansion.
+/// string_like, string_similar_to, string_regexp, and builtin_name are internal types used by the parser before expansion.
 #define APPLY_FOR_HIGHLIGHTS(M) \
     M(none) \
     M(keyword) \
@@ -56,6 +56,8 @@ enum class Highlight : uint8_t
     string_like,
     string_similar_to,
     string_regexp,
+    /// The name of a data type, engine, format, setting, etc. `expandHighlights` returns it as `identifier`.
+    builtin_name,
 };
 
 struct HighlightedRange
@@ -71,7 +73,7 @@ struct HighlightedRange
 };
 
 /// Expand string_like, string_similar_to, and string_regexp ranges into character-level sub-ranges
-/// with string, string_escape, and string_metacharacter highlight types.
+/// with string, string_escape, and string_metacharacter highlight types, and turn builtin_name into identifier.
 /// Other ranges are passed through unchanged.
 VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights);
 

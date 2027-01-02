@@ -26,7 +26,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     ParserKeyword s_or_replace(Keyword::OR_REPLACE);
     ParserKeyword s_if_not_exists(Keyword::IF_NOT_EXISTS);
     ParserKeyword s_on(Keyword::ON);
-    ParserIdentifier function_name_p;
+    ParserIdentifier function_name_p(false, Highlight::builtin_name);
     ParserKeyword s_as(Keyword::AS);
     ParserKeyword s_language(Keyword::LANGUAGE);
     ParserKeyword s_settings(Keyword::SETTINGS);
@@ -113,7 +113,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
             s_eq.ignore(pos, expected);
 
             ASTPtr engine_ident;
-            if (!ParserIdentifier{}.parse(pos, engine_ident, expected))
+            if (!ParserIdentifier(false, Highlight::builtin_name).parse(pos, engine_ident, expected))
                 return false;
             String engine_name = engine_ident->as<ASTIdentifier>()->name();
 
@@ -131,7 +131,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
                     while (true)
                     {
                         ASTPtr key_ast;
-                        if (!ParserIdentifier{}.parse(pos, key_ast, expected))
+                        if (!ParserIdentifier(false, Highlight::builtin_name).parse(pos, key_ast, expected))
                             return false;
                         String key_name = key_ast->as<ASTIdentifier>()->name();
 
@@ -244,7 +244,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
           */
 
         ASTPtr lang_literal;
-        if (!ParserIdentifier{}.parse(pos, lang_literal, expected))
+        if (!ParserIdentifier(false, Highlight::builtin_name).parse(pos, lang_literal, expected))
             return false;
 
         if (lang_literal->as<ASTIdentifier>()->name() != "WASM")
@@ -272,7 +272,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
                 s_abi.reset();
 
                 ASTPtr abi_literal;
-                if (!ParserIdentifier{}.parse(pos, abi_literal, expected))
+                if (!ParserIdentifier(false, Highlight::builtin_name).parse(pos, abi_literal, expected))
                     return false;
 
                 create_function_query->setAbi(abi_literal);

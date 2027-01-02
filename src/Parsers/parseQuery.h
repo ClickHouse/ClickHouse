@@ -80,6 +80,10 @@ ASTPtr parseQuery(
 
 ASTPtr parseQueryFromText(IParser & parser, std::string_view query);
 
+/// Parses queries separated by `;` to collect their highlighting ranges in `expected`, also if it stops at an error or throws.
+/// Returns true if there is at least one query and all of them are parsed to the end.
+bool parseQueriesForHighlighting(IParser & parser, IParser::Pos & pos, ASTPtr & ast, Expected & expected);
+
 
 /** Split queries separated by ; on to list of single queries
   * Returns pointer to the end of last successfully parsed query (first), and true if all queries are successfully parsed (second)

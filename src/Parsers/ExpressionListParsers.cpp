@@ -476,6 +476,7 @@ bool ParserTTLExpressionList::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
 
 bool ParserKeyValuePair::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
+    ParserIdentifier key_parser{false, Highlight::builtin_name};
     ParserIdentifier id_parser;
     ParserLiteral literal_parser;
 
@@ -485,7 +486,7 @@ bool ParserKeyValuePair::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ASTPtr identifier;
     ASTPtr value;
     bool with_brackets = false;
-    if (!id_parser.parse(pos, identifier, expected))
+    if (!key_parser.parse(pos, identifier, expected))
         return false;
 
     /// If it's neither literal (scalar or collection), nor identifier, nor function, then it's possibly a list of pairs
@@ -3749,7 +3750,7 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     if (ParserFunction(false, false).parse(pos, node, expected))
         return true;
 
-    if (ParserIdentifier().parse(pos, node, expected))
+    if (ParserIdentifier(false, Highlight::builtin_name).parse(pos, node, expected))
     {
         node = makeASTFunction(node->as<ASTIdentifier>()->name());
         node->as<ASTFunction &>().setNoEmptyArgs(true);
@@ -4356,6 +4357,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     {
         if (is_array_constructor)
         {
+            expected.highlight({pos->begin, pos->end, Highlight::builtin_name});
             ++pos;
             ++pos;
             layers.push_back(std::make_unique<ArrayLayer>());
