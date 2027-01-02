@@ -1,0 +1,121 @@
+{
+    "current-schema-id" : 1,
+    "current-snapshot-id" : 3714678991813184219,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 3,
+    "last-partition-id" : 999,
+    "last-sequence-number" : 1,
+    "last-updated-ms" : 1798033215181,
+    "location" : "/tmp/warehouse/avro_equality_delete_evolved_columns/",
+    "metadata-log" : [
+        {
+            "metadata-file" : "/tmp/warehouse/avro_equality_delete_evolved_columns/metadata/v2.metadata.json",
+            "timestamp-ms" : 1798033215178
+        },
+        {
+            "metadata-file" : "/tmp/warehouse/avro_equality_delete_evolved_columns/metadata/v3.metadata.json",
+            "timestamp-ms" : 1798033215181
+        }
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+        "main" : {
+            "snapshot-id" : 3714678991813184219,
+            "type" : "branch"
+        }
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "id",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 2,
+                    "name" : "a",
+                    "required" : false,
+                    "type" : "int"
+                },
+                {
+                    "id" : 3,
+                    "name" : "e",
+                    "required" : false,
+                    "type" : "int"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        },
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "id",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 3,
+                    "name" : "e",
+                    "required" : false,
+                    "type" : "int"
+                }
+            ],
+            "schema-id" : 1,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+        {
+            "snapshot-id" : 3714678991813184219,
+            "timestamp-ms" : 1798033215178
+        }
+    ],
+    "snapshots" : [
+        {
+            "manifest-list" : "/tmp/warehouse/avro_equality_delete_evolved_columns/metadata/snap-3714678991813184219-2-a76bce1e-4ccc-4507-b705-e243b7cab947.avro",
+            "parent-snapshot-id" : -1,
+            "schema-id" : 0,
+            "sequence-number" : 1,
+            "snapshot-id" : 3714678991813184219,
+            "summary" : {
+                "added-data-files" : "1",
+                "added-files-size" : "267",
+                "added-records" : "2",
+                "changed-partition-count" : "1",
+                "operation" : "append",
+                "total-data-files" : "1",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "267",
+                "total-position-deletes" : "0",
+                "total-records" : "2"
+            },
+            "timestamp-ms" : 1798033215178
+        }
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "1ae25718-5857-4744-bb62-974fd61331f8"
+}
