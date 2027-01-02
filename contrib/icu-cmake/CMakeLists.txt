@@ -192,6 +192,7 @@ set(ICUI18N_SOURCES
 "${ICU_SOURCE_DIR}/i18n/ucln_in.cpp"
 "${ICU_SOURCE_DIR}/i18n/ucol.cpp"
 "${ICU_SOURCE_DIR}/i18n/ucol_res.cpp"
+"${ICU_SOURCE_DIR}/i18n/ucol_sit.cpp"
 "${ICU_SOURCE_DIR}/i18n/uitercollationiterator.cpp"
 "${ICU_SOURCE_DIR}/i18n/usearch.cpp"
 "${ICU_SOURCE_DIR}/i18n/utf16collationiterator.cpp"
