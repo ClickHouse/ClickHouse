@@ -501,6 +501,13 @@ void Aggregator::takeSpilledStates(
         return;
     }
 
+    if (!params.aggregates_size)
+    {
+        if (inserted)
+            place = keyOnlyMarker();
+        return;
+    }
+
     if (inserted)
     {
         /// The table owns the states once they are created, so a failure later destroys them with the table.
@@ -514,10 +521,6 @@ void Aggregator::takeSpilledStates(
         /// Every aggregate needs only one row of its group, whichever it is, and the group has one already.
         return;
     }
-
-    /// Without aggregates the group is only its key.
-    if (!params.aggregates_size)
-        return;
 
     if (task.large_state_batch_bytes && (streamed || spilled.large))
     {

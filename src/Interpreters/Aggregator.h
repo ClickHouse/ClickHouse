@@ -857,6 +857,10 @@ private:
       */
     void compileAggregateFunctionsIfNeeded();
 
+    /// A map without aggregate functions still needs a non-null value to mark an occupied cell.
+    /// The marker has no aggregate states and must never be dereferenced.
+    static AggregateDataPtr keyOnlyMarker() { return reinterpret_cast<AggregateDataPtr>(0x1); }
+
     /** Create states of aggregate functions for one key.
       */
     template <bool skip_compiled_aggregate_functions = false>
@@ -1339,10 +1343,11 @@ private:
 
     /// Drains one partition's records into `table`, only those whose routing hash `filter` takes: every record, those
     /// whose count bin the top-K pruning keeps alive (see `AdaptiveTopKPruning`), or those of the best groups of a
-    /// count-first unit. New groups get their states in `arena`, the arena of the unit. String-like keys are emplaced
-    /// pointing into the records, which are freed only after the table is converted or written, unless `copy_keys`:
-    /// records read back from a spill go before, so their new keys are copied into `arena` too. The rows
-    /// that an argument record stands for beyond its own go to the `count` states here (see
+    /// count-first unit. Only argument records need states in the unit's `arena`. A key-only map stores
+    /// `keyOnlyMarker` and a lone `count()` stores its value inline. String-like keys point into the records,
+    /// which live until the table is converted or written. Records read back from a spill are freed sooner,
+    /// so `copy_keys` copies their new keys into `arena`. If an argument record represents several rows,
+    /// the drain adds the extra rows to the `count` states here (see
     /// `AdaptiveArgumentLayout::multiplicity_offset`). `places`, `records` and `diverged_records` are the
     /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Returns how many records
     /// it skipped.
@@ -1513,8 +1518,9 @@ private:
     void deserializeGroupStates(AggregateDataPtr states, ReadBuffer & in, Arena * arena) const;
 
     /// Merges the states of a group on disk into `place`, the slot of the group's key in the table of a merge
-    /// unit. A key that is new there (`inserted`) first gets empty states in `arena`, the arena of the unit. Large
-    /// states can wait in `task` for the pool. A group too large for a batch streams directly from `streamed`.
+    /// unit. A new key (`inserted`) gets `keyOnlyMarker` without aggregates, an inline value for a lone `count()`,
+    /// or empty states in the unit's `arena` otherwise. Large states can wait in `task` for the pool. A group too
+    /// large for a batch streams directly from `streamed`.
     void takeSpilledStates(
         AggregateDataPtr & place, bool inserted, const SpilledGroupStates & spilled, SpilledGroupStream * streamed, Arena * arena, AdaptiveMergeTask & task) const;
 

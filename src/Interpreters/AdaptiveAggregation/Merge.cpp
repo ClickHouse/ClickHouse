@@ -868,25 +868,6 @@ size_t Aggregator::drainAdaptivePartition(
     constexpr bool is_map = !std::is_void_v<AggregationMethodMapped<Table>>;
     const bool prefetch = prefetchesStagedKeys<Key>(table);
 
-    /// `fiu_do_on` calls `fiu_fail` only after the first failpoint has been enabled in the process, and from
-    /// then on at every check, even after that failpoint is disabled. `fiu_fail` takes process-wide locks of
-    /// libfiu: about a microsecond per call with a dozen merging threads, more than creating the states of a
-    /// key. So a drain asks once, at its first created key, and a `ONCE` failpoint is still consumed only by
-    /// a created key.
-    bool states_failure_checked = false;
-    const auto inject_states_failure = [&]() ALWAYS_INLINE
-    {
-        if (states_failure_checked)
-            return;
-        states_failure_checked = true;
-        /// Stands for the creation of the states failing, as on a memory limit: the key stays in the
-        /// table with a null state.
-        fiu_do_on(FailPoints::adaptive_aggregation_drain_create_states_throw,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while creating the states of a merged key");
-        });
-    };
-
     StagedRecordWalk walk;
     if constexpr (Record::with_count)
     {
@@ -912,7 +893,6 @@ size_t Aggregator::drainAdaptivePartition(
     }
     else if constexpr (!Record::with_arguments)
     {
-        /// A map method without aggregate functions still gives a new key a place, of no size.
         walk = walkStagedRecords(
             format,
             table,
@@ -927,18 +907,17 @@ size_t Aggregator::drainAdaptivePartition(
                 if constexpr (is_map)
                 {
                     if (inserted)
-                    {
-                        it->getMapped() = nullptr;
-                        inject_states_failure();
-                        AggregateDataPtr place = arena->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                        createAggregateStates(place);
-                        it->getMapped() = place;
-                    }
+                        it->getMapped() = keyOnlyMarker();
                 }
             });
     }
     else if constexpr (is_map)
     {
+        /// After the first failpoint is enabled, every `fiu_do_on` calls `fiu_fail`, even if the failpoint
+        /// is disabled again. Its process-wide locks cost about a microsecond per call with a dozen merging
+        /// threads, more than creating the states. Check once per drain when it first creates states, so
+        /// only a new key can consume a `ONCE` failpoint.
+        bool states_failure_checked = false;
         bool use_compiled_functions = false;
 #if USE_EMBEDDED_COMPILER
         use_compiled_functions = compiled_aggregate_functions_holder != nullptr;
@@ -973,7 +952,15 @@ size_t Aggregator::drainAdaptivePartition(
                 if (inserted)
                 {
                     it->getMapped() = nullptr;
-                    inject_states_failure();
+                    if (!states_failure_checked)
+                    {
+                        states_failure_checked = true;
+                        /// A failure during state creation leaves the key in the table with a null state.
+                        fiu_do_on(FailPoints::adaptive_aggregation_drain_create_states_throw,
+                        {
+                            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while creating the states of a merged key");
+                        });
+                    }
                     AggregateDataPtr place = arena->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
                     createAggregateStates(place, use_compiled_functions);
                     it->getMapped() = place;

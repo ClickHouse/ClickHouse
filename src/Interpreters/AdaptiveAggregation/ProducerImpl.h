@@ -743,7 +743,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             data.getNullKeyData() = nullptr;
             if (params.aggregates_size == 0)
             {
-                data.getNullKeyData() = reinterpret_cast<AggregateDataPtr>(0x1);
+                data.getNullKeyData() = keyOnlyMarker();
             }
             else if (!is_simple_count)
             {

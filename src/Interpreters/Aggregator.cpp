@@ -1697,8 +1697,7 @@ void Aggregator::executeImplBatchNoAggregates(
     PrefetchingHelper prefetching;
     size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
 
-    /// This pointer is unused, but the logic will compare it for nullptr to check if the cell is set.
-    [[maybe_unused]] AggregateDataPtr place = reinterpret_cast<AggregateDataPtr>(0x1);
+    [[maybe_unused]] AggregateDataPtr place = keyOnlyMarker();
 
     /// If all keys are const, the key columns hold 1 row.
     const size_t key_start = all_keys_are_const ? 0 : row_begin;
