@@ -1558,7 +1558,7 @@ try
                 if (file_exists && query_with_output->isOutfileAppend())
                     flags |= O_APPEND;
                 else if (file_exists && query_with_output->isOutfileTruncate())
-                    flags |= O_TRUNC;
+                    flags |= O_CREAT | O_TRUNC;
                 else
                     flags |= O_CREAT | O_EXCL;
 
