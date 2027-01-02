@@ -41,10 +41,10 @@ left, constant below GROUP BY
 0
 joinGet
 1	1
-1
+0
 joinGet in an OR of conjunctions
 1	1
-1
+0
 or of conjunctions
 1
 reader on the preserved side

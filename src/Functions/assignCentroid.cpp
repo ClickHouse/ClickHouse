@@ -1,4 +1,5 @@
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsExternalDictionaries.h>
 #include <Columns/ColumnArray.h>
@@ -496,12 +497,13 @@ class FunctionAssignCentroid : public IFunction
 public:
     static constexpr auto name = "assignCentroid";
 
-    explicit FunctionAssignCentroid(ContextPtr context_) : dict_helper(std::move(context_)) {}
-    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionAssignCentroid>(context_); }
+    FunctionAssignCentroid(ContextPtr context_, bool reads_dictionary_) : dict_helper(std::move(context_)), reads_dictionary(reads_dictionary_) {}
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool isDeterministic() const override { return false; } /// dictionary form depends on external, mutable state
+    bool isDeterministicInScopeOfQuery() const override { return !reads_dictionary; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
     bool isSuitableForConstantFolding() const override { return false; }
     /// Only kicks in when every argument is constant, and `getArgumentsThatAreAlwaysConstant` keeps the
     /// centroids a `ColumnConst` even then, which is what the matrix builder expects.
@@ -593,6 +595,7 @@ private:
     }
 
     mutable FunctionDictHelper dict_helper;
+    const bool reads_dictionary;
     mutable std::mutex cache_mutex;
     /// A `weak_ptr`, not a raw pointer: expression actions can outlive a query, and comparing raw addresses
     /// is unsafe across a reload - the old dictionary can be destroyed and a later one allocated at the same
@@ -827,6 +830,36 @@ private:
     }
 };
 
+/// A dictionary can be reloaded while the query runs, a constant matrix cannot change, so each form is a separate function.
+class AssignCentroidOverloadResolver final : public FunctionToOverloadResolverAdaptor
+{
+public:
+    static constexpr auto name = FunctionAssignCentroid::name;
+
+    explicit AssignCentroidOverloadResolver(const ContextPtr & context)
+        : FunctionToOverloadResolverAdaptor(std::make_shared<FunctionAssignCentroid>(context, /*reads_dictionary=*/ true))
+        , matrix_form(std::make_shared<FunctionToOverloadResolverAdaptor>(
+              std::make_shared<FunctionAssignCentroid>(context, /*reads_dictionary=*/ false)))
+    {
+    }
+
+    static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<AssignCentroidOverloadResolver>(context); }
+
+    /// For a `Dynamic` or `Variant` vector the base `build` returns an adaptor without calling `buildImpl`, so the form is chosen here.
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.size() != 2 || !isArray(arguments[1].type))
+            return FunctionToOverloadResolverAdaptor::build(arguments);
+
+        auto function = matrix_form->build(arguments);
+        function->setFactoryHandle(getFactoryHandle());
+        return function;
+    }
+
+private:
+    std::shared_ptr<const FunctionToOverloadResolverAdaptor> matrix_form;
+};
+
 }
 
 REGISTER_FUNCTION(AssignCentroid)
@@ -868,7 +901,7 @@ REGISTER_FUNCTION(AssignCentroid)
     FunctionDocumentation::Category category = FunctionDocumentation::Category::MachineLearning;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionAssignCentroid>(documentation);
+    factory.registerFunction<AssignCentroidOverloadResolver>(documentation);
 }
 
 }

@@ -1,0 +1,10 @@
+-- HAVING on shards
+5	50	20
+5	1000
+3	20
+3	20
+-- functions of the keys
+SELECT\n    __table1.k AS k,\n    dictGet(\'default.d\', \'v\', __table1.k) AS v,\n    count() AS `count()`\nFROM default.t AS __table1\nGROUP BY __table1.k
+SELECT\n    __table1.k AS k,\n    joinGet(\'default.j\', \'v\', __table1.k) AS v,\n    count() AS `count()`\nFROM default.t AS __table1\nGROUP BY __table1.k
+SELECT\n    __table1.k AS k,\n    dictGet(\'default.d\', \'v\', __table1.k) AS `any(dictGet(\'d\', \'v\', k))`,\n    joinGet(\'default.j\', \'v\', __table1.k) AS `max(joinGet(\'j\', \'v\', k))`\nFROM default.t AS __table1\nGROUP BY __table1.k
+SELECT __table1.k AS k\nFROM default.t AS __table1\nLIMIT _CAST(1, \'UInt64\') BY __table1.k

@@ -196,7 +196,7 @@ QueryTreeNodes getChildrenToVisit(const QueryTreeNodePtr & node)
 
 /// Whether the subtree contains a function whose result or effect depends on the rows it is evaluated on:
 /// a stateful function, like `rowNumberInAllBlocks` or `runningDifference`, a function that is not deterministic
-/// in the scope of the query, like `blockSize`, or a function with observable side effects, like `sleepEachRow`.
+/// within one execution, like `blockSize`, or a function with observable side effects, like `sleepEachRow`.
 bool hasRowSensitiveFunction(const QueryTreeNodePtr & node)
 {
     QueryTreeNodes nodes_to_visit{node};
@@ -209,7 +209,7 @@ bool hasRowSensitiveFunction(const QueryTreeNodePtr & node)
         {
             auto function_base = function_node->getFunction();
             if (function_base
-                && (function_base->isStateful() || !function_base->isDeterministicInScopeOfQuery()
+                && (function_base->isStateful() || !function_base->isDeterministicInScopeOfExecution()
                     || function_base->hasObservableSideEffects()))
                 return true;
         }
@@ -225,7 +225,7 @@ bool hasRowSensitiveFunction(const QueryTreeNodePtr & node)
   * `AbortRewrite` outranks `KeepInHaving` outranks `Move`:
   * - any window function or stateful function -> `AbortRewrite` (matches legacy `return false`);
   * - with `abort_on_side_effects`, any function with observable side effects (like `sleepEachRow`), or that is not
-  *   deterministic in the scope of the query (like `blockSize`), -> `AbortRewrite` (stricter than legacy, which moved
+  *   deterministic within one execution (like `blockSize`), -> `AbortRewrite` (stricter than legacy, which moved
   *   them): it must be evaluated once per group on the original blocks of groups, and a sibling conjunct moved to `WHERE`
   *   would remove groups before it is evaluated. The compatibility rewrite of the analyzer must move the conjuncts with
   *   the columns that are not grouped, so it does not check it;
@@ -384,7 +384,7 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(
                         /// moved to `WHERE` would change the blocks of groups they are evaluated on.
                         if (function_base->isStateful()
                             || (abort_on_side_effects
-                                && (function_base->hasObservableSideEffects() || !function_base->isDeterministicInScopeOfQuery())))
+                                && (function_base->hasObservableSideEffects() || !function_base->isDeterministicInScopeOfExecution())))
                             return HavingConjunctMoveAction::AbortRewrite;
 
                         if (!function_base->isDeterministicInScopeOfQuery()

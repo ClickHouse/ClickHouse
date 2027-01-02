@@ -1,0 +1,6 @@
+(UPDATE val = _CAST(7, \'UInt64\') WHERE 1)
+(UPDATE val2 = _CAST(7, \'UInt64\') WHERE 1)
+(DELETE WHERE (k = 2) AND _CAST(1, \'UInt8\'))
+on fly	1	7	7
+merged	1	7	7
+replicated	1	18

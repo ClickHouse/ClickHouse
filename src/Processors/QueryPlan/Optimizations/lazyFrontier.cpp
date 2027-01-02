@@ -33,8 +33,18 @@ namespace
 ///
 /// A higher-order function answers as its lambdas do, so it is recomputed only with them. A lambda is as deterministic as
 /// its body, which its capture function says, or, for a lambda that captures nothing, the function of its constant.
-bool canBeRecomputed(const ActionsDAG::Node * node)
+///
+/// A dictionary or a `Join` table can change between two executions, so a function that reads one can be computed above
+/// the `LIMIT` only if it is not computed below as well.
+bool canBeRecomputed(const ActionsDAG::Node * node, bool is_computed_below)
 {
+    const auto can_be_recomputed = [is_computed_below](const IFunctionBase & function)
+    {
+        const bool is_deterministic
+            = is_computed_below ? function.isDeterministicInScopeOfQuery() : function.isDeterministicInScopeOfExecution();
+        return is_deterministic && !function.isStateful() && !function.hasObservableSideEffects();
+    };
+
     if (node->isArrayJoin())
         return false;
 
@@ -51,19 +61,17 @@ bool canBeRecomputed(const ActionsDAG::Node * node)
         if (!column_function)
             return true;
 
-        const auto & function = column_function->getFunction();
-        return function->isDeterministicInScopeOfQuery() && !function->isStateful() && !function->hasObservableSideEffects();
+        return can_be_recomputed(*column_function->getFunction());
     }
 
     if (node->type != ActionsDAG::ActionType::FUNCTION)
         return true;
 
-    if (!node->function_base->isDeterministicInScopeOfQuery() || node->function_base->isStateful()
-        || node->function_base->hasObservableSideEffects())
+    if (!can_be_recomputed(*node->function_base))
         return false;
 
     for (const auto * child : node->children)
-        if (WhichDataType(child->result_type).isFunction() && !canBeRecomputed(child))
+        if (WhichDataType(child->result_type).isFunction() && !canBeRecomputed(child, is_computed_below))
             return false;
 
     return true;
@@ -237,7 +245,7 @@ private:
         /// Where something below the `LIMIT` uses it, the result has to agree with that; where nothing does, it is still
         /// computed for the rows there - one value per row a join then repeats, a number that counts the rows before the
         /// `LIMIT`. What is computed from it may still be recomputed above, since that gives the same answer.
-        if (!canBeRecomputed(node))
+        if (!canBeRecomputedAbove(node))
             return Decision::Carry;
 
         /// Nothing below the `LIMIT` computes it, so there is nothing to hand over or to agree with.
@@ -251,11 +259,16 @@ private:
         return preferRecomputing(node) ? have_it_above : Decision::Carry;
     }
 
+    bool canBeRecomputedAbove(const ActionsDAG::Node * node) const
+    {
+        return canBeRecomputed(node, isComputedBelow(frontier.at(node)));
+    }
+
     /// Whether a function would cross on its own for a reason of its own rather than of how the rest is placed: it
     /// cannot be recomputed, or a join can pad it and it cannot be recomputed under a mask.
     bool wouldBeCarried(const ActionsDAG::Node * node) const
     {
-        return !canBeRecomputed(node) || isBlockedByPadding(node);
+        return !canBeRecomputedAbove(node) || isBlockedByPadding(node);
     }
 
     /// Whether a join can pad the value and it cannot be recomputed under that join's mask: there is no mask, or it is a
@@ -342,8 +355,6 @@ LazyFrontier chooseLazyFrontier(
 
     const auto & outputs = merged.getOutputs();
 
-    FrontierChooser chooser(merged, lazy_sources, masked_padded_sides);
-
     ActionsDAG::NodeRawConstPtrs computed_below_roots = merged.filter_nodes;
     computed_below_roots.append_range(merged.join_condition_nodes);
     computed_below_roots.append_range(merged.step_read_nodes);
@@ -355,13 +366,29 @@ LazyFrontier chooseLazyFrontier(
         already_carried.push_back(outputs[position]);
     }
 
-    chooser.markComputedBelow(computed_below_roots);
-    chooser.markAlreadyCarried(already_carried);
+    while (true)
+    {
+        FrontierChooser chooser(merged, lazy_sources, masked_padded_sides);
+        chooser.markComputedBelow(computed_below_roots);
+        chooser.markAlreadyCarried(already_carried);
 
-    for (const auto * output : outputs)
-        chooser.place(output);
+        for (const auto * output : outputs)
+            chooser.place(output);
 
-    return chooser.takeFrontier();
+        auto frontier = chooser.takeFrontier();
+
+        /// A value that is carried after a value it reads was deferred makes that one computed below as well. If the two
+        /// computations can differ, place everything again, knowing that it is computed below: then it is carried.
+        /// A lambda is not a value, the function that reads it is checked instead.
+        const size_t num_roots = computed_below_roots.size();
+        for (const auto & [node, placed] : frontier.placement)
+            if (placed == Placement::Recomputed && !WhichDataType(node->result_type).isFunction()
+                && !canBeRecomputed(node, /*is_computed_below=*/ true))
+                computed_below_roots.push_back(node);
+
+        if (computed_below_roots.size() == num_roots)
+            return frontier;
+    }
 }
 
 }
