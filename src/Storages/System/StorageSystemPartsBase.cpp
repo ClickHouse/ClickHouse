@@ -220,7 +220,7 @@ namespace
 {
 
 /// Skips the outdated parts whose files the `leader_election` leader may remove at any time, see
-/// `IMergeTreeDataPart::released_to_leader_cleanup`. `get_part` gives the part whose flag decides. A part that was made
+/// `IMergeTreeDataPart::released_to_leader_cleanup`. `is_released` reads the flag of the part that decides. A part that was made
 /// active again is not skipped: the flag only matters while the part is not active.
 template <typename IsReleased>
 void removePartsReleasedToLeaderCleanup(MergeTreeData::DataPartsVector & parts, MergeTreeData::DataPartStateVector & states, IsReleased && is_released)
