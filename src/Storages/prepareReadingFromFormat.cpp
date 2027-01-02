@@ -807,7 +807,12 @@ void ReadFromFormatInfo::serialize(IQueryPlanStep::Serialization & ctx) const
     writeStringBinary(columns_description.toString(/* include_comments = */ false, /* include_codecs = */ false), ctx.out);
     requested_columns.writeTextWithNamesInStorage(ctx.out);
     requested_virtual_columns.writeTextWithNamesInStorage(ctx.out);
-    serialization_hints.writeJSON(ctx.out);
+    /// The hints can have columns that are not read; `deserialize` rejects a hint of a column absent from `columns_description`.
+    SerializationInfoByName hints_of_read_columns(serialization_hints.getSettings());
+    for (const auto & [name, hint] : serialization_hints)
+        if (columns_description.has(name))
+            hints_of_read_columns.emplace(name, hint);
+    hints_of_read_columns.writeJSON(ctx.out);
 
     ctx.out << "\n";
 

@@ -3,6 +3,7 @@
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
@@ -73,6 +74,34 @@ TEST(ReadFromFormatInfoSerialization, LegacyStepVersionKeepsOldFormat)
     auto restored = deserialize(with_columns, legacy_step_version);
     EXPECT_TRUE(restored.columns_added_after_format.empty());
     EXPECT_EQ(with_columns, serialize(restored, legacy_step_version));
+}
+
+/// The hints describe the insertion table, so they can have columns that are not read.
+TEST(ReadFromFormatInfoSerialization, WritesOnlyHintsOfReadColumns)
+{
+    const ISerialization::KindStack sparse{ISerialization::Kind::DEFAULT, ISerialization::Kind::SPARSE};
+
+    auto info = makeInfo({});
+    auto hinted_columns = info.requested_columns;
+    hinted_columns.emplace_back("unread", DB::make_intrusive<DataTypeUInt64>());
+    SerializationInfoSettings settings;
+    settings.ratio_of_defaults_for_sparse = 0.9375;
+    info.serialization_hints = SerializationInfoByName(hinted_columns, settings);
+    info.serialization_hints.at("id")->setKindStack(sparse);
+
+    auto info_without_unread = info;
+    info_without_unread.serialization_hints.erase("unread");
+
+    for (auto step_version : {legacy_step_version, current_step_version})
+    {
+        const String bytes = serialize(info, step_version);
+        EXPECT_EQ(serialize(info_without_unread, step_version), bytes);
+
+        auto restored = deserialize(bytes, step_version).serialization_hints;
+        EXPECT_EQ(2u, restored.size());
+        EXPECT_TRUE(restored.contains("_change_type"));
+        EXPECT_EQ(sparse, restored.getKindStack("id"));
+    }
 }
 
 TEST(ReadFromFormatInfoSerialization, CurrentStepVersionRoundTrips)

@@ -830,8 +830,6 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::AllPhysical)).getNames());
     }
 
-    info.serialization_hints = getSerializationHintsForFileLikeStorage(storage_snapshot->metadata, context);
-
     /// Set format_header with columns that should be read from data.
     auto columns_to_read_desc = info.columns_description.get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns());
     for (auto & name_and_type : columns_to_read_desc)
