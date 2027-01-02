@@ -171,9 +171,10 @@ size_t IDataType::getSizeOfValueInMemory() const
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Value of type {} in memory is not of fixed size.", getName());
 }
 
-void IDataType::forEachSubcolumn(const SubcolumnCallback & callback, const SubstreamData & data, size_t initial_array_level)
+void IDataType::forEachSubcolumn(
+    const SubcolumnCallback & callback, const SubstreamData & data, size_t initial_array_level, CancellationBudget * budget)
 {
-    SubcolumnResolution::forEachSubcolumn(data, callback, initial_array_level);
+    SubcolumnResolution::forEachSubcolumn(data, callback, initial_array_level, budget);
 }
 
 std::unique_ptr<IDataType::SubcolumnInfo> IDataType::getSubcolumnInfo(

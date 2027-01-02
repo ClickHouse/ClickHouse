@@ -48,6 +48,8 @@ using SerializationInfoPtr = std::shared_ptr<const SerializationInfo>;
 using MutableSerializationInfoPtr = std::shared_ptr<SerializationInfo>;
 struct SerializationInfoSettings;
 
+struct CancellationBudget;
+
 /** Properties of data type.
   *
   * Contains methods for getting serialization instances.
@@ -140,10 +142,13 @@ public:
 
     /// Emits every subcolumn the type exposes, one entry per name. Which substream a name resolves to
     /// is decided the same way as in getSubcolumnInfo, so a listing cannot contradict a read.
+    /// The substream tree of a nested type grows exponentially with its nesting depth, so one call can run
+    /// for seconds. A caller running on behalf of a query passes a budget to make the walk interruptible.
     static void forEachSubcolumn(
         const SubcolumnCallback & callback,
         const SubstreamData & data,
-        size_t initial_array_level = 0);
+        size_t initial_array_level = 0,
+        CancellationBudget * budget = nullptr);
 
     /// Names of the subcolumns the type declares but resolves dynamically, which the stream enumeration does not
     /// emit: the typed paths of JSON and the subcolumns under them. forEachSubcolumn asks every type it reaches,

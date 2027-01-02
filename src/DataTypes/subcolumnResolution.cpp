@@ -1,8 +1,10 @@
 #include <DataTypes/subcolumnResolution.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <optional>
@@ -26,6 +28,20 @@ namespace
 
 using SubstreamData = ISerialization::SubstreamData;
 using SubstreamPath = ISerialization::SubstreamPath;
+
+/// One unit of enumeration work constructs several serializations, so it costs far more than the
+/// cheapest loop `units_per_check` is calibrated for: this polls once per 256 units.
+constexpr size_t cancellation_units_per_substream = CancellationBudget::units_per_check / 256;
+
+/// Set while a `forEachSubcolumn` given a budget runs. The nested walks it causes on this thread, for the
+/// names a type declares but resolves from the data (the typed paths of a JSON), charge it too.
+thread_local CancellationBudget * current_budget = nullptr;
+
+void chargeCurrentBudget(size_t units)
+{
+    if (current_budget)
+        current_budget->chargeUnits(units);
+}
 
 struct Subcolumn
 {
@@ -65,6 +81,8 @@ void forEachSubcolumnCandidate(
 {
     ISerialization::StreamCallback callback = [&](const auto & path)
     {
+        chargeCurrentBudget(cancellation_units_per_substream);
+
         for (size_t i = 0; i < path.size(); ++i)
         {
             size_t prefix_len = i + 1;
@@ -251,13 +269,25 @@ void forEachSubcolumn(const SubstreamData & data, const SubcolumnPathCallback & 
         callback(subcolumn.path, subcolumn.name);
 }
 
-void forEachSubcolumn(const SubstreamData & data, const IDataType::SubcolumnCallback & callback, size_t initial_array_level)
+void forEachSubcolumn(
+    const SubstreamData & data, const IDataType::SubcolumnCallback & callback, size_t initial_array_level, CancellationBudget * budget)
 {
+    CancellationBudget * const previous_budget = current_budget;
+    if (budget)
+        current_budget = budget;
+    SCOPE_EXIT({ current_budget = previous_budget; });
+
     for (const auto & subcolumn : collectSubcolumns(data, initial_array_level))
+    {
+        /// A type whose substream tree is one long path produces a single stream callback, and
+        /// `createFromPath` reapplies every preceding creator, so one subcolumn costs its path length.
+        chargeCurrentBudget(cancellation_units_per_substream * subcolumn.path.size());
+
         callback(
             subcolumn.path,
             subcolumn.name,
             subcolumn.data ? *subcolumn.data : ISerialization::createFromPath(subcolumn.path, subcolumn.path.size()));
+    }
 }
 
 std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
