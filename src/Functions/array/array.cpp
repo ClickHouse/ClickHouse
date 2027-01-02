@@ -295,7 +295,8 @@ private:
         size_t result_size = 0;
         if (common::mulOverflow(columns.size(), input_rows_count, result_size))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested arrays to construct an array");
-        struct Source
+        /// A span has no default constructor, so `Source` cannot be created without its members.
+        struct Source /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         {
             ContainerView values;
             IColumn::OffsetsView offsets;
