@@ -9835,7 +9835,9 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
 
     LightweightUpdateHolderInKeeper update_holder;
     update_holder.zookeeper = zookeeper;
-    update_holder.lock = getLockForLightweightUpdateInKeeper(commands, query_context, zookeeper, zookeeper_path);
+    const auto lock_metadata_snapshot_handle = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    const StorageMetadataPtr lock_metadata_snapshot = lock_metadata_snapshot_handle;
+    update_holder.lock = getLockForLightweightUpdateInKeeper(commands, lock_metadata_snapshot->getColumns(), query_context, zookeeper, zookeeper_path);
     update_holder.partition_block_numbers = allocateBlockNumbersInAffectedPartitions(commands, CommittingBlock::Op::Update, query_context, zookeeper);
 
     fiu_do_on(FailPoints::rmt_lightweight_update_sleep_after_block_allocation,
@@ -9885,7 +9887,7 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     /// unchanged. Discard it, so that the update and its subqueries share a snapshot taken now.
     discardSharedStorageSnapshot(context_copy);
 
-    auto [pipeline, patch_metadata] = updateLightweightImpl(commands, context_copy);
+    auto [pipeline, patch_metadata] = updateLightweightImpl(commands, context_copy, lock_metadata_snapshot);
 
     auto sink = std::make_shared<ReplicatedMergeTreeSinkPatch>(
         *this,

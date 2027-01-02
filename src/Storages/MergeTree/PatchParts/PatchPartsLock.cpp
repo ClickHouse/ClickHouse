@@ -5,6 +5,7 @@
 #include <Core/Settings.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -20,6 +21,8 @@
 #include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/ProcessList.h>
+#include <Storages/ColumnsDescription.h>
+#include <fmt/ranges.h>
 #include <thread>
 
 namespace ProfileEvents
@@ -48,6 +51,7 @@ namespace ErrorCodes
 {
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int ABORTED;
 }
 
 namespace
@@ -138,13 +142,14 @@ zkutil::EphemeralNodeHolderPtr getLockForSyncMode(
 
 zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
     const MutationCommands & commands,
+    const ColumnsDescription & columns,
     const ContextPtr & context,
     const zkutil::ZooKeeperPtr & zookeeper,
     const String & zookeeper_path)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::PatchesAcquireLockMicroseconds);
 
-    auto affected_columns = getUpdateAffectedColumns(commands, context);
+    auto affected_columns = getUpdateAffectedColumns(commands, columns, context);
     auto in_progress_path = zkutil::joinZooKeeperPath(zookeeper_path, "lightweight_updates", "in_progress");
     auto lock_acquire_timeout = context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
     auto affected_columns_str = affected_columns.toString();
@@ -421,7 +426,7 @@ PlainLightweightUpdateLock::~PlainLightweightUpdateLock()
         lightweight_updates_sync->releaseColumns(affected_columns);
 }
 
-UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands, const ContextPtr & context)
+UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands, const ColumnsDescription & columns, const ContextPtr & context)
 {
     UpdateAffectedColumns res;
 
@@ -468,7 +473,65 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
         }
     }
 
+    /// An UPDATE also rewrites the MATERIALIZED columns derived from the ones it sets, from the stored values of their other inputs.
+    MaterializedColumnDependencies materialized_dependencies(columns, context);
+    const NameSet set_columns = res.updated;
+    NameSet recalculation_inputs;
+
+    for (const auto & column : columns.getMaterialized())
+    {
+        const auto & inputs = materialized_dependencies.findColumnsToRecalculate(column.name, set_columns);
+        if (inputs.empty())
+            continue;
+
+        res.updated.insert(column.name);
+        recalculation_inputs.insert(inputs.begin(), inputs.end());
+    }
+
+    for (const auto & name : recalculation_inputs)
+        if (!res.updated.contains(name))
+            res.used.insert(name);
+
+    /// With several commands, an assignment keeps the stored value on the rows selected only by the other commands.
+    if (commands.size() > 1)
+        res.used.insert(res.updated.begin(), res.updated.end());
+
     return res;
+}
+
+void checkUpdateAffectedColumnsAreLocked(
+    const MutationCommands & commands,
+    const ColumnsDescription & lock_columns,
+    const ColumnsDescription & columns,
+    const ContextPtr & context)
+{
+    if (context->getSettingsRef()[Setting::update_parallel_mode] != UpdateParallelMode::AUTO)
+        return;
+
+    if (lock_columns == columns)
+        return;
+
+    auto locked = getUpdateAffectedColumns(commands, lock_columns, context);
+    auto required = getUpdateAffectedColumns(commands, columns, context);
+
+    auto find_missing = [](const NameSet & required_names, const NameSet & locked_names)
+    {
+        Names missing;
+        for (const auto & name : required_names)
+            if (!locked_names.contains(name))
+                missing.push_back(name);
+        std::ranges::sort(missing);
+        return missing;
+    };
+
+    auto missing_updated = find_missing(required.updated, locked.updated);
+    auto missing_used = find_missing(required.used, locked.used);
+
+    if (!missing_updated.empty() || !missing_used.empty())
+        throw Exception(ErrorCodes::ABORTED,
+            "The columns of the table were altered concurrently with the lightweight update, "
+            "and the update now writes columns [{}] and reads columns [{}] that it did not lock. Retry the update",
+            fmt::join(missing_updated, ", "), fmt::join(missing_used, ", "));
 }
 
 void LightweightUpdateHolderInKeeper::reset()
@@ -479,6 +542,7 @@ void LightweightUpdateHolderInKeeper::reset()
 
 zkutil::EphemeralNodeHolderPtr getLockForLightweightUpdateInKeeper(
     const MutationCommands & commands,
+    const ColumnsDescription & columns,
     const ContextPtr & context,
     const zkutil::ZooKeeperPtr & zookeeper,
     const String & zookeeper_path)
@@ -489,7 +553,7 @@ zkutil::EphemeralNodeHolderPtr getLockForLightweightUpdateInKeeper(
         return getLockForSyncMode(context, zookeeper, zookeeper_path);
 
     if (parallel_mode == UpdateParallelMode::AUTO)
-        return getLockForAutoMode(commands, context, zookeeper, zookeeper_path);
+        return getLockForAutoMode(commands, columns, context, zookeeper, zookeeper_path);
 
     return {};
 }

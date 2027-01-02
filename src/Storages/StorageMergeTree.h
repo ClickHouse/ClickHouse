@@ -427,7 +427,8 @@ private:
         TableLockHolder & table_lock_holder, std::unique_lock<std::mutex> & currently_processing_in_background_mutex_lock);
 
     /// Returns a lock for lightweight update according to the update_parallel_mode setting
-    std::unique_ptr<PlainLightweightUpdateLock> getLockForLightweightUpdate(const MutationCommands & commands, const ContextPtr & local_context);
+    std::unique_ptr<PlainLightweightUpdateLock> getLockForLightweightUpdate(
+        const MutationCommands & commands, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & local_context);
 
     /// For current mutations queue, returns maximum version of mutation for a part,
     /// with respect of mutations which would not change it.

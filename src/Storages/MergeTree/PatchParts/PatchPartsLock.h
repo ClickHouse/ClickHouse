@@ -7,6 +7,8 @@
 namespace DB
 {
 
+class ColumnsDescription;
+
 /// Structure representing the columns used and updated by UPDATE queries
 struct UpdateAffectedColumns
 {
@@ -78,7 +80,17 @@ struct LightweightUpdateHolderInKeeper
     PartitionBlockNumbersHolder partition_block_numbers;
 };
 
-UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands, const ContextPtr & context);
+UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands, const ColumnsDescription & columns, const ContextPtr & context);
+
+/// In the `auto` mode the columns are locked with the metadata taken before the lock, while the update
+/// is executed with the metadata taken later. A concurrent `ALTER` in between (e.g. `ADD COLUMN ... MATERIALIZED`)
+/// can make the update write or read columns that it has not locked, so that concurrent updates
+/// that did not conflict before would produce inconsistent values. Throws in this case.
+void checkUpdateAffectedColumnsAreLocked(
+    const MutationCommands & commands,
+    const ColumnsDescription & lock_columns,
+    const ColumnsDescription & columns,
+    const ContextPtr & context);
 
 /// Get lock for lighweight mode in zookeeper.
 /// Returns an ephemeral node that holds the lock in one of the three modes (see setting update_parallel_mode):
@@ -97,6 +109,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
 /// 3 RTT in optimistic case.
 zkutil::EphemeralNodeHolderPtr getLockForLightweightUpdateInKeeper(
     const MutationCommands & commands,
+    const ColumnsDescription & columns,
     const ContextPtr & context,
     const zkutil::ZooKeeperPtr & zookeeper,
     const String & zookeeper_path);

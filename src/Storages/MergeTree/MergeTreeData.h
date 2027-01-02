@@ -2678,7 +2678,10 @@ protected:
     };
 
     /// Builds a pipeline that reads the updated rows and the metadata of the new patch part.
-    LightweightUpdateResult updateLightweightImpl(const MutationCommands & commands, ContextPtr query_context);
+    /// `lock_metadata_snapshot` is the metadata with which the columns of the update were locked in the `auto` mode
+    /// of `update_parallel_mode`, if any: the update throws if a concurrent `ALTER` made it affect other columns.
+    LightweightUpdateResult updateLightweightImpl(
+        const MutationCommands & commands, ContextPtr query_context, const StorageMetadataPtr & lock_metadata_snapshot = {});
 
     static MutableDataPartPtr asMutableDeletingPart(const DataPartPtr & part);
 

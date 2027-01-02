@@ -171,6 +171,7 @@
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
@@ -18639,7 +18640,8 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
         fmt::join(ttl_columns, ", ")));
 }
 
-MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(const MutationCommands & commands, ContextPtr query_context)
+MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(
+    const MutationCommands & commands, ContextPtr query_context, const StorageMetadataPtr & lock_metadata_snapshot)
 {
     auto it = std::ranges::find_if(commands, [](const auto & cmd) { return cmd.type != MutationCommand::UPDATE; });
     if (it != commands.end())
@@ -18655,6 +18657,10 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
         throw Exception(std::move(supports.error()), ErrorCodes::NOT_IMPLEMENTED);
     if (auto supports = supportsLightweightUpdateOfColumns(*metadata_snapshot, commands.getAllUpdatedColumns(), query_context); !supports)
         throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
+
+    /// The update writes the `MATERIALIZED` columns of this snapshot, which may differ from the ones it has locked.
+    if (lock_metadata_snapshot && lock_metadata_snapshot.get() != &*metadata_snapshot)
+        checkUpdateAffectedColumnsAreLocked(commands, lock_metadata_snapshot->getColumns(), metadata_snapshot->getColumns(), query_context);
 
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
 
