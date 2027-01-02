@@ -4874,7 +4874,8 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             if (!merge_predicate)
                 merge_predicate = queue.getMergePredicate(zookeeper, PartitionIdsHint{});
 
-            const bool supports_lightweight_update = supportsLightweightUpdate().has_value();
+            /// An update can run on another replica even if this one refuses to start updates.
+            const bool supports_patch_parts = supportsPatchParts().has_value();
 
             /// Committing blocks of a partition, read after a mutation with version `valid_up_to` was loaded.
             struct PartitionCommittingBlocks
@@ -4899,7 +4900,7 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 if (!expected)
                     continue;
 
-                if (supports_lightweight_update)
+                if (supports_patch_parts)
                 {
                     const auto & partition_id = part->info.getPartitionId();
                     auto & cached = committing_blocks_by_partition[partition_id];
