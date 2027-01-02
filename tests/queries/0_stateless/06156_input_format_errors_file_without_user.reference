@@ -1,0 +1,15 @@
+--- A query of a user records the errors
+1	1
+3	3
+1
+2	2,x
+--- The source of a dictionary does not, even for a user who may not write files
+3
+can be done only on behalf of a user
+0
+--- Nor does a streaming engine consuming in the background
+0	1
+0
+--- Nor does a query replayed by ON CLUSTER
+can be done only on behalf of a user
+0

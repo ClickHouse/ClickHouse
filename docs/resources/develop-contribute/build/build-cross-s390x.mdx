@@ -1,12 +1,37 @@
 ---
 description: 'Guide for building ClickHouse from source for the s390x architecture'
 sidebarTitle: 'Build on Linux for s390x (zLinux)'
-slug: /development/build-cross-s390x
 title: 'Build on Linux for s390x (zLinux)'
 doc_type: 'guide'
 ---
 
 ClickHouse has experimental support for s390x.
+
+## Upgrading an existing s390x installation {#upgrading-an-existing-s390x-installation}
+
+### Migrating older `T64` parts {#migrating-older-t64-parts}
+
+Older s390x builds stored `T64`, `T64('byte')` and `T64('bit')` blocks in a machine-specific layout. New builds use the same little-endian layout as x86 and ARM. The block header cannot reliably distinguish the two layouts. Reading a block with the wrong layout can silently return incorrect values.
+
+Before upgrading, export affected tables with the old s390x binary and reload the rows with the new binary. Include tables where adaptive codec selection can choose `T64`. Keep a backup until you have verified the imported rows.
+
+If the old binary is unavailable, use `CLICKHOUSE_T64_READ_LEGACY_BIG_ENDIAN=1` with `clickhouse local` on s390x to export an isolated copy of the old data. This selects the old layout for every min/max `T64` block in the process and prevents writing such blocks. Never use it with mixed or newly written parts. Unset it before importing the rows. The `byte_mask` and `bit_mask` variants are unaffected.
+
+### Hashes and statistics {#s390x-hashes-and-statistics}
+
+The per-value hashes of `String` and `IPv6` on s390x now match those on little-endian hosts. Merging old and new aggregate states that use these hashes can count the same value twice.
+
+Before upgrading, save the original rows. After upgrading, rebuild affected states from those rows before resuming inserts or merging old and new states. Include `AggregatingMergeTree` tables and the target tables of materialized views.
+
+Check these functions if any argument has type `String` or `IPv6` or contains either type.
+
+- `uniqExact` with multiple arguments or a single composite argument, such as `uniqExactState(['hello'])` or `uniqExactState(tuple('hello', 1))`.
+- `uniq`, `uniqHLL12`, `uniqCombined`, `uniqCombined64`, `uniqUpTo` and `uniqTheta` when any argument requires hashing its elements individually, as with `Array(String)` or `Map(String, String)`. These functions treat the elements of a single `Tuple` argument as separate arguments. Examples include `uniqCombined64State(['hello'])` and `uniqThetaState(['hello'])`. Only builds with DataSketches support `uniqTheta`. The standard s390x cross-build disables DataSketches.
+- `entropy` with a `String`, a composite argument or multiple arguments.
+
+Finish pending insert retries before upgrading, since block IDs can change for `LowCardinality(String)` and `LowCardinality(IPv6)`, including nested values.
+
+The s390x reader checks all buckets for affected `Map` keys because older parts can store them in a different bucket. Rewrite old parts on s390x before moving them to another architecture. To replace legacy big-endian column statistics that the new reader ignores, run `ALTER TABLE db.table MATERIALIZE STATISTICS ALL`.
 
 ## Building ClickHouse for s390x {#building-clickhouse-for-s390x}
 
@@ -42,6 +67,20 @@ Once built, the binary can be run with, e.g.:
 qemu-s390x-static -L /usr/s390x-linux-gnu ./programs/clickhouse local --query "Select 2"
 2
 ```
+
+## Testing {#testing}
+
+The `Fast test (s390x, qemu)` jobs of the CI of the `master` branch run the tests of the Fast test against servers of the s390x build under QEMU user-mode emulation. `clickhouse-client` and the other tools are of the native build of the same commit, so the tests also cover a little-endian client with a big-endian server.
+
+Tests that are known to fail on s390x are listed in `tests/s390x_blacklist.txt`, and their failures are tolerated. When you fix one, remove it from the list.
+
+To run chosen tests the same way locally, put the s390x `clickhouse` binary and a native `clickhouse-common-static_*.deb` package of the same release into `ci/tmp`, and run from the root of the repository:
+
+```bash
+python3 -m ci.praktika run "Fast test (s390x, qemu, 1/2)" --workflow MasterTests --test 00001_select_1 03733_sparse_negative_zero
+```
+
+The JIT compilers (`compile_expressions`, `compile_aggregate_expressions`, `compile_sort_description`, `compile_regular_expressions`) are turned off in these jobs, and a test cannot turn them on: a server under QEMU that runs compiled expressions dies of a segmentation fault now and then. The tests that turn them on fail with `Setting compile_expressions should not be changed` and are in the list. The query profiler is off as well, because QEMU gives a process only 32 POSIX timers.
 
 ## Debugging {#debugging}
 

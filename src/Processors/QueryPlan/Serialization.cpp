@@ -10,7 +10,7 @@
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SetSerialization.h>
@@ -257,7 +257,10 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         readVarUInt(format, in);
     checkSupportedFormat(format);
 
-    SerializationFlags flags{.version = version, .format = static_cast<QueryPlanSerializationFormat>(format), .skip_data = skip_data};
+    SerializationFlags flags{
+        .version = version,
+        .format = static_cast<QueryPlanSerializationFormat>(format),
+        .skip_data = skip_data};
     return deserialize(in, context, flags, max_type_complexity);
 }
 
@@ -349,7 +352,8 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         if (step->hasOutputHeader())
         {
             assertCompatibleHeader(
-                *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name));
+                *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name),
+                ErrorCodes::INCORRECT_DATA);
         }
         else if (output_header->columns())
             throw Exception(ErrorCodes::INCORRECT_DATA,

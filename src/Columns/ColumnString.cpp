@@ -300,9 +300,15 @@ void insertStringsFromEither(
 void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
 {
     size_t num_rows = 0;
+    size_t num_chars = 0;
     for (const auto & range : ranges)
+    {
+        const ColumnString & src = assert_cast<const ColumnString &>(*range.column);
         num_rows += range.length;
+        num_chars += src.offsetAt(range.start + range.length) - src.offsetAt(range.start);
+    }
     offsets.reserve(offsets.size() + num_rows);
+    chars.reserve(chars.size() + num_chars);
 
     for (const auto & range : ranges)
     {
@@ -488,7 +494,7 @@ std::string_view ColumnString::serializeValueIntoArena(size_t n, Arena & arena, 
 
     auto result_size = sizeof(string_size) + string_size;
     char * pos = arena.allocContinue(result_size, begin);
-    memcpy(pos, &string_size, sizeof(string_size));
+    unalignedStoreLittleEndian<size_t>(pos, string_size);
     memcpy(pos + sizeof(string_size), &chars[offset], string_size - serialize_string_with_zero_byte);
     if (serialize_string_with_zero_byte)
         *(pos + sizeof(string_size) + string_size - 1) = 0;
@@ -501,7 +507,7 @@ ALWAYS_INLINE char * ColumnString::serializeValueIntoMemory(size_t n, char * mem
     size_t string_size = sizeAt(n) + serialize_string_with_zero_byte;
     size_t offset = offsetAt(n);
 
-    memcpy(memory, &string_size, sizeof(string_size));
+    unalignedStoreLittleEndian<size_t>(memory, string_size);
     memory += sizeof(string_size);
     memcpy(memory, &chars[offset], string_size - serialize_string_with_zero_byte);
     if (serialize_string_with_zero_byte)
@@ -519,7 +525,7 @@ void ColumnString::batchSerializeValueIntoMemory(
         size_t string_size = sizeAt(start_row + i) + serialize_string_with_zero_byte;
         size_t offset = offsetAt(start_row + i);
 
-        memcpy(memories[i], &string_size, sizeof(string_size));
+        unalignedStoreLittleEndian<size_t>(memories[i], string_size);
         memories[i] += sizeof(string_size);
         memcpy(memories[i], &chars[offset], string_size - serialize_string_with_zero_byte);
         if (serialize_string_with_zero_byte)
@@ -828,6 +834,11 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
     }
     res_chars.resize_exact(res_chars_size);
 
+    /// Many copies of one string are written by copying the written part with `memcpy`, in blocks that fit in L1 cache.
+    static constexpr size_t min_copies_to_replicate_by_blocks = 16;
+    static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
+    static constexpr size_t max_bytes_to_copy_at_once = 16384;
+
     size_t curr_row = 0;
     size_t curr_offset = 0;
     for (size_t i = 0; i < col_size; ++i)
@@ -835,6 +846,36 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
         const size_t size_to_replicate = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
         const size_t string_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
         const UInt8 * src = &chars[offsets[static_cast<ssize_t>(i) - 1]];
+
+        if (size_to_replicate >= min_copies_to_replicate_by_blocks
+            && size_to_replicate * string_size >= min_bytes_to_replicate_by_blocks)
+        {
+            /// Cannot overflow: the sizes were checked above.
+            const size_t replicated_size = size_to_replicate * string_size;
+            UInt8 * dst = &res_chars[curr_offset];
+            memcpySmallAllowReadWriteOverflow15(dst, src, string_size);
+
+            /// `dst` begins with `copied` bytes of whole copies, the first `source_size` of which are copied next.
+            size_t copied = string_size;
+            size_t source_size = string_size;
+            while (copied < replicated_size)
+            {
+                const size_t size_to_copy = std::min(source_size, replicated_size - copied);
+                memcpy(dst + copied, dst, size_to_copy);
+                copied += size_to_copy;
+                if (copied <= max_bytes_to_copy_at_once)
+                    source_size = copied;
+            }
+
+            for (size_t j = 0; j < size_to_replicate; ++j)
+            {
+                curr_offset += string_size;
+                res_offsets[curr_row] = curr_offset;
+                ++curr_row;
+            }
+            continue;
+        }
+
         for (size_t j = 0; j < size_to_replicate; ++j)
         {
             memcpySmallAllowReadWriteOverflow15(
@@ -960,7 +1001,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         offsets_compressed_size,
         [my_offsets_compressed = offsets_compressed, source_offsets_elements, offsets_were_compressed]
         {
-            auto res = ColumnUInt64::create(source_offsets_elements);
+            auto res = ColumnUInt64::create();
+            res->getData().reserve_exact(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
+            res->getData().resize(source_offsets_elements);
             restoreOffsets(*my_offsets_compressed, offsets_were_compressed, res->getData());
             return res;
         });
@@ -976,7 +1019,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         {
             auto res = ColumnString::create();
 
+            res->getChars().reserve(source_chars_size + ColumnCompressed::decompress_padding_bytes);
             res->getChars().resize(source_chars_size);
+            res->getOffsets().reserve(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
             res->getOffsets().resize(source_offsets_elements);
 
             ColumnCompressed::decompressBuffer(
@@ -1092,7 +1137,7 @@ void ColumnString::updateHashWithValue(size_t n, SipHash & hash) const
     /// For compatibility, which is required in certain aggregate function states.
     size_t size_used_in_hash = string_size + 1;
 
-    hash.update(reinterpret_cast<const char *>(&size_used_in_hash), sizeof(size_used_in_hash));
+    hash.update(size_used_in_hash);
     hash.update(reinterpret_cast<const char *>(&chars[offset]), string_size);
     /// This is for compatibility
     hash.update(UInt8(0));

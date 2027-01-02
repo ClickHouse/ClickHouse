@@ -160,10 +160,12 @@ DROP TABLE t_constant_separate;
 -- the lightweight delete are not counted again
 SELECT '-- all rows lightweight';
 DROP TABLE IF EXISTS t_all_rows_lightweight;
-CREATE TABLE t_all_rows_lightweight (id UInt64) ENGINE = MergeTree ORDER BY id;
+-- One granule, so that the primary key analysis cannot prove that the two conditions together delete all rows.
+CREATE TABLE t_all_rows_lightweight (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192;
 INSERT INTO t_all_rows_lightweight SELECT number FROM numbers(10);
 DELETE FROM t_all_rows_lightweight WHERE id < 3;
-ALTER TABLE t_all_rows_lightweight DELETE WHERE id < 6, DELETE WHERE id >= 4 SETTINGS mutations_sync = 1;
+-- The second condition is on a function of the key: together with the first one it covers every row, which is not known without reading them.
+ALTER TABLE t_all_rows_lightweight DELETE WHERE id < 6, DELETE WHERE toString(id) >= '4' SETTINGS mutations_sync = 1;
 SELECT command, affected_rows FROM system.mutations WHERE database = currentDatabase() AND table = 't_all_rows_lightweight';
 SYSTEM FLUSH LOGS part_log;
 SELECT 'empty part', sum(ProfileEvents['MutationCreatedEmptyParts']) FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_all_rows_lightweight' AND event_type = 'MutatePart';

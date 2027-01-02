@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <vector>
 
@@ -14,8 +15,10 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/ColumnsWithTypeAndName.h>
+#include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -30,33 +33,69 @@ struct NodeWithInfo
     bool parents_are_only_deterministic = false;
 };
 
-/// tree size of every visited node, each node computed once
-size_t subtreeSize(const IQueryTreeNode & root, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> & sizes)
+/// The functions that can be equal to a key: equal functions have the same name.
+bool hasNameOfKey(const IQueryTreeNode & node, const NameSet & key_names)
 {
-    std::vector<std::pair<const IQueryTreeNode *, bool>> nodes{{&root, false}};
-    while (!nodes.empty())
-    {
-        const auto [node, children_done] = nodes.back();
-        nodes.pop_back();
-        if (sizes.contains(node))
-            continue;
+    const auto * function = node.as<FunctionNode>();
+    return function && key_names.contains(function->getFunctionName());
+}
 
-        if (!children_done)
+/// The tree size of `root`. Only the sizes of the functions that can be a key are asked for, so only they are remembered.
+size_t subtreeSize(const IQueryTreeNode & root, const NameSet & key_names, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> & sizes)
+{
+    struct Frame
+    {
+        const IQueryTreeNode * node = nullptr;
+        size_t next_child = 0;
+        size_t size = 1;
+    };
+
+    const auto add = [](size_t lhs, size_t rhs) { return std::min(lhs + rhs, std::numeric_limits<size_t>::max() / 2); };
+
+    if (auto it = sizes.find(&root); it != sizes.end())
+        return it->second;
+
+    size_t root_size = 0;
+    std::vector<Frame> frames;
+    frames.push_back(Frame{.node = &root});
+    while (!frames.empty())
+    {
+        auto & frame = frames.back();
+        const auto & children = frame.node->getChildren();
+        if (frame.next_child < children.size())
         {
-            nodes.emplace_back(node, true);
-            for (const auto & child : node->getChildren())
-                if (child && !sizes.contains(child.get()))
-                    nodes.emplace_back(child.get(), false);
+            const auto * child = children[frame.next_child].get();
+            ++frame.next_child;
+            if (!child)
+                continue;
+
+            if (hasNameOfKey(*child, key_names))
+            {
+                if (auto it = sizes.find(child); it != sizes.end())
+                {
+                    frame.size = add(frame.size, it->second);
+                    continue;
+                }
+            }
+
+            /// `frame` is not used after this
+            frames.push_back(Frame{.node = child});
             continue;
         }
 
-        size_t size = 1;
-        for (const auto & child : node->getChildren())
-            if (child)
-                size = std::min(size + sizes.at(child.get()), std::numeric_limits<size_t>::max() / 2);
-        sizes.emplace(node, size);
+        const auto * node = frame.node;
+        const size_t size = frame.size;
+        frames.pop_back();
+
+        if (hasNameOfKey(*node, key_names))
+            sizes.emplace(node, size);
+
+        if (frames.empty())
+            root_size = size;
+        else
+            frames.back().size = add(frames.back().size, size);
     }
-    return sizes.at(&root);
+    return root_size;
 }
 
 bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool allow_suspicious_types)
@@ -74,6 +113,11 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
     return true;
 }
 
+}
+
+bool equalKeysCanDiffer(const DataTypePtr & type)
+{
+    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
 }
 
 bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys)
@@ -103,6 +147,12 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         bool found = keys.contains(candidate);
 
+        /// Such a key does not determine a function of it: `0.` and `-0.` are one group, but `1 / x` of them differ.
+        const auto node_type = candidate->getNodeType();
+        if (found && (node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::FUNCTION)
+            && equalKeysCanDiffer(candidate->getResultType()))
+            found = false;
+
         /// A key reached through a non-deterministic function is not determined by the keys, so the
         /// expression is not a function of them (for example rand64(g) takes the key g but is random).
         if (found && !parents_are_only_deterministic)
@@ -110,7 +160,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         found_at_least_one_usage |= found;
 
-        switch (candidate->getNodeType())
+        switch (node_type)
         {
             case QueryTreeNodeType::FUNCTION:
             {
@@ -247,32 +297,45 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
     if (function_keys.empty())
         return {};
 
-    /// otherwise a reader shared with where would stop the rewrite there too
-    if (query_node.hasPrewhere() || query_node.hasWhere())
-        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
-
     /// compare slots, not nodes: two clauses can share a node
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
-    const UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> function_key_set(function_keys.begin(), function_keys.end());
-    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> sizes;
-    UnorderedSetWithMemoryTracking<size_t> key_sizes;
+
+    NameSet key_names;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> key_matches;
     for (const auto & key : function_keys)
     {
-        key_sizes.insert(subtreeSize(*key, sizes));
+        key_names.insert(key->as<FunctionNode &>().getFunctionName());
         key_matches.emplace(key.get(), true);
     }
-    /// the hash reads the whole subtree, so hash only nodes of a key's size and only once, or deep expressions get quadratic
+
+    /// Filled when the first function that is not a key itself has the name of a key: most queries have none,
+    /// and the sizes and the hashes read the whole keys.
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> sizes;
+    UnorderedSetWithMemoryTracking<size_t> key_sizes;
+    std::optional<UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases>> function_key_set;
+
+    /// The hash reads the whole subtree, so hash only functions with the name and the size of a key and only once,
+    /// or deep expressions get quadratic.
     const auto is_key = [&](const QueryTreeNodePtr & node)
     {
         const auto * function = node->as<FunctionNode>();
         if (!function || function->isConvertedToNullable())
             return function != nullptr;
-        if (!key_sizes.contains(subtreeSize(*node, sizes)))
+        if (!key_names.contains(function->getFunctionName()))
             return false;
-        auto [it, inserted] = key_matches.try_emplace(node.get());
-        if (inserted)
-            it->second = function_key_set.contains(node);
+
+        auto [it, inserted] = key_matches.try_emplace(node.get(), false);
+        if (!inserted)
+            return it->second;
+
+        if (!function_key_set)
+        {
+            for (const auto & key : function_keys)
+                key_sizes.insert(subtreeSize(*key, key_names, sizes));
+            function_key_set.emplace(function_keys.begin(), function_keys.end());
+        }
+
+        it->second = key_sizes.contains(subtreeSize(*node, key_names, sizes)) && function_key_set->contains(node);
         return it->second;
     };
 
@@ -299,6 +362,12 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
                 nodes.push_back(child.get());
         }
     }
+
+    /// Otherwise a reader shared with where would stop the rewrite there too. The copy replaces only the filters,
+    /// which are not walked above, so the readers stay the same nodes.
+    if (!readers.empty() && (query_node.hasPrewhere() || query_node.hasWhere()))
+        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+
     return readers;
 }
 

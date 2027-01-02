@@ -133,6 +133,10 @@ CI_LOGS_CREDENTIALS_HOOK = (
 # for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
 PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
 
+# Post-hook that posts a Slack alert when the job is not OK. For scheduled jobs in workflows
+# with `enable_cidb=False`, whose failures are recorded nowhere else.
+CI_BUDDY_ALERT_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_buddy_alert_hook.py"
+
 # Pre-hook (runs on the host, which has AWS access) that runs the PR performance
 # test selection where the privileged CIDB connection is reachable, and hands the
 # result to the in-docker job, which has no AWS access. See perf_select_tests_hook.py.
@@ -143,6 +147,7 @@ PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_
 # in-docker job, so the job never resolves the secret. A no-op for every job
 # that is not a targeted check.
 SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
+CI_TESTS_SLICE_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py"
 
 BINARY_DOCKER_COMMAND = (
     f"clickhouse/binary-builder{HOST_NETWORK}"
@@ -175,6 +180,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
         "./ci/jobs/scripts/qemu_smoke.py",
+        "./ci/jobs/scripts/job_hooks/build_master_head_hook.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -231,6 +237,13 @@ darwin_fast_test_digest_config = Job.CacheDigestConfig(
     ],
 )
 
+# The clang-tidy builds also depend on the clang-tidy configuration, which is not an input of the other builds.
+tidy_build_digest_config = Job.CacheDigestConfig(
+    include_paths=build_digest_config.include_paths + ["./.clang-tidy"],
+    exclude_paths=build_digest_config.exclude_paths,
+    with_git_submodules=True,
+)
+
 # The limited clang-tidy check is configured exactly like the full tidy build, so
 # it shares the build digest, and adds the files that decide what it reports or
 # whether it runs: its own selection logic, the config-time skip in
@@ -260,6 +273,9 @@ tidy_changed_files_digest_config = Job.CacheDigestConfig(
 
 TIDY_SHARDS = 4
 
+# Jobs that share the tests of `fast_test_qemu.py` between them.
+FAST_TEST_QEMU_BATCHES = 2
+
 common_build_job_config = Job.Config(
     name=JobNames.BUILD,
     runs_on=[],  # from parametrize()
@@ -272,16 +288,16 @@ common_build_job_config = Job.Config(
 )
 
 common_ft_job_config = Job.Config(
-    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK, CI_TESTS_SLICE_HOOK],
     name=JobNames.STATELESS,
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
     # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-    # --cap-add=SYS_PTRACE and --privileged for gdb in docker
-    # --root/--privileged/--cgroupns=host is required for clickhouse-test --memory-limit
+    # --cap-add=SYS_PTRACE for gdb in docker
+    # `ci_tests.slice` is mounted rw at its host path, so `/proc/self/cgroup` paths resolve for clickhouse-test --memory-limit
     # --ulimit nofile is raised so that azurite-rs (the in-process Azure Blob
     # Storage emulator) does not run out of file descriptors under parallel load
-    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cap-add=SYS_PTRACE+--privileged+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
+    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cgroup-parent=ci_tests.slice+--volume=/sys/fs/cgroup/ci_tests.slice:/sys/fs/cgroup/ci_tests.slice:rw+--cap-add=SYS_PTRACE+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/functional_tests.py",
@@ -300,6 +316,7 @@ common_ft_job_config = Job.Config(
             # The pre-hook runs that selection host-side; its result decides
             # which tests this job runs.
             "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
+            "./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
@@ -331,7 +348,7 @@ common_unit_test_job_config = Job.Config(
     name=JobNames.UNITTEST,
     runs_on=[],  # from parametrize()
     command="python3 ./ci/jobs/unit_tests_job.py --gtest_filter=-FunctionsStress.*",
-    run_in_docker="clickhouse/test-base+--privileged",
+    run_in_docker="clickhouse/test-base+--security-opt seccomp=unconfined",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/unit_tests_job.py",
@@ -412,6 +429,7 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/prefetch-integration-test-images",
         ],
     ),
+    # `--privileged`: the nested `dockerd` mounts overlayfs, sets iptables rules and writes cgroups.
     # Under `--cgroupns=host` the nested daemon parents its containers at the host's `/docker`,
     # a sibling of this cgroup, so `--memory` bounds only the harness. Explicit because the
     # daemon default is configurable and `host` would silently restore that leak.
@@ -448,7 +466,6 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
-        enable_gh_auth=True,
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -481,6 +498,30 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    libcxx_external_threading_jobs = Job.Config(
+        name=JobNames.LIBCXX_EXTERNAL_THREADING,
+        runs_on=[],
+        command="python3 ./ci/jobs/libcxx_external_threading_job.py {PARAMETER}",
+        run_in_docker="clickhouse/fasttest+--security-opt seccomp=unconfined",
+        digest_config=Job.CacheDigestConfig(
+            include_paths=[
+                "./ci/jobs/libcxx_external_threading_job.py",
+                "./ci/jobs/fast_test.py",
+                "./base/libcxx-external-threading",
+                "./contrib/llvm-project",
+                "./contrib/libcxx-cmake",
+                "./contrib/libcxxabi-cmake",
+                "./contrib/silk",
+                "./contrib/silk-cmake",
+                "./cmake/cxx.cmake",
+            ],
+        ),
+        needs_submodules=True,
+    ).parametrize(
+        Job.ParamSet(parameter="release", runs_on=RunnerLabels.ARM_MEDIUM),
+        Job.ParamSet(parameter="tsan", runs_on=RunnerLabels.AMD_MEDIUM),
+        Job.ParamSet(parameter="asan", runs_on=RunnerLabels.AMD_MEDIUM),
+    )
     # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
@@ -497,9 +538,40 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),
     )
+    # The tests of the Fast test against servers of the big-endian s390x build, which run
+    # under QEMU user-mode emulation, with the native tools of the release build. Master only:
+    # pull requests do not build s390x. See `fast_test_qemu.py`.
+    fast_test_qemu_jobs = Job.Config(
+        name=JobNames.FAST_TEST,
+        runs_on=[],  # from parametrize()
+        command="",  # from parametrize()
+        # `binary-builder` has the emulator (as for `qemu_smoke.py`) and the s390x C library.
+        # Every server runs in namespaces of its own, which needs root in a privileged container.
+        run_in_docker="clickhouse/binary-builder+--privileged+root",
+        digest_config=Job.CacheDigestConfig(
+            include_paths=fast_test_digest_config.include_paths
+            + [
+                "./ci/jobs/fast_test_qemu.py",
+                "./ci/jobs/scripts/functional_tests_results.py",
+                "./tests/s390x_blacklist.txt",
+            ],
+        ),
+        result_name_for_cidb="Tests",
+        timeout=int(3600 * 3.5),
+    ).parametrize(
+        *[
+            Job.ParamSet(
+                parameter=f"{BuildTypes.S390X}, qemu, {batch}/{FAST_TEST_QEMU_BATCHES}",
+                command=f"python3 ./ci/jobs/fast_test_qemu.py --batch {batch}/{FAST_TEST_QEMU_BATCHES}",
+                runs_on=RunnerLabels.ARM_LARGE,
+                requires=[ArtifactNames.CH_S390X, ArtifactNames.DEB_ARM_RELEASE],
+            )
+            for batch in range(1, FAST_TEST_QEMU_BATCHES + 1)
+        ]
+    )
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
-    tidy_build_arm_jobs = common_build_job_config.parametrize(
+    tidy_build_arm_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{BuildTypes.ARM_TIDY}, {i}/{TIDY_SHARDS}",
@@ -510,7 +582,7 @@ class JobConfigs:
             for i in range(1, TIDY_SHARDS + 1)
         ]
     )
-    tidy_build_amd_jobs = common_build_job_config.parametrize(
+    tidy_build_amd_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.AMD_TIDY,
             provides=[],
@@ -643,7 +715,7 @@ class JobConfigs:
                 ArtifactNames.RPM_AMD_RELEASE,
                 ArtifactNames.TGZ_AMD_RELEASE,
             ],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -654,7 +726,7 @@ class JobConfigs:
                 ArtifactNames.RPM_ARM_RELEASE,
                 ArtifactNames.TGZ_ARM_RELEASE,
             ],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
     )
     cfi_build_job = common_build_job_config.parametrize(
@@ -697,13 +769,13 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_AMD_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
             parameter=BuildTypes.ARM_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_ARM_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
     )
     extra_validation_build_jobs = common_build_job_config.set_post_hooks(
@@ -794,8 +866,6 @@ class JobConfigs:
             # and SanitizerCoverage, and that image's allocated sections already exceed
             # 2 GiB - out of reach of x86-64's 32-bit displacements, which lld cannot
             # repair with thunks, while aarch64 addresses +-4 GiB and does thunk calls.
-            # The ~94 GiB of build output also does not fit the ~135 GiB free on
-            # `amd-large` (`m7i.8xlarge`).
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
@@ -809,7 +879,7 @@ class JobConfigs:
             # arch-independent, so nothing else about the job changes.
             parameter=BuildTypes.AMD_WINDOWS,
             provides=[ArtifactNames.CH_AMD_WINDOWS],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
         ),
     )
     # tests/fuzz/build.sh runs as a POST_BUILD step of the `fuzzers` target and
@@ -1092,7 +1162,6 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
     )
-    # --root/--privileged/--cgroupns=host is required for clickhouse-test --memory-limit
     #
     # Per-arch Bugfix Validation Check (functional tests).
     #
@@ -1117,11 +1186,12 @@ class JobConfigs:
     # check, those PRs would fail Bugfix validation on the "wrong" arch.
     # Splitting per-arch + aggregating in the post-hook fixes that.
     bugfix_validation_ft_pr_jobs = Job.Config(
+        pre_hooks=[CI_TESTS_SLICE_HOOK],
         name=JobNames.BUGFIX_VALIDATE,
         runs_on=None,  # set per ParamSet
         command="python3 ./ci/jobs/functional_tests.py --options BugfixValidation",
         # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-        run_in_docker="clickhouse/stateless-test+--privileged+--cgroupns=host+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
+        run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cgroup-parent=ci_tests.slice+--volume=/sys/fs/cgroup/ci_tests.slice:/sys/fs/cgroup/ci_tests.slice:rw+--cap-add=SYS_PTRACE+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
         # No digest_config: the Bugfix Validation verdict is intentionally NOT
         # cacheable. Its inputs are not captured by any set of repository files -
         # it depends on (1) the PR's source fix and (2) the master-HEAD binary
@@ -1263,7 +1333,7 @@ class JobConfigs:
                 runs_on=RunnerLabels.AMD_LARGE,
                 requires=[ArtifactNames.CH_AMD_MSAN],
             )
-            for total_batches in (3,)
+            for total_batches in (4,)
             for batch in range(1, total_batches + 1)
         ],
         *[
@@ -1427,9 +1497,7 @@ class JobConfigs:
         # `unit_tests_dbms` needs `io_uring` (the `silk` fiber runtime calls
         # `io_uring_queue_init_params` at startup), which Docker's default seccomp
         # profile blocks — without this the before-binary aborts before any test runs.
-        # `--privileged` mirrors how the regular unit-test job runs the same binary
-        # (`clickhouse/test-base+--privileged`).
-        run_in_docker=BINARY_DOCKER_COMMAND + "+--privileged",
+        run_in_docker=BINARY_DOCKER_COMMAND + "+--security-opt seccomp=unconfined",
         needs_submodules=True,
         timeout=3600 * 4,
         digest_config=Job.CacheDigestConfig(
@@ -1470,64 +1538,64 @@ class JobConfigs:
     unittest_jobs = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="arm_debug",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.UNITTEST_ARM_DEBUG],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
             parameter="arm_tsan",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_TSAN],
         ),
         # aarch64 MSan reports uninitialized values in fiber code that x86-64 MSan finds clean.
         Job.ParamSet(
             parameter="amd_msan",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan, function_prop_fuzzer",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
             parameter="arm_tsan, function_prop_fuzzer",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_ARM_TSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
             parameter="amd_msan, function_prop_fuzzer",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
             command=_fuzzer_command,
         ),
         Job.ParamSet(
             parameter="arm_debug, wyrd",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_DEBUG],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan, wyrd",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_ASAN_UBSAN],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="arm_tsan, wyrd",
-            runs_on=RunnerLabels.ARM_LARGE,
+            runs_on=RunnerLabels.ARM_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_TSAN],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="amd_msan, wyrd",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_AMD_MSAN],
             command=_wyrd_command,
         ),
@@ -1697,14 +1765,14 @@ class JobConfigs:
                 ArtifactNames.CH_AMD_LLVM_COVERAGE_BUILD,
                 ArtifactNames.UNITTEST_LLVM_COVERAGE,
             ],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
         ),
     )
 
     unittest_llvm_coverage_job = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_llvm_coverage",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.UNITTEST_LLVM_COVERAGE],
             provides=[ArtifactNames.LLVM_COVERAGE_FILE],
         ),
@@ -1889,13 +1957,19 @@ class JobConfigs:
         allow_failure=False,
     )
     # The merge-queue counterpart of `integration_test_targeted_pr_jobs`, on the only
-    # build the queue makes. See `ci/workflows/merge_queue.py`.
+    # build the queue makes. See `ci/workflows/merge_queue.py`. Split into 2 batches that
+    # each run under the budget of the queue (`MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`):
+    # one job with a 10-minute budget ran 18 to 25 of a selection of 100 modules. A
+    # second batch the selection does not need skips itself (`split_targeted_batches`).
     integration_test_targeted_mq_jobs = common_integration_test_job_config.parametrize(
-        Job.ParamSet(
-            parameter="amd_release, targeted",
-            runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_RELEASE],
-        )
+        *[
+            Job.ParamSet(
+                parameter=f"amd_release, targeted, {batch}/2",
+                runs_on=RunnerLabels.AMD_MEDIUM,
+                requires=[ArtifactNames.CH_AMD_RELEASE],
+            )
+            for batch in range(1, 3)
+        ]
     )
     # Keeper stress job config — shared by PR and nightly workflows.
     # Mode (PR vs nightly faults vs nightly no-faults) is determined inside the job
@@ -1952,6 +2026,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -1972,6 +2051,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
@@ -2018,6 +2098,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2040,6 +2125,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
@@ -2070,17 +2156,23 @@ class JobConfigs:
         name=JobNames.LACASADELDOLOR,
         runs_on=[],  # from parametrize()
         command="python3 ./ci/jobs/lacasadeldolor_job.py",
+        # Shares ast_fuzzer_job's analyzer, which accepts a sanitizer ClickHouse
+        # process exiting 137 (shadow memory exhausts the cgroup); keep that
+        # verdict instead of promoting the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/integration",
                 "./ci/jobs/ast_fuzzer_job.py",
                 "./ci/jobs/buzzhouse_job.py",
+                "./ci/jobs/integration_test_job.py",
                 "./ci/jobs/lacasadeldolor_job.py",
                 "./ci/jobs/scripts/cidb_cluster.py",
                 "./ci/jobs/scripts/clickhouse_service.py",
                 "./ci/jobs/scripts/docker_in_docker.sh",
                 "./ci/jobs/scripts/integration_tests_configs.py",
                 "./ci/jobs/scripts/log_parser.py",
+                "./ci/jobs/scripts/prefetch-integration-test-images",
                 # `run-fuzzer.sh` runs `clickhouse_proc.py logs_export_*`
                 "./ci/jobs/scripts/clickhouse_proc.py",
                 "./ci/jobs/scripts/log_export.py",
@@ -2384,7 +2476,7 @@ class JobConfigs:
     )
     docs_job_mintlify = Job.Config(
         name=JobNames.DOCS_MINTLIFY,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/docs_job_mintlify.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2533,7 +2625,7 @@ class JobConfigs:
     )
     sqltest_master_job = Job.Config(
         name=JobNames.SQL_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/sqltest_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2562,7 +2654,7 @@ class JobConfigs:
     )
     docs_examples_job = Job.Config(
         name=JobNames.DOCS_EXAMPLES,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/docs_examples_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2602,11 +2694,11 @@ class JobConfigs:
     # inside the runtime of the fast test it runs alongside.
     docs_examples_mq_job = docs_examples_job.set_requires(
         ArtifactNames.CH_AMD_RELEASE, reset=True
-    ).set_runs_on(RunnerLabels.AMD_MEDIUM)
+    ).set_runs_on(RunnerLabels.AMD_SMALL)
     sqlstorm_test_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.SQL_STORM_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/sqlstorm_test.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2727,7 +2819,7 @@ class JobConfigs:
     )
     parser_memory_check_job = Job.Config(
         name=JobNames.PARSER_MEMORY_CHECK,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/test-base",
         command="python3 ./ci/jobs/parser_memory_check.py",
         requires=[ArtifactNames.CLICKHOUSE_EXAMPLES],
@@ -2741,7 +2833,7 @@ class JobConfigs:
     )
     storage_memory_check_job = Job.Config(
         name=JobNames.STORAGE_MEMORY_CHECK,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/test-base",
         command="python3 ./ci/jobs/storage_memory_check.py",
         requires=[ArtifactNames.CLICKHOUSE_EXAMPLES],
@@ -2761,7 +2853,10 @@ class JobConfigs:
         run_in_docker=BINARY_DOCKER_COMMAND,
         timeout=8 * 3600,
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_toolchain.py"],
+            include_paths=[
+                "./ci/jobs/build_toolchain.py",
+                "./contrib/libllvmlibc-cmake/string/",
+            ],
         ),
     ).parametrize(
         Job.ParamSet(
@@ -2794,7 +2889,7 @@ class JobConfigs:
     # comment when the change is significant.
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",

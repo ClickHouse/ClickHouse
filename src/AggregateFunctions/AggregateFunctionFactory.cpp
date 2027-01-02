@@ -8,6 +8,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -59,6 +60,8 @@ void AggregateFunctionFactory::registerFunction(const String & name, Value creat
     if (!aggregate_functions.emplace(name, creator_with_properties).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionFactory: the aggregate function name '{}' is not unique",
             name);
+
+    registerNameIgnoringCase(name);
 
     if (case_sensitiveness == Case::Insensitive)
     {
@@ -124,7 +127,7 @@ static DataTypePtr convertVariantArgument(const DataTypePtr & type, const String
             "Illegal type {} of argument for aggregate function {}: "
             "the alternatives of the Variant don't have a common supertype that can be inside Nullable{}",
             type->getName(), name, getNumericVariantSupertypeHint(type));
-    return makeNullable(supertype);
+    return makeNullable(removeSimpleAggregateFunction(supertype));
 }
 
 /// Whether the function is `nothing`, `nothingNull` or `nothingUInt64`, possibly with combinators, e.g. `nothingNullArray`.
@@ -902,24 +905,46 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
     if (name_.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
         throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too long name of aggregate function, maximum: {}", MAX_AGGREGATE_FUNCTION_NAME_LENGTH);
 
-    if (aggregate_functions.contains(name_) || isAlias(name_))
-        return true;
-
-    String name_lowercase = Poco::toLower(name_);
-    if (case_insensitive_aggregate_functions.contains(name_lowercase) || isAlias(name_lowercase))
+    if (aggregate_functions.contains(name_) || isAlias(name_) || isCaseInsensitive(name_))
         return true;
 
     String name = name_;
     while (AggregateFunctionCombinatorPtr combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
     {
         name = name.substr(0, name.size() - combinator->getName().size());
-        name_lowercase = name_lowercase.substr(0, name_lowercase.size() - combinator->getName().size());
 
-        if (aggregate_functions.contains(name) || isAlias(name) || case_insensitive_aggregate_functions.contains(name_lowercase)
-            || isAlias(name_lowercase))
+        if (aggregate_functions.contains(name) || isAlias(name) || isCaseInsensitive(name))
             return true;
     }
     return false;
+}
+
+std::optional<String> AggregateFunctionFactory::tryGetNameWithCombinatorsIgnoringCase(const String & name) const
+{
+    /// The function recurses once per combinator suffix, and not every caller checks the length of the name before.
+    if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
+        return {};
+
+    if (auto registered = tryGetNameIgnoringCase(name))
+        return registered;
+
+    /// Peel a combinator suffix and resolve the remaining prefix ignoring case. Every matching suffix
+    /// is tried, in the factory's longest-first order, and the internal `Null` combinator is skipped.
+    const String name_lowercase = Poco::toLower(name);
+    for (const auto & combinator : AggregateFunctionCombinatorFactory::instance().getAllAggregateFunctionCombinators())
+    {
+        if (combinator.combinator_ptr->isForInternalUsageOnly())
+            continue;
+
+        const String suffix_lowercase = Poco::toLower(combinator.name);
+        if (!name_lowercase.ends_with(suffix_lowercase))
+            continue;
+
+        if (auto nested = tryGetNameWithCombinatorsIgnoringCase(name.substr(0, name.size() - combinator.name.size())))
+            return *nested + combinator.name;
+    }
+
+    return {};
 }
 
 AggregateFunctionFactory & AggregateFunctionFactory::instance()

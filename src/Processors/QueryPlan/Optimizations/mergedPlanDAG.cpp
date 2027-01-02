@@ -5,6 +5,9 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Common/typeid_cast.h>
 
 #include <ranges>
@@ -86,7 +89,7 @@ std::array<bool, 2> findPaddedSides(JoinKind kind)
     return {true, true};
 }
 
-/// `unite` and `mergeInplace` splice their nodes onto the end of the list, so what a merge added is the
+/// `unite` and `splice` move their nodes to the end of the list, so what a merge added is the
 /// tail behind whatever was last before it, and a list iterator taken beforehand stays valid.
 using NodeIterator = ActionsDAG::Nodes::const_iterator;
 
@@ -132,9 +135,11 @@ MergedPlanDAG startDAGFromSource(QueryPlan::Node & node)
     /// The columns of a source are where the DAG bottoms out, so they are its inputs. They are outputs
     /// as well, because that is what the step above binds its own inputs against.
     auto & dag_outputs = merged.expression_actions.getActionsDAG()->getOutputs();
-    for (const auto & column : *node.step->getOutputHeader())
+    const auto & header = *node.step->getOutputHeader();
+    for (size_t position = 0; position < header.columns(); ++position)
     {
-        const auto * input = merged.expression_actions.addInput(column.name, column.type, /*source_relation=*/0).getNode();
+        const auto & column = header.getByPosition(position);
+        const auto * input = merged.expression_actions.addInput(column.name, column.type, {/*relation=*/0, position}).getNode();
         source.inputs.push_back(input);
         dag_outputs.push_back(input);
         merged.origins.emplace(input, MergedPlanDAG::Origin{&node, nullptr});
@@ -145,34 +150,79 @@ MergedPlanDAG startDAGFromSource(QueryPlan::Node & node)
     return merged;
 }
 
-/// Merges a step's expressions on top of what the subtree below produces. `step_dag` is bound to that
-/// subtree by name, in order, which is the rule `ActionsDAG::updateHeader` follows to build the step's
-/// input block, so a name occurring twice binds the same way here as it does at execution.
-bool mergeStepExpressions(MergedPlanDAG & merged, const ActionsDAG & step_dag, ActionsDAG::NodeMapping & clone_mapping)
+/// For each input of `step_dag`, the position of the column of `header` that it reads, by the rule of
+/// `ActionsDAG::updateHeader`: the n-th input of a name reads the n-th column of that name.
+/// Nothing when an input has no column: the step is a source then.
+std::optional<VectorWithMemoryTracking<size_t>> getInputPositions(const ActionsDAG & step_dag, const Block & header)
+{
+    const auto header_columns = tryMapHeaderColumnsToInputs(step_dag.getInputs(), header);
+    if (!header_columns)
+        return {};
+
+    VectorWithMemoryTracking<size_t> positions(step_dag.getInputs().size());
+    for (size_t position = 0; position < header_columns->size(); ++position)
+        if (!header_columns->passesThrough(position))
+            positions[header_columns->read_by[position]] = position;
+
+    return positions;
+}
+
+/// The positions that a step keeps for the inputs of its expression.
+/// Nothing when an input has no column: the step is a source then.
+std::optional<VectorWithMemoryTracking<size_t>> getInputPositions(const InputPositions & input_positions)
+{
+    VectorWithMemoryTracking<size_t> positions;
+    positions.reserve(input_positions.size());
+    for (const auto & position : input_positions)
+    {
+        if (!position)
+            return {};
+        positions.push_back(*position);
+    }
+
+    return positions;
+}
+
+/// Merges a step's expressions on top of what the subtree below produces. Input `i` of `step_dag` reads the
+/// output below at `input_positions[i]`. The outputs become the ones of the step, then the columns below that
+/// the step does not read, which is the header that `ActionsDAG::updateHeader` builds.
+bool mergeStepExpressions(
+    MergedPlanDAG & merged,
+    const ActionsDAG & step_dag,
+    const VectorWithMemoryTracking<size_t> & input_positions,
+    ActionsDAG::NodeMapping & clone_mapping)
 {
     auto & dag = *merged.expression_actions.getActionsDAG();
+    const auto & below = dag.getOutputs();
 
-    const size_t inputs_before = dag.getInputs().size();
+    auto cloned_dag = step_dag.clone(clone_mapping);
 
-    ActionsDAG::NodeMapping inputs_mapping;
-    dag.mergeInplace(step_dag.clone(clone_mapping), inputs_mapping, /*remove_dangling_inputs=*/true);
+    ActionsDAG::NodeMapping substitutions;
+    VectorWithMemoryTracking<bool> is_read(below.size(), false);
+    const auto & step_inputs = step_dag.getInputs();
+    for (size_t i = 0; i < step_inputs.size(); ++i)
+    {
+        const size_t position = input_positions[i];
+        /// The columns do not line up the way this builder assumes.
+        if (position >= below.size() || is_read[position])
+            return false;
 
-    /// An input of the step that matched no column below became an input of the merged DAG, which means
-    /// the columns do not line up the way this builder assumes.
-    if (dag.getInputs().size() != inputs_before)
-        return false;
+        is_read[position] = true;
+        substitutions.emplace(clone_mapping.at(step_inputs[i]), below[position]);
+    }
+
+    auto outputs = cloned_dag.getOutputs();
+    for (size_t position = 0; position < below.size(); ++position)
+        if (!is_read[position])
+            outputs.push_back(below[position]);
 
     /// The step's own nodes are spliced in rather than copied again, so a node of the clone is a node of
-    /// the merged DAG now - except for the inputs, which the merge resolved to nodes below.
+    /// the merged DAG - except for the inputs, which stand for the nodes below.
     for (auto & [original, cloned] : clone_mapping)
-    {
-        if (original->type != ActionsDAG::ActionType::INPUT)
-            continue;
-
-        auto it = inputs_mapping.find(cloned);
-        if (it != inputs_mapping.end())
+        if (auto it = substitutions.find(cloned); it != substitutions.end())
             cloned = it->second;
-    }
+
+    dag.splice(std::move(cloned_dag), substitutions, std::move(outputs));
 
     return true;
 }
@@ -229,6 +279,14 @@ bool canEnterStep(const QueryPlan::Node & node)
     if (typeid_cast<const BuildRuntimeFilterStep *>(step))
         return node.children.size() == 1;
 
+    /// a sort and a limit with ties pass their columns through, the limit above the subtree bounds the rows
+    if (typeid_cast<const SortingStep *>(step))
+        return node.children.size() == 1;
+
+    /// a plain limit stays a source: it bounds its own rows, so lazy materialization starts from it for what is below
+    if (const auto * limit_step = typeid_cast<const LimitStep *>(step))
+        return node.children.size() == 1 && limit_step->withTies();
+
     /// A join reads a prepared storage, as a direct join does, from a lookup that has to stay its immediate child, which a
     /// step added above the lookup - a copy of a carried column - would not be. Such a join is a source as a whole.
     if (const auto * join_step = typeid_cast<const JoinStepLogical *>(step))
@@ -251,17 +309,10 @@ const ActionsDAG::Node * cloneOf(const ActionsDAG::NodeMapping & clone_mapping, 
 }
 
 /// Unites what the right side of a join built into what the left side built; the sources of the right side are numbered
-/// after the ones of the left side. The join reads the left header first, so uniting in that order lines the columns up
-/// with its inputs, including the columns both sides happen to name alike.
+/// after the ones of the left side. The outputs of the left side come first.
 void uniteRightSide(Built & built, Built & right)
 {
-    const size_t source_shift = built.dag.sources.size();
-    auto [right_dag, right_sources] = right.dag.expression_actions.detachActionsDAG();
-    built.dag.expression_actions.getActionsDAG()->unite(std::move(right_dag));
-
-    for (auto & [right_node, node_sources] : right_sources)
-        node_sources.shift(source_shift);
-    built.dag.expression_actions.setNodeSources(right_sources);
+    built.dag.expression_actions.absorb(std::move(right.dag.expression_actions), built.dag.sources.size());
 
     built.dag.sources.append_range(std::move(right.dag.sources));
     built.dag.filter_nodes.append_range(right.dag.filter_nodes);
@@ -387,12 +438,13 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         return std::move(built);
     };
 
-    const auto mergeAndTrack = [&node](Built & built, const ActionsDAG & step_dag, ActionsDAG::NodeMapping & clone_mapping)
+    const auto mergeAndTrack = [&node](
+        Built & built, const ActionsDAG & step_dag, const VectorWithMemoryTracking<size_t> & input_positions, ActionsDAG::NodeMapping & clone_mapping)
     {
         auto & dag = *built.dag.expression_actions.getActionsDAG();
         const auto last_before = lastNodeBefore(dag);
 
-        if (!mergeStepExpressions(built.dag, step_dag, clone_mapping))
+        if (!mergeStepExpressions(built.dag, step_dag, input_positions, clone_mapping))
             return false;
 
         /// An input of the step stands for a value computed below, which has its origin already.
@@ -414,7 +466,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         auto built = std::move(children.front());
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, step_dag, clone_mapping))
+        const auto input_positions = getInputPositions(expression_step->getInputPositions());
+        if (!input_positions || !mergeAndTrack(built, step_dag, *input_positions, clone_mapping))
             return {};
 
         return finish(built, built.dag.getOutputs());
@@ -428,12 +481,18 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
 
         auto built = std::move(children.front());
 
+        /// Sizes-only inputs are still needed below the `LIMIT`.
+        for (const auto * output : built.dag.getOutputs())
+            if (!step->getOutputHeader()->has(output->result_name))
+                built.dag.step_read_nodes.push_back(output);
+
         /// Everything below is repeated by this step, as by a join.
         auto & dag = *built.dag.expression_actions.getActionsDAG();
         built.last_node_below_top_join = lastNodeBefore(dag);
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, *step_dag, clone_mapping))
+        const auto input_positions = getInputPositions(*step_dag, *step->getInputHeaders().front());
+        if (!input_positions || !mergeAndTrack(built, *step_dag, *input_positions, clone_mapping))
             return {};
 
         return finish(built, built.dag.getOutputs());
@@ -455,22 +514,33 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         return finish(built, outputs);
     }
 
+    if (typeid_cast<SortingStep *>(step) || typeid_cast<LimitStep *>(step))
+    {
+        auto built = std::move(children.front());
+
+        /// the step outputs its input, the columns it does not let go are the ones it reads
+        const auto outputs = built.dag.getOutputs();
+        const auto unneeded = step->getUnneededColumns({std::from_range, std::views::iota(size_t(0), outputs.size())}).front();
+        for (size_t position = 0; position < outputs.size(); ++position)
+            if (!std::ranges::binary_search(unneeded, position))
+                built.dag.step_read_nodes.push_back(outputs[position]);
+
+        return finish(built, outputs);
+    }
+
     if (auto * filter_step = typeid_cast<FilterStep *>(step))
     {
         const auto & step_dag = filter_step->getExpression();
         auto built = std::move(children.front());
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, step_dag, clone_mapping))
+        const auto input_positions = getInputPositions(filter_step->getInputPositions());
+        if (!input_positions || !mergeAndTrack(built, step_dag, *input_positions, clone_mapping))
             return {};
 
-        /// FilterStep erases the first output of that name from its header, so find it the same way.
+        /// The outputs of the step are the first outputs of the merged expression.
         auto & dag_outputs = built.dag.expression_actions.getActionsDAG()->getOutputs();
-        const auto filter_it = std::ranges::find_if(
-            dag_outputs, [&](const auto * output) { return output->result_name == filter_step->getFilterColumnName(); });
-
-        if (filter_it == dag_outputs.end())
-            return {};
+        const auto filter_it = dag_outputs.begin() + filter_step->getFilterOutput();
 
         built.dag.filter_nodes.push_back(*filter_it);
         if (filter_step->removesFilterColumn())
@@ -486,6 +556,15 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
     auto built = std::move(children.front());
     auto & right = children.back();
 
+    /// The outputs below the join are the columns of the left side, then the columns of the right side.
+    const size_t left_columns = built.dag.getOutputs().size();
+    VectorWithMemoryTracking<size_t> input_positions;
+    for (const auto * input : step_dag.getInputs())
+    {
+        const auto slot = join_step->getExpressionActions().getInputSlot(input);
+        input_positions.push_back(slot.relation == 0 ? slot.position : left_columns + slot.position);
+    }
+
     uniteRightSide(built, right);
 
     /// This join sits above everything either side computed, and above everything the joins below them
@@ -496,7 +575,7 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
     const auto join_padded_sides = gatePaddedSides(built, right, node, join_operator.kind);
 
     ActionsDAG::NodeMapping clone_mapping;
-    if (!mergeAndTrack(built, step_dag, clone_mapping))
+    if (!mergeAndTrack(built, step_dag, input_positions, clone_mapping))
         return {};
 
     trackPreJoinNodes(built, *join_step, clone_mapping, join_padded_sides);

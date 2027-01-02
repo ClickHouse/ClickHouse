@@ -29,6 +29,9 @@ SET async_insert = 0;
 -- Suppress error-level log messages from fuzzed queries that fail expectedly.
 SET send_logs_level = 'fatal';
 
+-- `COMMIT` returns before a new transaction can see the commit; the next transaction reads it.
+SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
+
 DROP TABLE IF EXISTS mt_txn_fuzz;
 CREATE TABLE mt_txn_fuzz (n Int64) ENGINE = MergeTree ORDER BY n;
 

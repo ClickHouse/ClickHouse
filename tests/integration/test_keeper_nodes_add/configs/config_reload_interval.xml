@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- Reload only on SYSTEM RELOAD CONFIG -->
+    <config_reload_interval_ms>3600000</config_reload_interval_ms>
+</clickhouse>

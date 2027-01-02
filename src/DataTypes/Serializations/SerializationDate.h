@@ -32,6 +32,8 @@ public:
     bool tryDeserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
     void serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const override;
 
+    [[nodiscard]] const DateLUTImpl & getTimeZone() const { return time_zone; }
+
 protected:
     const DateLUTImpl & time_zone;
 };

@@ -49,7 +49,7 @@ public:
     void validateNamespace(const String & name) const override { S3::URI::validateGCSBucket(name, {}); }
 
     ObjectStoragePtr createObjectStorage(
-        ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
+        ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override;
 
     /// A `disk = '...'` setting takes the whole backend from a native GCS disk. The inherited
     /// implementation reads the disk's `S3ObjectStorage`, which a GCS disk is not, so it is replaced
