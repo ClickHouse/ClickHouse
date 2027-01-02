@@ -505,9 +505,9 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
         {"flatten", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             /// Trino's flatten concatenates exactly one level of nesting, while ClickHouse's
-            /// `flatten` (an alias of `arrayFlatten`) collapses all levels. The inner arrays are
-            /// concatenated with `groupArrayArray`; their elements are wrapped in one-element tuples
-            /// because `groupArray` skips `NULL` values, which Trino keeps.
+            /// `flatten` (an alias of `arrayFlatten`) collapses all levels. The elements of the inner
+            /// arrays are wrapped in one-element tuples, so `arrayFlatten` stops at them and concatenates
+            /// exactly one level (reusing the nested data, unlike an aggregate function), and then unwrapped.
             requireArguments(function, arguments, 1, 1, "(array)");
             const String value = "__trino_flatten_value";
             const String inner = "__trino_flatten_inner";
@@ -528,8 +528,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                         {makeLambda({element}, makeFunctionWithArguments("tuple", {make_intrusive<ASTIdentifier>(element)})),
                          make_intrusive<ASTIdentifier>(inner)})),
                  arrays});
-            ASTPtr concatenated = makeFunctionWithArguments("arrayReduce",
-                {make_intrusive<ASTLiteral>(String("groupArrayArray")), wrap});
+            ASTPtr concatenated = makeFunctionWithArguments("arrayFlatten", {wrap});
             ASTPtr result = makeFunctionWithArguments("arrayMap",
                 {makeLambda({wrapped},
                     makeFunctionWithArguments("tupleElement",
