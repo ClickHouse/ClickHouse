@@ -1,0 +1,2 @@
+Nullable(DateTime)	Date	Date	Nullable(Date)	2026-01-02
+UInt32	Nullable(UInt32)	Nullable(UInt32)	LowCardinality(String)	42	ok
