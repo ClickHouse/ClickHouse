@@ -158,6 +158,7 @@ for _ in {1..300}; do [[ $($CLIENT --query "SELECT count() FROM stream") == 3 ]]
 $CLIENT --query "SELECT x FROM stream ORDER BY x"
 $CLIENT --query "KILL QUERY WHERE query_id = '$QUERY_ID' SYNC FORMAT Null"
 wait $QUERY_PID
+$CLIENT --query "DROP TABLE stream"
 
 echo "--- the output of a read that ends blocks by time is not parallelized"
 for wait_ms in 0 100
