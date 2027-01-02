@@ -37,6 +37,9 @@ public:
 
     bool hasInnerTable() const { return has_inner_table; }
 
+    /// The name of the table that a refresh without `APPEND` fills and then exchanges with the target table.
+    std::optional<StorageID> getRefreshScratchTableID() const;
+
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override;
