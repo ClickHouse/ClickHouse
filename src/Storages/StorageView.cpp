@@ -34,6 +34,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/PreparedSets.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <base/sort.h>
 
 #include <ranges>
@@ -48,6 +49,7 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
+#include <Core/UUID.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -809,13 +811,31 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     if (isSealed(*metadata_snapshot, context))
         return nullptr;
 
+    /// The query of such a view sees neither the current database nor the temporary tables of the reader, and each replica
+    /// repeats this check from its own session, so a name without a database must not resolve here.
+    ContextPtr lookup_context = context;
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER || metadata_snapshot->sql_security_type == SQLSecurityType::NONE)
+    {
+        auto isolated_context = Context::createCopy(context);
+        /// Some lookups, like the one of the table function `loop`, do not accept an empty name.
+        /// The name is a part of the key of the cache of access rights, so it is the same in every call.
+        static const String no_current_database = "_no_current_database_" + toString(UUIDHelpers::generateV4());
+        isolated_context->setCurrentDatabaseUnchecked(no_current_database);
+        /// Temporary tables are also looked up in the query context and in the session context.
+        isolated_context->setQueryContext(isolated_context);
+        isolated_context->setSessionContext(isolated_context);
+        for (const auto & [name, _] : isolated_context->getExternalTables())
+            isolated_context->removeExternalTable(name);
+        lookup_context = std::move(isolated_context);
+    }
+
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
     /// A stored view body reads its names as written; only the query of a table function such as `view` is query text.
-    ContextPtr build_context = context;
-    if (!query_is_table_function_argument && context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    ContextPtr build_context = lookup_context;
+    if (!query_is_table_function_argument && lookup_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
     {
-        auto context_copy = Context::createCopy(context);
+        auto context_copy = Context::createCopy(lookup_context);
         context_copy->setSetting("enable_case_insensitive_syntax", false);
         build_context = std::move(context_copy);
     }
@@ -946,7 +966,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
         return nullptr;
     };
 
-    return find_storage(inner_query_tree.get(), context);
+    return find_storage(inner_query_tree.get(), lookup_context);
 }
 
 bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
@@ -972,7 +992,7 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
         return true;
 
     const auto & inner_query = metadata.getSelectQuery().inner_query;
-    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, context);
+    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, view_context);
     if (!storage || !storage->isMergeTree())
         return true;
 

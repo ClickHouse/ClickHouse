@@ -17,13 +17,15 @@ DROP VIEW IF EXISTS v;
 DROP TABLE IF EXISTS mv;
 DROP TABLE IF EXISTS t_src;
 DROP TABLE IF EXISTS dist;
+DROP TABLE IF EXISTS dist_one;
 DROP TABLE IF EXISTS t;
 
 CREATE TABLE t (id UInt64, d DateTime('UTC')) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t VALUES (1, '1970-08-23 11:48:22'), (2, '2026-01-02 00:00:00');
 CREATE TABLE dist AS t ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), t);
+CREATE TABLE dist_one AS t ENGINE = Distributed(test_shard_localhost, currentDatabase(), t);
 CREATE VIEW v AS SELECT * FROM dist SETTINGS cast_string_to_date_time_mode = 'basic';
-CREATE VIEW v_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM remote('127.0.0.2', currentDatabase(), t);
+CREATE VIEW v_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM dist_one;
 CREATE TABLE t_src AS t;
 CREATE MATERIALIZED VIEW mv TO dist DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM t_src;
 
@@ -130,4 +132,5 @@ DROP VIEW v;
 DROP TABLE mv;
 DROP TABLE t_src;
 DROP TABLE dist;
+DROP TABLE dist_one;
 DROP TABLE t;

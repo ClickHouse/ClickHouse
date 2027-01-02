@@ -1,0 +1,45 @@
+--- the database of the body: the user chooses rdb in the query, then with USE
+v_definer	server default	empty
+v_definer	server default	empty
+v_definer_db	db	db
+v_definer_db	db	db
+v_definer_setting	db	db
+v_definer_setting	db	db
+v_none	server default	empty
+v_none	server default	empty
+v_invoker	rdb	rdb
+v_invoker	rdb	rdb
+--- names that the view stores without a database
+v_join, from rdb: UNKNOWN_TABLE
+v_function, from rdb: UNKNOWN_TABLE
+v_parameterized, from rdb: UNKNOWN_FUNCTION
+v_join, the definer has a default database, from rdb: row of db, from db: row of db
+v_function, the definer has a default database, from rdb: row of db, from db: row of db
+v_parameterized, the definer has a default database, from rdb: row of db, from db: row of db
+--- materialized views: a refresh runs in the database of the view
+insert	empty	server default
+refresh	db	server default
+--- a dictionary keeps the database of its own SETTINGS
+dict_definer	rdb
+dict_none	rdb
+--- the database setting of the definer names a missing database: only names without a database need it
+dict_missing	rdb
+refreshable_missing	db
+v_missing	2
+--- a view that hides rows stays sealed: rdb has a table of the same name without a row policy
+1
+--- parallel replicas over the view: a table with a database is found from rdb
+1
+1
+2
+3
+--- parallel replicas over the view: the reader has no grant on its table, every row is returned once
+3	6
+--- parallel replicas over the view: a table without a database, every row is returned once
+3	6
+3	6
+3	6
+3	6
+loop	3
+--- a NONE view does not run in the database of the system profile
+system	default

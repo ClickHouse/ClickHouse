@@ -72,14 +72,14 @@ LEFT JOIN
     SELECT query_id, log_comment FROM system.query_log
     WHERE current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish'
 ) AS p ON c.initial_query_id = p.query_id
-WHERE c.current_database = currentDatabase() AND NOT c.is_initial_query AND c.type = 'QueryFinish'
+WHERE c.initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT c.is_initial_query AND c.type = 'QueryFinish'
     AND c.log_comment IN ('insert', 'insert_into_view', 'read_target', 'read_definer', 'read_legacy')
 ORDER BY c.log_comment, body;
 
 SELECT 'distinct child ids';
 SELECT count() > 1, count() = uniqExact(query_id)
 FROM system.query_log
-WHERE current_database = currentDatabase() AND NOT is_initial_query
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT is_initial_query
     AND log_comment IN ('insert', 'insert_into_view', 'insert_into_none', 'dropped_target', 'no_push', 'read_target', 'read_definer', 'read_memory', 'read_legacy');
 
 SELECT 'user_query_log';
@@ -98,7 +98,7 @@ SELECT
     arrayStringConcat(arrayMap(x -> replaceAll(x, currentDatabase() || '.', ''), partitions), ',') AS partitions_read,
     arrayStringConcat(arrayMap(x -> replaceAll(x, currentDatabase(), 'db'), databases), ',') AS databases_read
 FROM system.query_log
-WHERE current_database = currentDatabase() AND NOT is_initial_query AND type = 'QueryFinish'
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT is_initial_query AND type = 'QueryFinish'
     AND log_comment IN ('read_definer', 'read_memory')
 ORDER BY log_comment;
 
@@ -109,10 +109,10 @@ SELECT
     multiIf(user = currentUser(), 'definer', user = '', 'none', 'other') AS identity,
     arrayStringConcat(arrayMap(x -> replaceAll(x, currentDatabase() || '.', ''), tables), ',') AS tables_accessed
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('dropped_target', 'insert', 'insert_into_none')
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND type = 'QueryFinish' AND log_comment IN ('dropped_target', 'insert', 'insert_into_none')
 ORDER BY log_comment, is_initial_query DESC, body;
 
 SELECT 'no push';
 SELECT countIf(is_initial_query), countIf(NOT is_initial_query)
 FROM system.query_log
-WHERE current_database = currentDatabase() AND log_comment = 'no_push';
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND log_comment = 'no_push';

@@ -3690,6 +3690,15 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 A `DEFINER` that is not the current user requires the `SET DEFINER` grant on that user, both when the view is created and with `MODIFY SQL SECURITY`.
 To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with [`ALTER TABLE ... MODIFY QUERY`](/reference/statements/alter/view#required-privileges), the same grants are necessary as to declare its SQL security.
 
+Since version 27.1, the query of a `SQL SECURITY DEFINER` view runs in the default database of the definer, and the query of a `SQL SECURITY NONE` view in the [`default_database`](/reference/settings/server-settings/settings/default#default_database) of the server.
+The current database of the user who reads the view is not used.
+This matters for names that the view stores without a database, such as the table of `joinGet`, a parameterized view, or a table in the body of a SQL function.
+It also changes the result of `currentDatabase()`.
+
+If such a name is in another database, write it with the database, or set the default database of the definer: `ALTER USER alice DEFAULT DATABASE db`.
+
+The refresh of a refreshable materialized view runs in the database of the view.
+
 Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full if it does more than select stored columns from one `MergeTree` table.
 For example, a view with `FINAL`, `GROUP BY`, or a computed column is read in full.
 Your query's conditions then apply to the result of the view, so the query can read much more data.
