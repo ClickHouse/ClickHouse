@@ -3628,15 +3628,17 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
         for (size_t page_idx = 0; page_idx < num_pages; ++page_idx)
         {
+            size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
+            size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
+            /// A page without rows is only kept by `decodeOffsetIndex` for non-repeated columns, where it holds no values.
+            /// Its statistics may be empty (e.g. `null_pages` set with empty min/max even for a required column), so don't interpret them.
+            if (end_row == start_row)
+                continue;
+            chassert(end_row > start_row); // validated in decodeOffsetIndex
+
             Range & range = hyperrectangle[column_info.idx_in_output_block];
             range = Range::createWholeUniverse();
             bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
-
-            const auto start_row = column.offset_index.page_locations[page_idx].first_row_index;
-            const auto end_row = page_idx + 1 < num_pages
-                ? column.offset_index.page_locations[page_idx + 1].first_row_index
-                : row_group.meta->num_rows;
-            chassert(end_row > start_row); // validated in decodeOffsetIndex
 
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
@@ -3644,7 +3646,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             /// Polars before 2.1 can mark a page containing NaN as all NULL despite fewer NULLs than rows.
             /// Neither the flag nor the bounds are reliable for this page.
             if (always_null && column_index.__isset.null_counts
-                && column_index.null_counts[page_idx] < end_row - start_row)
+                && column_index.null_counts[page_idx] < static_cast<Int64>(end_row - start_row))
                 continue;
 
             bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
@@ -3697,7 +3699,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
             if (first_failed != column_info.column_index_conditions.end() || pruned_by_top_k)
             {
-                if (static_cast<size_t>(start_row) > prev_row_idx)
+                if (start_row > prev_row_idx)
                     column.row_ranges_after_column_index.emplace_back(prev_row_idx, start_row);
                 prev_row_idx = end_row;
                 ++pruned_pages;
@@ -4182,9 +4184,12 @@ void Reader::decodeOffsetIndex(ColumnChunk & column, const PrimitiveColumnInfo &
         prev_row_index = loc.first_row_index;
     }
 
-    /// Arrow C++ gives a page with no rows (repeated columns) the next page's first_row_index. Such a
-    /// page can't be checked against the index without reading it, so neither index is used here.
-    if (has_page_without_rows)
+    /// Arrow C++ gives a page with no rows the next page's first_row_index. In a repeated column such
+    /// a page may still hold values (the tail of the previous page's last row), and it can't be checked
+    /// against the index without reading it, so neither index is used here. Without repetition every
+    /// value is a row, so the page must have no values: that is checked in its header, and then both
+    /// indexes stay usable, with the page skipped by `applyColumnIndex` and `determinePagesToPrefetch`.
+    if (has_page_without_rows && (column_info.levels.back().rep != 0 || !pagesWithoutRowsAreEmpty(column)))
     {
         column.offset_index.page_locations.clear();
         column.use_column_index = false;
@@ -4204,6 +4209,64 @@ void Reader::decodeOffsetIndex(ColumnChunk & column, const PrimitiveColumnInfo &
                  .offset_index = std::make_shared<const parq::OffsetIndex>(column.offset_index)});
         }
     }
+}
+
+bool Reader::pagesWithoutRowsAreEmpty(const ColumnChunk & column)
+{
+    const auto & locations = column.offset_index.page_locations;
+
+    /// The data pages may already be in memory, e.g. read with the footer of a small file. Then the headers are
+    /// taken from there, otherwise each is read separately rather than fetching the whole column chunk for them.
+    std::optional<std::span<const char>> chunk;
+    const Int64 chunk_begin = column.meta->meta_data.data_page_offset;
+    if (column.data_pages_prefetch && chunk_begin >= 0)
+        chunk = prefetcher.getRangeDataIfReady(column.data_pages_prefetch);
+
+    PaddedPODArray<char> buf;
+    /// The last page has rows, as validated in `decodeOffsetIndex`.
+    for (size_t i = 0; i + 1 < locations.size(); ++i)
+    {
+        const auto & loc = locations[i];
+        if (loc.first_row_index != locations[i + 1].first_row_index)
+            continue;
+
+        /// A page without values is little more than its header.
+        size_t header_bytes = std::min(size_t(loc.compressed_page_size), size_t(4096));
+        const char * header_data = nullptr;
+        /// `decodeOffsetIndex` validated `loc.offset >= data_page_offset`.
+        if (chunk && size_t(loc.offset - chunk_begin) < chunk->size())
+        {
+            size_t offset_in_chunk = size_t(loc.offset - chunk_begin);
+            header_bytes = std::min(header_bytes, chunk->size() - offset_in_chunk);
+            header_data = chunk->data() + offset_in_chunk;
+        }
+        else
+        {
+            buf.resize(header_bytes);
+            prefetcher.readSync(buf.data(), buf.size(), size_t(loc.offset));
+            header_data = buf.data();
+        }
+        parq::PageHeader header;
+        try
+        {
+            decodePageHeader(header, header_data, header_bytes);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::INCORRECT_DATA)
+                throw;
+            return false;
+        }
+
+        bool empty = false;
+        if (header.type == parq::PageType::DATA_PAGE)
+            empty = header.data_page_header.num_values == 0;
+        else if (header.type == parq::PageType::DATA_PAGE_V2)
+            empty = header.data_page_header_v2.num_values == 0 && header.data_page_header_v2.num_rows == 0;
+        if (!empty)
+            return false;
+    }
+    return true;
 }
 
 void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & row_subgroup, const RowGroup & row_group, VectorWithMemoryTracking<PrefetchHandle *> & out)
@@ -4245,6 +4308,9 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             while (ranges_idx < row_ranges.size() && row_ranges[ranges_idx].second <= size_t(loc.first_row_index))
                 ++ranges_idx;
             size_t page_end = size_t(page_idx + 1 < locations.size() ? locations[page_idx + 1].first_row_index : row_group.meta->num_rows);
+            /// A page without rows holds no values in a non-repeated column (see `decodeOffsetIndex`).
+            if (page_end == size_t(loc.first_row_index))
+                continue;
             if (ranges_idx < row_ranges.size() && row_ranges[ranges_idx].first < page_end)
             {
                 /// The range for lazy materialization spans the first to last requested row. Leave

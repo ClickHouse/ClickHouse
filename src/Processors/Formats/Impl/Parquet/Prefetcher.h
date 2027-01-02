@@ -106,6 +106,10 @@ public:
     /// The returned pointer is valid as long as the PrefetchHandle is alive.
     std::span<const char> getRangeData(const PrefetchHandle & request);
 
+    /// Like getRangeData, but only if the data is already in memory: returns nullopt instead of reading it or
+    /// waiting for a prefetch in progress. The data is not counted as used.
+    std::optional<std::span<const char>> getRangeDataIfReady(const PrefetchHandle & request);
+
     /// Pass-through read from the underlying ReadBuffer.
     void readSync(char * to, size_t n, size_t offset);
 
@@ -302,6 +306,8 @@ private:
     static void decreaseTaskRefcount(Task * task, size_t amount);
     void scheduleTask(Task * task);
     Task::State runTask(Task * task);
+    /// The data of a request whose task is `Done`.
+    static std::span<const char> getDataOfDoneTask(const RequestState * req, const Task * task);
     [[noreturn]] void rethrowException(Task * task);
 };
 
