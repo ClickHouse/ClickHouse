@@ -52,7 +52,7 @@ public:
     }
 
     /// The rows of every value, once the pass finished.
-    const UnorderedMapWithMemoryTracking<UInt64, UInt64> & get() const { return rows; }
+    [[nodiscard]] const UnorderedMapWithMemoryTracking<UInt64, UInt64> & get() const { return rows; }
 
 private:
     std::mutex mutex;
@@ -75,7 +75,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKValueRowsTransform"; }
+    [[nodiscard]] String getName() const override { return "TopKValueRowsTransform"; }
 
 protected:
     void transform(Chunk & chunk) override
@@ -101,7 +101,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKValueRows"; }
+    [[nodiscard]] String getName() const override { return "TopKValueRows"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
@@ -272,7 +272,7 @@ private:
     UInt64 restricted_rows = 0;
 
     /// Whether the mode pays off with restricted passes that aggregate `rows` rows (see `max_restricted_rows_share`).
-    bool paysOff(UInt64 rows) const
+    [[nodiscard]] bool paysOff(UInt64 rows) const
     {
         return static_cast<double>(rows) <= max_restricted_rows_share * static_cast<double>(input_rows);
     }

@@ -81,7 +81,7 @@ public:
     {
     }
 
-    String getName() const override { return "LearnTopKCandidatesTransform"; }
+    [[nodiscard]] String getName() const override { return "LearnTopKCandidatesTransform"; }
 
 private:
     const size_t top;
@@ -131,7 +131,7 @@ public:
     {
     }
 
-    String getName() const override { return "MultiPassTopKGateTransform"; }
+    [[nodiscard]] String getName() const override { return "MultiPassTopKGateTransform"; }
 
     Status prepare() override
     {
@@ -209,7 +209,7 @@ public:
     {
     }
 
-    String getName() const override { return "MultiPassTopKController"; }
+    [[nodiscard]] String getName() const override { return "MultiPassTopKController"; }
 
     /// Builds the first pass of the mode and returns its pipeline, whose output is the first input. Called once, before
     /// the pipeline runs.
@@ -327,7 +327,7 @@ private:
             input.close();
     }
 
-    bool allOutputsFinished() const
+    [[nodiscard]] bool allOutputsFinished() const
     {
         return std::ranges::all_of(outputs, [](const OutputPort & output) { return output.isFinished(); });
     }

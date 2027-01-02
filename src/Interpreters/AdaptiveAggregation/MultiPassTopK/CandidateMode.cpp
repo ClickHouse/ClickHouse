@@ -47,7 +47,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKHotCellsTransform"; }
+    [[nodiscard]] String getName() const override { return "TopKHotCellsTransform"; }
 
 protected:
     void transform(Chunk & chunk) override
@@ -93,7 +93,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKHotCells"; }
+    [[nodiscard]] String getName() const override { return "TopKHotCells"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {

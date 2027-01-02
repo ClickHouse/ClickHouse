@@ -83,7 +83,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKBestGroups"; }
+    [[nodiscard]] String getName() const override { return "TopKBestGroups"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {

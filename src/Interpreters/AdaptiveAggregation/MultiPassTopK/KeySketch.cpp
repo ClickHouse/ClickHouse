@@ -51,7 +51,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKKeySketchTransform"; }
+    [[nodiscard]] String getName() const override { return "TopKKeySketchTransform"; }
 
 protected:
     void consume(Chunk chunk) override
@@ -100,12 +100,12 @@ public:
     {
     }
 
-    String getName() const override { return "__topKHotFineCells"; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return make_intrusive<DataTypeUInt8>(); }
+    [[nodiscard]] String getName() const override { return "__topKHotFineCells"; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return make_intrusive<DataTypeUInt8>(); }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto result = ColumnUInt8::create(input_rows_count);
         auto & filter = result->getData();
@@ -134,7 +134,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKKeySketch"; }
+    [[nodiscard]] String getName() const override { return "TopKKeySketch"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {

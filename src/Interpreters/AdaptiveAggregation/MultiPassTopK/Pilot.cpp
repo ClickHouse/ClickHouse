@@ -99,7 +99,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKPilotGranuleTransform"; }
+    [[nodiscard]] String getName() const override { return "TopKPilotGranuleTransform"; }
 
 protected:
     void transform(Chunk & chunk) override
@@ -137,7 +137,7 @@ public:
     {
     }
 
-    String getName() const override { return "TopKPilotGranule"; }
+    [[nodiscard]] String getName() const override { return "TopKPilotGranule"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
