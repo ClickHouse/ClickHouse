@@ -33,6 +33,7 @@
 
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Stopwatch.h>
 
 
@@ -87,9 +88,13 @@ struct SSLOperationResult
 };
 
 
+/// The TLS state of a socket (the `SSL` object, its record buffers, session tickets) is allocated and freed
+/// under `ServerOwnedMemoryScope`: the socket can outlive the query that happens to read or write it.
 template <typename Operation>
 SSLOperationResult performSSLOperation(SSL * ssl, Operation && operation, bool zeroIsError = true)
 {
+	ServerOwnedMemoryScope serverOwned;
+
 	/// The error queue contract for TLS I/O and `SSL_get_error`:
 	/// https://docs.openssl.org/3.5/man3/SSL_get_error/
 	/// The queue is cleared with `ERR_clear_error`:
@@ -213,6 +218,7 @@ const BIO_METHOD * SecureSocketImpl::getBioMethod() const
 void SecureSocketImpl::acceptSSL()
 {
 	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	ServerOwnedMemoryScope serverOwned;
 	poco_assert (!_pSSL);
 	_fatalError = false;
 	_pendingWrite = false;
@@ -283,6 +289,7 @@ void SecureSocketImpl::connectNB(const SocketAddress& address)
 void SecureSocketImpl::connectSSL(bool performHandshake)
 {
 	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	ServerOwnedMemoryScope serverOwned;
 	poco_assert (!_pSSL);
 	poco_assert (_pSocket->initialized());
 	_fatalError = false;
@@ -559,7 +566,10 @@ NonBlockingFilterBIO& SecureSocketImpl::nonBlockingFilter()
 	if (_fatalError)
 		throw SSLException("The TLS connection is broken after a fatal error");
 	if (!_nonBlockingFilter)
+	{
+		ServerOwnedMemoryScope serverOwned;
 		_nonBlockingFilter = &NonBlockingFilterBIO::install(_pSSL, *_pSocket);
+	}
 	return *_nonBlockingFilter;
 }
 
@@ -1069,6 +1079,7 @@ std::string SecureSocketImpl::getServerNameIndication() const
 void SecureSocketImpl::reset()
 {
 	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	ServerOwnedMemoryScope serverOwned;
 	close();
 	if (_pSSL)
 	{

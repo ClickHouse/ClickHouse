@@ -16,6 +16,7 @@
 
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include "Poco/Net/HTTPResponse.h"
 #include "Poco/Net/Net.h"
@@ -79,8 +80,8 @@ namespace Net
         bool complete() const { return _state == State::Done; }
         /// Whether `response` has the whole header of the final response.
 
-        HTTPResponse & response() { return _response; }
-        const HTTPResponse & response() const { return _response; }
+        HTTPResponse & response() { return *_response; }
+        const HTTPResponse & response() const { return *_response; }
 
         const HTTPHeaderLimits & limits() const { return _limits; }
 
@@ -122,7 +123,8 @@ namespace Net
         void startResponse();
 
         HTTPHeaderLimits _limits;
-        HTTPResponse _response;
+        /// `HTTPResponse::clear` keeps the memory of the strings, so `reset` creates a new one.
+        std::optional<HTTPResponse> _response{std::in_place};
         State _state = State::Start;
         bool _statusLineComplete = false;
         int _fields = 0;
