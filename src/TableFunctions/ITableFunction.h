@@ -65,6 +65,10 @@ public:
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
 
+    /// Whether the argument at `position` of the analyzed arguments can be a table function, e.g. the second one of `remote('host', numbers(3))`.
+    /// A function in any other argument is an ordinary one, even if a table function has the same name, e.g. `format`.
+    virtual bool isTableFunctionArgument(size_t /*position*/, size_t /*num_arguments*/) const { return false; }
+
     /** Return true if `function_name` is a special wrapper argument of this table function (for example, `body` of `url`).
       * Its index must be returned by `skipAnalysisForArguments`, because the wrapper itself is not a regular function,
       * but its first argument is still resolved in the enclosing scope, so that it can use `WITH` aliases and CTEs

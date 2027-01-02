@@ -33,6 +33,7 @@ namespace DB
             static constexpr auto name = "loop";
             std::string getName() const override { return name; }
             bool canBeUsedToCreateTable() const override { return false; }
+            bool isTableFunctionArgument(size_t position, size_t num_arguments) const override { return position == 0 && num_arguments == 1; }
         private:
             StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
             const char * getStorageEngineName() const override { return "Loop"; }

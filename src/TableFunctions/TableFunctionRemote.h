@@ -27,6 +27,8 @@ public:
 
     bool needStructureConversion() const override { return false; }
 
+    bool isTableFunctionArgument(size_t position, size_t /*num_arguments*/) const override { return position == 1; }
+
 private:
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;

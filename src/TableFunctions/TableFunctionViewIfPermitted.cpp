@@ -63,6 +63,8 @@ public:
     /// then decided under the connection's credentials instead of the reader's grants.
     bool dependsOnCurrentUserGrants() const override { return true; }
 
+    bool isTableFunctionArgument(size_t position, size_t /*num_arguments*/) const override { return position == 1; }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
