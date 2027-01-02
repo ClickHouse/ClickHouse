@@ -48,7 +48,19 @@ namespace ErrorCodes
 namespace
 {
 
-bool containsVolatileFunction(const QueryTreeNodePtr & node);
+bool containsVolatileFunction(const QueryTreeNodePtr & node)
+{
+    checkStackSize();
+
+    if (!node || node->as<QueryNode>() || node->as<UnionNode>())
+        return false;
+
+    const auto * function_node = node->as<FunctionNode>();
+    if (function_node && function_node->isOrdinaryCall() && !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+        return true;
+
+    return std::ranges::any_of(node->getChildren(), containsVolatileFunction);
+}
 
 /// Whether the function can return another value for the same row when it is computed again.
 bool isVolatileFunction(const QueryTreeNodePtr & node)
@@ -62,16 +74,6 @@ bool isVolatileFunction(const QueryTreeNodePtr & node)
            {
                return argument->template as<LambdaNode>() && containsVolatileFunction(argument);
            });
-}
-
-bool containsVolatileFunction(const QueryTreeNodePtr & node)
-{
-    checkStackSize();
-
-    if (!node || node->as<QueryNode>() || node->as<UnionNode>())
-        return false;
-
-    return isVolatileFunction(node) || std::ranges::any_of(node->getChildren(), containsVolatileFunction);
 }
 
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
@@ -518,9 +520,15 @@ public:
 
         /// An ALIAS column used by a correlated subquery is computed by this query.
         if (auto * query_node = node->as<QueryNode>())
-            return visit(query_node->getCorrelatedColumnsNode(), in_join_condition, in_alias_column);
+        {
+            visit(query_node->getCorrelatedColumnsNode(), in_join_condition, in_alias_column);
+            return;
+        }
         if (auto * union_node = node->as<UnionNode>())
-            return visit(union_node->getCorrelatedColumnsNode(), in_join_condition, in_alias_column);
+        {
+            visit(union_node->getCorrelatedColumnsNode(), in_join_condition, in_alias_column);
+            return;
+        }
 
         if (const auto * column_node = node->as<ColumnNode>())
         {
