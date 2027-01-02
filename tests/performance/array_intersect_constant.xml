@@ -1,0 +1,17 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <query>SELECT arrayIntersect([number % 5000, number % 777, number % 31], range(10)) FROM numbers(5000000) FORMAT Null</query>
+    <query>SELECT arrayIntersect([number % 5000, number % 777, number % 31], range(1000)) FROM numbers(500000) FORMAT Null</query>
+    <query>SELECT arrayIntersect(range(1000), [number % 5000, number % 777, number % 31]) FROM numbers(200000) FORMAT Null</query>
+    <query>SELECT arrayIntersect([toString(number % 5000), toString(number % 777)], arrayMap(x -> toString(x), range(1000))) FROM numbers(200000) FORMAT Null</query>
+
+    <query>SELECT arrayIntersect([toUInt64(1)], range(toUInt64(1000 + number % 2))) FROM numbers(100000) FORMAT Null</query>
+    <query>SELECT arrayIntersect(range(1000), arrayMap(x -> (541 * x + number) % 1000, range(1000))) FROM numbers(20000) FORMAT Null</query>
+    <query>SELECT arrayIntersect(range(300000), arrayMap(x -> (541 * x + number) % 300000, range(300000))) FROM numbers(48) FORMAT Null SETTINGS max_block_size = 8</query>
+
+    <query>SELECT arrayIntersect([number], range(1000000)) FROM numbers(1000) FORMAT Null SETTINGS max_block_size = 8</query>
+    <query>SELECT arrayIntersect(range(toUInt64(number % 1)), range(toUInt64(1000000))) FROM numbers(10000000) FORMAT Null</query>
+</test>

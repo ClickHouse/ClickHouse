@@ -25,10 +25,13 @@
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/range.h>
+#include <base/sort.h>
 #include <base/TypeLists.h>
 #include <Interpreters/castColumn.h>
 #include <IO/ReadBufferFromString.h>
 
+#include <algorithm>
+#include <bit>
 #include <optional>
 
 
@@ -101,6 +104,9 @@ private:
     /// Initially allocate a piece of memory for 64 elements. NOTE: This is just a guess.
     static constexpr size_t INITIAL_SIZE_DEGREE = 6;
 
+    /// With fewer rows, `executeIntersectWithConstants` can be slower if the arrays have many common values.
+    static constexpr size_t min_rows_to_intersect_constants_once = 8;
+
     struct UnpackedArrays
     {
         size_t base_rows = 0;
@@ -144,6 +150,9 @@ private:
 
     template <typename Map, typename ColumnType, bool is_numeric_column>
     static ColumnPtr execute(const UnpackedArrays & arrays, MutableColumnPtr result_data, ArraySetMode mode);
+
+    template <typename Map, typename ColumnType, bool is_numeric_column>
+    static ColumnPtr executeIntersectWithConstants(const UnpackedArrays & arrays, MutableColumnPtr result_data);
 
     template <typename Map, typename ColumnType, bool is_numeric_column>
     static void insertElement(typename Map::LookupResult pair, size_t & result_offset, ColumnType & result_data, NullMap & null_map, bool use_null_map);
@@ -740,11 +749,259 @@ static ALWAYS_INLINE typename Map::mapped_type * findOrInsertSerialized(Map & ma
     }
 }
 
+/// The intersection of the constant arguments is the same in every row, so it is calculated once per block.
+/// Its values are numbered in the order of the first constant argument, and the rows only look up these numbers.
+template <typename Map, typename ColumnType, bool is_numeric_column>
+ColumnPtr FunctionArrayIntersect::executeIntersectWithConstants(const UnpackedArrays & arrays, MutableColumnPtr result_data_ptr)
+{
+    struct Argument
+    {
+        const UnpackedArrays::UnpackedArray * array;
+        const ColumnType * column;
+        size_t total_elements;
+    };
+
+    VectorWithMemoryTracking<Argument> const_args;
+    VectorWithMemoryTracking<Argument> non_const_args;
+    for (const auto & array : arrays.args)
+    {
+        const ColumnType * column = nullptr;
+        if constexpr (std::is_same_v<ColumnType, IColumn>)
+            column = array.nested_column;
+        else
+            column = checkAndGetColumn<ColumnType>(array.nested_column);
+
+        if (!column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected array type for function arrayIntersect");
+
+        (array.is_const ? const_args : non_const_args).push_back({&array, column, array.offsets->back()});
+    }
+
+    std::ranges::stable_sort(non_const_args, {}, &Argument::total_elements);
+
+    Arena arena;
+    Map map;
+
+    auto process_elements = [&]<bool fill_map>(const Argument & arg, size_t begin, size_t end, auto && on_null, auto && on_value)
+    {
+        const ColumnType * column = arg.column;
+        const std::optional<NullMapView> null_map = arg.array->null_map;
+        const std::optional<NullMapView> overflow_mask = arg.array->overflow_mask;
+
+        /// The compiler does not lift the mask checks out of the loop.
+        auto process = [&]<bool has_masks>()
+        {
+            for (size_t i = begin; i < end; ++i)
+            {
+                if constexpr (has_masks)
+                {
+                    if (null_map && (*null_map)[i])
+                    {
+                        on_null(i);
+                        continue;
+                    }
+
+                    if (overflow_mask && (*overflow_mask)[i])
+                        continue;
+                }
+
+                typename Map::mapped_type * value = nullptr;
+                if constexpr (is_numeric_column)
+                    value = findOrInsert<fill_map>(map, column->getElement(i));
+                else if constexpr (std::is_same_v<ColumnType, ColumnString> || std::is_same_v<ColumnType, ColumnFixedString>)
+                    value = findOrInsert<fill_map>(map, column->getDataAt(i));
+                else
+                {
+                    const char * data = nullptr;
+                    value = findOrInsertSerialized<fill_map>(map, arena, column->serializeValueIntoArena(i, arena, data, nullptr));
+                }
+
+                if (value)
+                    on_value(i, *value);
+            }
+        };
+
+        if (null_map || overflow_mask)
+            process.template operator()<true>();
+        else
+            process.template operator()<false>();
+    };
+
+    const Argument & shortest_const = *std::ranges::min_element(const_args, {}, &Argument::total_elements);
+    const Argument & shortest
+        = shortest_const.total_elements < non_const_args.front().total_elements ? shortest_const : non_const_args.front();
+    process_elements.template operator()<true>(shortest, 0, shortest.total_elements, [](size_t) {}, [](size_t, size_t &) {});
+
+    /// The map counts the constant arguments that have the value, then a common value gets `num_const + number`.
+    const size_t num_const = const_args.size();
+    bool null_is_common = arrays.nullable_result;
+    for (size_t arg_num = 1; arg_num < num_const; ++arg_num)
+    {
+        bool has_null = false;
+        process_elements.template operator()<false>(
+            const_args[arg_num],
+            0,
+            const_args[arg_num].total_elements,
+            [&](size_t) { has_null = true; },
+            [&](size_t, size_t & count)
+            {
+                if (count == arg_num - 1)
+                    ++count;
+            });
+        null_is_common = null_is_common && has_null;
+    }
+
+    VectorWithMemoryTracking<size_t> positions;
+    std::optional<size_t> null_number;
+    process_elements.template operator()<false>(
+        const_args[0],
+        0,
+        const_args[0].total_elements,
+        [&](size_t i)
+        {
+            if (null_is_common && !null_number)
+            {
+                null_number = positions.size();
+                positions.push_back(i);
+            }
+        },
+        [&](size_t i, size_t & count)
+        {
+            if (count == num_const - 1)
+            {
+                count = num_const + positions.size();
+                positions.push_back(i);
+            }
+        });
+
+    const size_t rows = arrays.base_rows;
+    const size_t num_non_const = non_const_args.size();
+    const auto & first_arg = arrays.args.front();
+    const ColumnType & common_values = *const_args[0].column;
+
+    auto & result_data = static_cast<ColumnType &>(*result_data_ptr);
+    auto result_offsets_column = ColumnArray::ColumnOffsets::create(rows, 0);
+    auto & result_offsets = result_offsets_column->getData();
+    auto null_map_column = ColumnUInt8::create();
+    NullMap & null_map = null_map_column->getData();
+
+    /// `row * num_non_const + n` if the first `n` processed arguments of the row have the value.
+    /// The previous rows leave at most `row * num_non_const`, so it is not cleared between the rows.
+    VectorWithMemoryTracking<size_t> progress(positions.size(), 0);
+    VectorWithMemoryTracking<size_t> found(positions.size());
+    size_t found_size = 0;
+
+    size_t result_offset = 0;
+    auto insert_if_common = [&](size_t number, size_t row_end)
+    {
+        if (progress[number] != row_end)
+            return;
+
+        const bool is_null = number == null_number;
+        if (is_null)
+            result_data.insertDefault();
+        else if constexpr (is_numeric_column)
+            result_data.insertValue(common_values.getElement(positions[number]));
+        else
+            result_data.insertFrom(common_values, positions[number]);
+
+        if (arrays.nullable_result)
+            null_map.push_back(is_null);
+        ++result_offset;
+    };
+
+    for (size_t row = 0; row < rows && !positions.empty(); ++row)
+    {
+        const size_t row_start = row * num_non_const;
+        const size_t row_end = row_start + num_non_const;
+        bool has_common = false;
+        bool scan_all_numbers = false;
+        found_size = 0;
+
+        for (size_t arg_num = 0; arg_num < num_non_const; ++arg_num)
+        {
+            const Argument & arg = non_const_args[arg_num];
+            const size_t begin = (*arg.array->offsets)[static_cast<ssize_t>(row) - 1];
+            const size_t end = (*arg.array->offsets)[row];
+
+            /// For a long array, scanning all numbers in order is faster than sorting the found ones.
+            bool fill_found = arg.array == &first_arg;
+            if (first_arg.is_const && arg_num + 1 == num_non_const)
+            {
+                scan_all_numbers = (end - begin) * std::bit_width(end - begin) >= progress.size();
+                fill_found = !scan_all_numbers;
+            }
+
+            has_common = false;
+            auto on_number = [&](size_t number)
+            {
+                if (std::max(progress[number], row_start) != row_start + arg_num)
+                    return;
+                progress[number] = row_start + arg_num + 1;
+                has_common = true;
+                if (fill_found)
+                {
+                    found[found_size] = number;
+                    ++found_size;
+                }
+            };
+
+            process_elements.template operator()<false>(
+                arg,
+                begin,
+                end,
+                [&](size_t)
+                {
+                    if (null_number)
+                        on_number(*null_number);
+                },
+                [&](size_t, size_t value)
+                {
+                    if (value >= num_const)
+                        on_number(value - num_const);
+                });
+
+            if (!has_common)
+                break;
+        }
+
+        if (has_common && scan_all_numbers)
+        {
+            for (size_t number = 0; number < progress.size(); ++number)
+                insert_if_common(number, row_end);
+        }
+        else if (has_common)
+        {
+            if (first_arg.is_const)
+                ::sort(found.begin(), found.begin() + found_size);
+            for (size_t i = 0; i < found_size; ++i)
+                insert_if_common(found[i], row_end);
+        }
+
+        result_offsets[row] = result_offset;
+    }
+
+    ColumnPtr result_column = std::move(result_data_ptr);
+    if (arrays.nullable_result)
+        result_column = ColumnNullable::create(result_column, std::move(null_map_column));
+    return ColumnArray::create(result_column, std::move(result_offsets_column));
+}
+
 template <typename Map, typename ColumnType, bool is_numeric_column>
 ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, MutableColumnPtr result_data_ptr, ArraySetMode mode)
 {
     auto args = arrays.args.size();
     auto rows = arrays.base_rows;
+
+    if (mode == ArraySetMode::Intersect && rows >= min_rows_to_intersect_constants_once)
+    {
+        const bool has_const = std::ranges::any_of(arrays.args, [](const auto & arg) { return arg.is_const; });
+        const bool has_non_const = std::ranges::any_of(arrays.args, [](const auto & arg) { return !arg.is_const; });
+        /// If an argument is empty in all rows, the loop below skips the rows without reading the constants.
+        const bool has_empty = std::ranges::any_of(arrays.args, [](const auto & arg) { return arg.offsets->back() == 0; });
+        if (has_const && has_non_const && !has_empty)
+            return executeIntersectWithConstants<Map, ColumnType, is_numeric_column>(arrays, std::move(result_data_ptr));
+    }
 
     bool has_nullable = false;
 
