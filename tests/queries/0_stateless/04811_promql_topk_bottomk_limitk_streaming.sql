@@ -20,7 +20,7 @@ SELECT
 FROM numbers(3000);
 
 SELECT count(), sum(length(samples))
-FROM prometheusQueryRange('prometheus', 'topk(10, last_over_time(big[10]))', 100, 2090, 10)
+FROM prometheusQuery('prometheus', 'topk(10, last_over_time(big[10]))', start_time = 100, end_time = 2090, step = 10)
 SETTINGS max_memory_usage = 2000000000;
 
 DROP TABLE prometheus;

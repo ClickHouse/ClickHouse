@@ -756,7 +756,7 @@ public:
 class FunctionSHA1 : public TargetSpecific::Default::FunctionSHA1Impl
 {
 public:
-    explicit FunctionSHA1([[maybe_unused]] ContextPtr context)
+    FunctionSHA1()
     {
         if (OpenSSLInitializer::instance().isFIPSEnabled())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} is not available in FIPS mode", name);
@@ -776,7 +776,7 @@ public:
         return impl->executeImpl(arguments, result_type, input_rows_count);
     }
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionSHA1>(context); }
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSHA1>(); }
 
 private:
     std::unique_ptr<IFunction> impl;

@@ -30,9 +30,9 @@ SELECT metric_name, tags['instance'], toUnixTimestamp(bucket) FROM timeSeriesTag
 SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table LIKE '.inner\_id.tags.%' AND active ORDER BY partition;
 
 SELECT '-- queries in one bucket, over two months, in a time range without samples';
-SELECT tags, value FROM prometheusQuery(ts, 'cpu', 87470) ORDER BY ALL;
-SELECT tags, value FROM prometheusQuery(ts, 'count_over_time(cpu[31d])', 2700010) ORDER BY ALL;
-SELECT count() FROM prometheusQuery(ts, 'cpu', 500000);
+SELECT tags, value FROM prometheusQuery(ts, 'cpu', time = 87470) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery(ts, 'count_over_time(cpu[31d])', time = 2700010) ORDER BY ALL;
+SELECT count() FROM prometheusQuery(ts, 'cpu', time = 500000);
 
 SELECT '-- a bucket with histogram samples only';
 SELECT samples, arrayMap(h -> (h.timestamp, h.count_int), histograms) FROM timeSeriesSelector(ts, 'mixed', min_time = 80000, max_time = 90000, return_columns = 'id_samples_histograms');

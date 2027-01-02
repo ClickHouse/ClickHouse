@@ -1,0 +1,35 @@
+-- a path under Nullable, Array, Tuple and Variant
+n.Abc	n.abc	n.Abc.:`Int64`
+1	2	1
+1	\N	1
+arr.Abc	tup.j.Abc	ntup.j.Abc	v.json.Abc
+[1]	1	1	1
+[1]	1	1	1
+1	\N
+1	\N
+1
+2
+-- a key of a Map
+m.key_Abc	m.key_abc	arrm.key_Abc
+1	2	[1]
+1	0	[1]
+-- static subcolumns next to them are matched ignoring case
+5	['Abc','abc']	1
+5	['Abc']	1
+-- in an expression
+1	2
+1	\N
+1
+1
+{"Abc":1,"abc":2}	1	{'Abc':1,'abc':2}	1
+{"Abc":1}	1	{'Abc':1}	1
+[1]	[1]
+[1]	[1]
+1
+1
+-- through a shard
+1	1	1
+1	1	1
+-- static members that differ only in case collide before a path too
+-- a member with no path is not affected
+1	1
