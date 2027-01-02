@@ -54,6 +54,6 @@ WHERE initial_query_id = (
         SELECT query_id FROM system.query_log
         WHERE current_database = currentDatabase() AND log_comment = '05233_shuffle_merge' AND is_initial_query AND type = 'QueryFinish'
         ORDER BY event_time DESC LIMIT 1)
-    AND query_id LIKE '%::stage_0%' AND event_date >= yesterday();
+    AND query_id LIKE '%::stage_0%' AND event_date >= yesterday() AND event_time >= now() - 600;
 
 DROP TABLE t_shuffle_merge_unordered;

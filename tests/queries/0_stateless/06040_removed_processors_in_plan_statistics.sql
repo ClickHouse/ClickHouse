@@ -29,7 +29,7 @@ INNER JOIN
 (
     SELECT query_id, countIf(plan_step_name = 'Sorting') AS logged_processors, countIf(name = 'BufferingToFileSink') AS writers
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND query_id IN
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id IN
     (
         SELECT query_id FROM system.query_log
         WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '06040_sort'

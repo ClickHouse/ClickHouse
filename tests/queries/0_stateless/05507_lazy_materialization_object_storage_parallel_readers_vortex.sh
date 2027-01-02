@@ -68,6 +68,8 @@ for query in "$SUBCOLUMN" "$ICEBERG_SUBCOLUMN"; do
 done
 
 QUERY_ID_PREFIX="${CLICKHOUSE_DATABASE}_$(random_str 10)_readers"
+# The log scan below starts at this time: a scan of the whole log of a busy CI server exceeds `max_rows_to_read`.
+TEST_START=$(${CLICKHOUSE_CLIENT} --query "SELECT toUnixTimestamp(now())")
 run_counted()
 {
     local kind=$1 query=$2
@@ -86,7 +88,7 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS processors_profile_log"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT replaceOne(query_id, '${QUERY_ID_PREFIX}_', '') AS kind, countIf(name = 'LazyReadFromObjectStorageSource') - 1 AS readers
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND startsWith(query_id, '${QUERY_ID_PREFIX}_')
+    WHERE event_date >= yesterday() AND event_time >= toDateTime(${TEST_START}) AND startsWith(query_id, '${QUERY_ID_PREFIX}_')
     GROUP BY query_id ORDER BY query_id
 "
 

@@ -20,4 +20,4 @@ SELECT
     countIf(output_rows > 0) > 0,
     countIf(exception_code = 395 AND exception LIKE '%processors_profile_log_on_exception%') = count()
 FROM system.processors_profile_log
-WHERE event_date >= yesterday() AND query_id = failed_query_id;
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = failed_query_id;

@@ -30,4 +30,4 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     SELECT max(id) < 100000, max(plan_step) < 100000, countIf(plan_step != 0) > 0
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND query_id = '$query_id'"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$query_id'"

@@ -64,7 +64,7 @@ for name in native parquet expression single_stream; do
         SELECT '$name', countIf(name = 'Resize') > 0,
             sumIf(output_bytes, name = 'MaterializingTransform') > sumIf(input_bytes, name = 'MaterializingTransform')
         FROM system.processors_profile_log
-        WHERE event_date >= yesterday() AND query_id = '${CLICKHOUSE_DATABASE}_${name}'"
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '${CLICKHOUSE_DATABASE}_${name}'"
 done
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_sparse_out"
