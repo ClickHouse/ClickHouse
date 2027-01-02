@@ -166,7 +166,7 @@ namespace
             return false;
         return std::ranges::all_of(aggregation.labels, [&](const String & label)
         {
-            return label != kMetricName && contains(binary_operator.labels, label) == binary_operator.on;
+            return !isMetricLabel(label) && contains(binary_operator.labels, label) == binary_operator.on;
         });
     }
 
@@ -178,7 +178,7 @@ namespace
         return aggregation.children.back();
     }
 
-    /// Returns the matchers which every series of the node's result satisfies, except the ones on the metric name.
+    /// Returns matchers common to all result series. Skip metric labels since intermediate expressions can drop them.
     MatcherList getCommonMatchers(const Node * node)
     {
         checkStackSize();
@@ -186,7 +186,7 @@ namespace
         if (node->node_type == NodeType::InstantSelector)
         {
             MatcherList matchers = static_cast<const PrometheusQueryTree::InstantSelector *>(node)->matchers;
-            std::erase_if(matchers, [](const Matcher & matcher) { return matcher.label_name == kMetricName; });
+            std::erase_if(matchers, [](const Matcher & matcher) { return isMetricLabel(matcher.label_name); });
             return matchers;
         }
 
