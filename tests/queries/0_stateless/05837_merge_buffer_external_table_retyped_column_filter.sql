@@ -66,6 +66,22 @@ CREATE TABLE m_outer_tuple (id UInt32, a Tuple(UInt32, UInt32)) ENGINE = Merge(c
 SELECT id, a FROM m_outer_tuple WHERE toString(a) LIKE '%256%';
 SELECT id, a FROM m_outer_tuple WHERE a = (256, 0);
 
+-- A retyped `Date32` ALIAS with a value before the epoch: the filter sees the value the output returns, whatever `date_time_overflow_behavior` is.
+CREATE TABLE t_leaf_date (id Int32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_leaf_date VALUES (-1), (1);
+CREATE TABLE d_leaf_date (id Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_leaf_date);
+CREATE TABLE m_inner_date (id Int32, a Date32 ALIAS toDate32(id)) ENGINE = Merge(currentDatabase(), '^d_leaf_date$');
+CREATE TABLE m_outer_date (id Int32, a DateTime('UTC')) ENGINE = Merge(currentDatabase(), '^m_inner_date$');
+SELECT id, a FROM m_outer_date ORDER BY id;
+SELECT id, a FROM m_outer_date WHERE toInt64(a) < 1 SETTINGS date_time_overflow_behavior = 'ignore';
+SELECT id, a FROM m_outer_date WHERE toInt64(a) < 1 SETTINGS date_time_overflow_behavior = 'throw';
+SELECT id, a FROM m_outer_date WHERE toInt64(a) < 1 SETTINGS date_time_overflow_behavior = 'saturate';
+SELECT count() FROM m_outer_date WHERE toInt64(a) < 1 SETTINGS date_time_overflow_behavior = 'ignore', prefer_localhost_replica = 0;
+
+DROP TABLE m_outer_date;
+DROP TABLE m_inner_date;
+DROP TABLE d_leaf_date;
+DROP TABLE t_leaf_date;
 DROP TABLE m_outer_tuple;
 DROP TABLE m_inner_tuple;
 DROP TABLE m_outer_chain_b;
