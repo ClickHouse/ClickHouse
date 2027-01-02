@@ -839,3 +839,269 @@ def test_insert_quorum_with_keeper_fail_during_unknown_status_object_storage(
         zero.query(
             "SYSTEM DISABLE FAILPOINT replicated_merge_tree_commit_zk_fail_after_op"
         )
+
+
+def test_failed_quorum_cleans_replication_queue(started_cluster):
+    table_name = "test_failed_quorum_cleans_queue_" + uuid.uuid4().hex
+    zk_table_path = f"/clickhouse/tables/{table_name}"
+    pause_failpoint = "replicated_merge_tree_pause_before_mark_quorum_failed_try_multi"
+    create_query = (
+        f"CREATE TABLE {table_name} "
+        "(a Int8, d Date) "
+        "Engine = ReplicatedMergeTree('/clickhouse/tables/{table}', '{replica}') "
+        "ORDER BY a "
+    )
+
+    def wait_for(condition, description, attempts=120):
+        for _ in range(attempts):
+            if condition():
+                return
+            time.sleep(1)
+        raise Exception(f"Can not wait for {description}")
+
+    def queue_size(node):
+        return int(
+            node.query(
+                f"SELECT count() FROM system.replication_queue WHERE database = currentDatabase() AND table = '{table_name}'"
+            )
+        )
+
+    zero.query(create_query)
+    first.query(create_query)
+    second.query(create_query)
+
+    try:
+        first.query(f"SYSTEM STOP FETCHES {table_name}")
+        second.query(f"SYSTEM STOP FETCHES {table_name}")
+
+        zero.query(
+            "SYSTEM ENABLE FAILPOINT replicated_merge_tree_commit_zk_fail_after_op"
+        )
+        zero.query("SYSTEM ENABLE FAILPOINT replicated_merge_tree_insert_retry_pause")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+            # The paused insert and the paused fetch must be released before the executor
+            # joins its workers, otherwise a failure in the test body hangs the worker.
+            try:
+                insert_future = executor.submit(
+                    lambda: zero.query(
+                        f"INSERT INTO {table_name}(a,d) VALUES(1, '2011-01-01')",
+                        settings={"insert_quorum_timeout": 150000},
+                    )
+                )
+
+                zk = cluster.get_kazoo_client("zoo1")
+
+                wait_for(
+                    lambda: zk.exists(f"{zk_table_path}/replicas/zero/parts/all_0_0_0"),
+                    "all_0_0_0 part",
+                )
+
+                with PartitionManager() as pm:
+                    pm.drop_instance_zk_connections(zero)
+
+                    wait_for(
+                        lambda: zk.exists(f"{zk_table_path}/replicas/zero/is_active")
+                        is None,
+                        "replica zero to become inactive",
+                    )
+
+                    # Part is not visible in ZooKeeper anymore, but quorum is still pending.
+                    zk.delete(
+                        f"{zk_table_path}/replicas/zero/parts/all_0_0_0", recursive=True
+                    )
+
+                    # Pause the second replica right before tryMulti, then let the first replica
+                    # win the race and verify that the second replica handles the conflict.
+                    second.query(f"SYSTEM ENABLE FAILPOINT {pause_failpoint}")
+                    second_pause_future = executor.submit(
+                        lambda: second.query(
+                            f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE",
+                            timeout=300,
+                        )
+                    )
+                    second.query(f"SYSTEM START FETCHES {table_name}")
+
+                    second_pause_future.result()
+
+                    first.query(f"SYSTEM START FETCHES {table_name}")
+
+                    # Let the first replica mark the quorum as failed before resuming the second one.
+                    wait_for(
+                        lambda: zk.exists(
+                            f"{zk_table_path}/quorum/failed_parts/all_0_0_0"
+                        ),
+                        "the failed quorum marker of all_0_0_0",
+                    )
+
+                    second.query(f"SYSTEM NOTIFY FAILPOINT {pause_failpoint}")
+
+                    # Without the fix, the losing replica keeps GET_PART in the queue after the conflict.
+                    for node in (first, second):
+                        wait_for(
+                            lambda: queue_size(node) == 0,
+                            f"empty replication queue on {node.name}",
+                        )
+
+                    assert second.contains_in_log(
+                        "Quorum for part all_0_0_0 was marked as failed by another replica"
+                    )
+
+                    zero.query("SYSTEM ENABLE FAILPOINT finish_clean_quorum_failed_parts")
+                    clean_quorum_fail_parts_future = executor.submit(
+                        lambda: zero.query(
+                            "SYSTEM WAIT FAILPOINT finish_clean_quorum_failed_parts",
+                            timeout=300,
+                        )
+                    )
+                    pm.restore_instance_zk_connections(zero)
+                    clean_quorum_fail_parts_future.result()
+
+                zero.query(
+                    "SYSTEM DISABLE FAILPOINT replicated_merge_tree_insert_retry_pause"
+                )
+                assert insert_future.exception() is not None
+
+                for node in (zero, first, second):
+                    node.query(f"SYSTEM SYNC REPLICA {table_name}", timeout=120)
+                    assert queue_size(node) == 0
+            finally:
+                zero.query(
+                    "SYSTEM DISABLE FAILPOINT replicated_merge_tree_insert_retry_pause"
+                )
+                second.query(f"SYSTEM DISABLE FAILPOINT {pause_failpoint}")
+    finally:
+        zero.query(
+            "SYSTEM DISABLE FAILPOINT replicated_merge_tree_commit_zk_fail_after_op"
+        )
+        zero.query("SYSTEM DISABLE FAILPOINT finish_clean_quorum_failed_parts")
+        zero.query(f"DROP TABLE IF EXISTS {table_name} ON CLUSTER cluster")
+
+
+def test_failed_quorum_repair_fetch_and_merge(started_cluster):
+    table_name = "test_failed_quorum_repair_fetch_" + uuid.uuid4().hex
+    zk_table_path = f"/clickhouse/tables/{table_name}"
+    create_query = (
+        f"CREATE TABLE {table_name} "
+        "(a Int8, d Date) "
+        "Engine = ReplicatedMergeTree('/clickhouse/tables/{table}', '{replica}') "
+        "ORDER BY a "
+    )
+    no_consistency = {"select_sequential_consistency": 0}
+
+    def wait_for(condition, description, attempts=120):
+        for _ in range(attempts):
+            if condition():
+                return
+            time.sleep(1)
+        raise Exception(f"Can not wait for {description}")
+
+    def queue_size(node):
+        return int(
+            node.query(
+                f"SELECT count() FROM system.replication_queue WHERE database = currentDatabase() AND table = '{table_name}'"
+            )
+        )
+
+    def has_active_part(node, part_name):
+        return (
+            int(
+                node.query(
+                    f"SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '{table_name}' "
+                    f"AND name = '{part_name}' AND active",
+                    settings=no_consistency,
+                )
+            )
+            == 1
+        )
+
+    for node in (zero, first, second):
+        node.query(create_query)
+
+    try:
+        # Block 0: an ordinary part on every replica.
+        zero.query(f"INSERT INTO {table_name}(a,d) VALUES(1, '2011-01-01')")
+        for node in (zero, first, second):
+            node.query(f"SYSTEM SYNC REPLICA {table_name}", timeout=120)
+
+        # Block 1: a quorum insert that is never confirmed by `second`.
+        second.query(f"SYSTEM STOP FETCHES {table_name}")
+        error = zero.query_and_get_error(
+            f"INSERT INTO {table_name}(a,d) VALUES(2, '2011-01-01')",
+            settings={"insert_quorum": 3, "insert_quorum_timeout": 5000},
+        )
+        assert "UNKNOWN_STATUS_OF_INSERT" in error, error
+        wait_for(lambda: has_active_part(first, "all_1_1_0"), "all_1_1_0 on first")
+
+        # Mark the quorum as failed the same way a replica that cannot find the part does it.
+        zk = cluster.get_kazoo_client("zoo1")
+        transaction = zk.transaction()
+        transaction.delete(f"{zk_table_path}/quorum/status")
+        transaction.create(f"{zk_table_path}/quorum/failed_parts/all_1_1_0", b"")
+        results = transaction.commit()
+        assert not any(isinstance(result, Exception) for result in results), results
+
+        # The writer forgets the part on restart, so no replica can serve it anymore.
+        zero.query(f"SYSTEM RESTART REPLICA {table_name}")
+        wait_for(
+            lambda: not has_active_part(zero, "all_1_1_0"),
+            "all_1_1_0 to be detached on zero",
+        )
+
+        # Lose the part locally on `first`: the check removes it from ZooKeeper and queues a repair
+        # `GET_PART` without a source replica and without `quorum`.
+        part_path = first.query(
+            f"SELECT path FROM system.parts WHERE database = currentDatabase() AND table = '{table_name}' "
+            "AND name = 'all_1_1_0' AND active",
+            settings=no_consistency,
+        ).strip()
+        assert part_path
+        first.exec_in_container(["bash", "-c", f"rm -rf '{part_path}'"])
+        first.query(
+            f"CHECK TABLE {table_name}",
+            settings={"check_query_single_value_result": 0},
+        )
+
+        second.query(f"SYSTEM START FETCHES {table_name}")
+
+        # Block 2: another ordinary part, after the failed one.
+        zero.query(f"INSERT INTO {table_name}(a,d) VALUES(3, '2011-01-01')")
+
+        # `zero` and `second` can satisfy the quorum before `first` pulls block 2.
+        # Sync before checking that the repair fetch drained and running `OPTIMIZE FINAL`.
+        for node in (zero, first, second):
+            node.query(f"SYSTEM SYNC REPLICA {table_name}", timeout=120)
+            assert queue_size(node) == 0
+            assert not has_active_part(node, "all_1_1_0")
+
+        assert first.contains_in_log(
+            "Skipping action for part all_1_1_0 because quorum for that part was failed"
+        )
+        assert not first.contains_in_log(
+            "Going to replace lost part all_1_1_0 with empty part"
+        )
+
+        # The failed block must not prevent merging the parts around it.
+        first.query(
+            f"OPTIMIZE TABLE {table_name} FINAL",
+            settings={"optimize_throw_if_noop": 1},
+        )
+        for node in (zero, first, second):
+            node.query(f"SYSTEM SYNC REPLICA {table_name}", timeout=120)
+            assert (
+                node.query(
+                    f"SELECT groupArray(a), count() FROM (SELECT a FROM {table_name} ORDER BY a)",
+                    settings=no_consistency,
+                )
+                == "[1,3]\t2\n"
+            )
+            assert (
+                node.query(
+                    f"SELECT name FROM system.parts WHERE database = currentDatabase() AND table = '{table_name}' AND active",
+                    settings=no_consistency,
+                )
+                == "all_0_2_1\n"
+            )
+    finally:
+        second.query(f"SYSTEM START FETCHES {table_name}")
+        zero.query(f"DROP TABLE IF EXISTS {table_name} ON CLUSTER cluster")
