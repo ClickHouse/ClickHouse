@@ -664,13 +664,13 @@ DataTypePtr resolveHint(
     return hint;
 }
 
-const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requestedTypesOf(
-    const RequestedTypesByField * types, const String & field_name)
+const RequestedTypes & requestedTypesOf(const RequestedTypesByField * types, const String & field_name)
 {
+    static const RequestedTypes none;
     if (!types)
-        return nullptr;
+        return none;
     auto it = types->find(field_name);
-    return it == types->end() ? nullptr : &it->second;
+    return it == types->end() ? none : it->second;
 }
 
 namespace
@@ -2596,11 +2596,9 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
             advanceField(field);
             continue;
         }
-        /// The field name seeds the requested-type lookup in `target_types`.
         /// Nested fields derive their hints through `decodeField` and `decodeInner`.
-        beginField(field.name);
-        result.push_back(
-            decodeBatchColumn(field, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
+        const DataTypePtr & target_hint = beginField(field.name);
+        result.push_back(decodeBatchColumn(field, target_hint, field.name, /*list_depth=*/0, /*read_undeclared_nulls=*/true));
     }
 
     finishBatch();
@@ -2758,10 +2756,12 @@ void RecordBatchDecoder::finishBatch()
     buffer_slices.clear();
 }
 
-void RecordBatchDecoder::beginField(const String & top_level_field)
+const DataTypePtr & RecordBatchDecoder::beginField(const String & top_level_field)
 {
+    const RequestedTypes & types = requestedTypesOf(requested_types, top_level_field);
     decoding_field = top_level_field;
-    target_types = requestedTypesOf(requested_types, top_level_field);
+    target_types = &types.nested;
+    return types.whole;
 }
 
 String RecordBatchDecoder::normalizedName(const String & name) const
@@ -3110,9 +3110,8 @@ UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collec
         /// The same kept-field test and starting position as `decodeBatch`.
         if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
-        collectDictionaryUses(
-            field, field.name, /*target_hint=*/nullptr, field.name, /*list_depth=*/0, /*below_union=*/false,
-            requestedTypesOf(target_types_, field.name), uses);
+        const RequestedTypes & types = requestedTypesOf(target_types_, field.name);
+        collectDictionaryUses(field, field.name, types.whole, field.name, /*list_depth=*/0, /*below_union=*/false, &types.nested, uses);
     }
     return uses;
 }
@@ -3180,54 +3179,49 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
 {
     const bool case_insensitive = settings.arrow.case_insensitive_column_matching;
 
+    /// Fields by name or dotted path.
     struct FieldSet
     {
-        UnorderedSetWithMemoryTracking<String> fields;
-        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
+        using Fields = UnorderedMapWithMemoryTracking<String, const ArrowField *>;
+        Fields fields;
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const Fields::value_type *>> fields_by_lowercase_name;
         bool indexed = false;
 
-        /// The field `prefix` + `name` if there is one, else, with case-insensitive matching, the only one below `prefix`
-        /// that differs from it only by case.
-        std::optional<String> find(const String & prefix, std::string_view name, bool case_insensitive_)
+        /// The field called `name` if there is one, else, with case-insensitive matching, the only one that differs from it only
+        /// by case.
+        const Fields::value_type * find(const String & name, bool case_insensitive_)
         {
-            String exact = prefix + String(name);
-            if (fields.contains(exact))
-                return exact;
+            if (auto it = fields.find(name); it != fields.end())
+                return &*it;
             if (!case_insensitive_)
-                return {};
+                return nullptr;
             if (!indexed)
             {
                 fields_by_lowercase_name.reserve(fields.size());
-                for (const String & field : fields)
-                    fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
+                for (const auto & field : fields)
+                    fields_by_lowercase_name[boost::to_lower_copy(field.first)].push_back(&field);
                 indexed = true;
             }
-            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
-            if (it == fields_by_lowercase_name.end())
-                return {};
-            std::optional<String> match;
-            for (const String & field : it->second)
-            {
-                if (!field.starts_with(prefix))
-                    continue;
-                if (match)
-                    return {};
-                match = field;
-            }
-            return match;
+            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(name));
+            return it != fields_by_lowercase_name.end() && it->second.size() == 1 ? it->second.front() : nullptr;
         }
     };
 
-    FieldSet top_level_fields;
-    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const ArrowField *>> top_level_by_name;
-    for (const ArrowField & field : schema.fields)
+    std::optional<FieldSet> top_level_fields;
+    auto find_top_level_field = [&](const String & name)
     {
-        top_level_fields.fields.insert(field.name);
-        top_level_by_name[field.name].push_back(&field);
-    }
+        if (!top_level_fields)
+        {
+            top_level_fields.emplace();
+            top_level_fields->fields.reserve(schema.fields.size());
+            for (const ArrowField & field : schema.fields)
+                top_level_fields->fields.emplace(field.name, &field);
+        }
+        return top_level_fields->find(name, case_insensitive);
+    };
 
-    auto collect = [](this auto && self, UnorderedSetWithMemoryTracking<String> & paths, const ArrowType & type,
-                      const String & path) -> void
+    /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them, that are also names of subcolumns.
+    auto collect = [case_insensitive](this auto && self, FieldSet::Fields & paths, const ArrowType & type, const String & path) -> void
     {
         switch (type.kind)
         {
@@ -3236,17 +3230,26 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
             case TypeKind::FixedSizeList:
             case TypeKind::ListView:
             case TypeKind::LargeListView:
-            case TypeKind::Map:
                 self(paths, type.children.at(0).type, path);
                 break;
             case TypeKind::Struct:
-                for (size_t i = 0; i < type.children.size(); ++i)
+            case TypeKind::Map:
+            {
+                const bool is_map = type.kind == TypeKind::Map;
+                const ArrowType & fields = is_map ? type.children.at(0).type : type;
+                for (size_t i = 0; i < fields.children.size(); ++i)
                 {
-                    String child_path = structFieldPath(path, type, i);
-                    self(paths, type.children[i].type, child_path);
-                    paths.insert(std::move(child_path));
+                    const ArrowField & child = fields.children[i];
+                    /// The subcolumns of a `Map` are `keys` and `values`, whatever the file calls these fields.
+                    const std::string_view map_subcolumn = i == 0 ? "keys" : "values";
+                    if (is_map && !(case_insensitive ? boost::iequals(child.name, map_subcolumn) : child.name == map_subcolumn))
+                        continue;
+                    String child_path = structFieldPath(path, fields, i);
+                    self(paths, child.type, child_path);
+                    paths.emplace(std::move(child_path), &child);
                 }
                 break;
+            }
             case TypeKind::RunEndEncoded:
                 self(paths, type.children.at(1).type, path);
                 break;
@@ -3254,77 +3257,83 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
                 break;
         }
     };
-    /// Per top-level field, the paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
-    UnorderedMapWithMemoryTracking<String, FieldSet> nested_fields;
-    auto paths_below = [&](const String & field_name) -> FieldSet &
+    UnorderedMapWithMemoryTracking<const ArrowField *, FieldSet> nested_fields;
+    auto find_nested_field = [&](const ArrowField & top_level_field, const String & path)
     {
-        auto [it, inserted] = nested_fields.try_emplace(field_name);
+        auto [it, inserted] = nested_fields.try_emplace(&top_level_field);
         if (inserted)
-            for (const ArrowField * field : top_level_by_name.at(field_name))
-                collect(it->second.fields, field->type, field_name);
-        return it->second;
+            collect(it->second.fields, top_level_field.type, top_level_field.name);
+        return it->second.find(path, case_insensitive);
     };
 
-    /// Per top-level field, the types it is decoded to, whose subcolumns `buildChunk` extracts.
-    UnorderedMapWithMemoryTracking<String, DataTypes> decoded_types;
-    auto has_subcolumn = [&](const String & field_name, const String & subcolumn)
+    /// The subcolumns of the type a top-level field is decoded to, which `buildChunk` extracts.
+    UnorderedMapWithMemoryTracking<const ArrowField *, UnorderedSetWithMemoryTracking<String>> subcolumns;
+    auto has_subcolumn = [&](const ArrowField & field, std::string_view name)
     {
-        auto [it, inserted] = decoded_types.try_emplace(field_name);
-        if (inserted)
-            for (const ArrowField * field : top_level_by_name.at(field_name))
-                if (field->type.kind != TypeKind::Unsupported)
-                    it->second.push_back(fieldToCHType(*field, settings, isNullableField(*field), /*allow_null_type=*/true));
-        return std::ranges::any_of(it->second, [&](const DataTypePtr & type)
+        auto [it, inserted] = subcolumns.try_emplace(&field);
+        if (inserted && field.type.kind != TypeKind::Unsupported)
         {
-            if (type->tryGetSubcolumnType(subcolumn))
-                return true;
-            return case_insensitive
-                && std::ranges::any_of(type->getSubcolumnNames(), [&](const String & name) { return boost::iequals(name, subcolumn); });
-        });
-    };
-
-    auto find = [case_insensitive](FieldSet & fields, const String & prefix, std::string_view name) -> std::optional<String>
-    {
-        return fields.find(prefix, name, case_insensitive);
+            const auto type = fieldToCHType(field, settings, isNullableField(field), /*allow_null_type=*/true);
+            for (const String & subcolumn : type->getSubcolumnNames())
+                it->second.insert(normalizedName(subcolumn));
+        }
+        return it->second.contains(normalizedName(String(name)));
     };
 
     /// As `ArrowIPC::buildChunk` finds a column: the whole name as a top-level field, else the shortest prefix of the name
-    /// that is a top-level field with the rest as a subcolumn. Returns that top-level field and the column's path, if the
-    /// decoder looks one up.
-    auto bind = [&](const String & name) -> std::optional<std::pair<String, String>>
+    /// that is a top-level field with the rest as a subcolumn. Returns the names of that top-level field and of the field the
+    /// column is read from, if the decoder looks one up.
+    auto bind = [&](const String & name) -> std::pair<const String *, const String *>
     {
-        if (auto field = find(top_level_fields, "", name))
-            return std::pair{*field, *field};
+        if (const auto * field = find_top_level_field(name))
+            return {&field->first, &field->first};
+        const ArrowField * shorter = nullptr;
+        std::string_view shorter_rest;
         for (const auto & [table, rest] : Nested::getAllColumnAndSubcolumnPairs(name))
         {
-            auto field = find(top_level_fields, "", table);
-            if (!field || !has_subcolumn(*field, String(rest)))
+            const auto * field = find_top_level_field(String(table));
+            if (!field)
                 continue;
-            if (auto path = find(paths_below(*field), *field + ".", rest))
-                return std::pair{std::move(*field), std::move(*path)};
-            return {};
+            if (shorter && has_subcolumn(*shorter, shorter_rest))
+                break;
+            if (const auto * nested = find_nested_field(*field->second, Nested::concatenateName(field->first, String(rest))))
+                return {&field->first, &nested->first};
+            shorter = field->second;
+            shorter_rest = rest;
         }
         return {};
     };
 
-    /// A path bound by its exact name keeps that column's type; one reached only by several case variants takes none.
     RequestedTypesByField types;
-    RequestedTypesByField folded;
+    types.reserve(header.columns());
+    auto requested_type = [&](const String & field, const String & path) -> DataTypePtr &
+    {
+        RequestedTypes & field_types = types[field];
+        return path == field ? field_types.whole : field_types.nested[path];
+    };
+
+    /// A path bound by its exact name keeps that column's type; one reached only by several case variants takes none.
+    UnorderedMapWithMemoryTracking<const String *, std::pair<const String *, DataTypePtr>> folded;
     for (const auto & column : header)
     {
-        auto binding = bind(column.name);
-        if (!binding)
+        /// Without a dot or another spelling to match, the name can only be a whole field.
+        if (!case_insensitive && !column.name.contains('.'))
+        {
+            types[column.name].whole = column.type;
             continue;
-        auto & [field, path] = *binding;
-        if (path == column.name)
-            types[field].emplace(std::move(path), column.type);
-        else if (auto [it, inserted] = folded[field].try_emplace(std::move(path), column.type); !inserted)
-            it->second = nullptr;
+        }
+        const auto [field, path] = bind(column.name);
+        if (!path)
+            continue;
+        if (*path == column.name)
+            requested_type(*field, *path) = column.type;
+        else if (auto [it, inserted] = folded.try_emplace(path, field, column.type); !inserted)
+            it->second.second = nullptr;
     }
-    for (const auto & [field, paths] : folded)
-        for (const auto & [path, type] : paths)
-            if (type)
-                types[field].emplace(path, type);
+    for (const auto & [path, field_and_type] : folded)
+        if (const auto & [field, type] = field_and_type; type)
+            if (DataTypePtr & requested = requested_type(*field, *path); !requested)
+                requested = type;
     return types;
 }
 

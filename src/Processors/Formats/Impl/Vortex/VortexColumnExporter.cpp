@@ -192,8 +192,9 @@ ArrowIPC::RecordBatchDecoder::DecodedColumns exportVortexColumns(
         const auto & field = schema.fields[i];
         if (child.rows != root.rows)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Vortex column '{}' has {} rows, expected {}", field.name, child.rows, root.rows);
-        const ColumnExporter exporter{settings, ArrowIPC::requestedTypesOf(&requested_types, field.name)};
-        auto column = exporter.read(child, field, nullptr, field.name, 0, std::nullopt);
+        const auto & field_types = ArrowIPC::requestedTypesOf(&requested_types, field.name);
+        const ColumnExporter exporter{settings, &field_types.nested};
+        auto column = exporter.read(child, field, field_types.whole, field.name, 0, std::nullopt);
         auto type = ArrowIPC::matchColumnNullability(
             ArrowIPC::fieldToCHType(field, settings, ArrowIPC::isNullableField(field), true), column);
         columns.emplace_back(field.name, std::move(type), std::move(column), &field);

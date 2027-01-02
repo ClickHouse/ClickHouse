@@ -182,14 +182,17 @@ void ArrowIPCBlockInputFormat::prepareReader()
     /// Repeated column names were made unique by `parseSchema`.
     collectDictionaryFields(arrow_schema->fields);
     decoder = std::make_unique<ArrowIPC::RecordBatchDecoder>(*arrow_schema, format_settings, dictionaries);
-    requested_field_target_types = decoder->bindRequestedTypes(getPort().getHeader());
 
-    /// Collect the dictionaries the requested columns reference and the field positions each one's values
-    /// are decoded for; the stream reader skips the DictionaryBatch bodies of dictionaries used only by
-    /// unrequested columns. (The file reader has already computed and used this above, before
-    /// decoding its dictionaries up front; recomputing it here is cheap and keeps the stream path — whose
-    /// dictionaries are decoded lazily while reading — correct.)
-    dictionary_uses = decoder->collectDictionaryUses(&requested_top_level_fields, &requested_field_target_types);
+    /// The file reader has done this already, before decoding its dictionaries up front. A count-only read needs neither.
+    if (stream)
+    {
+        requested_field_target_types = decoder->bindRequestedTypes(getPort().getHeader());
+
+        /// Collect the dictionaries the requested columns reference and the field positions each one's values
+        /// are decoded for; the stream reader skips the DictionaryBatch bodies of dictionaries used only by
+        /// unrequested columns.
+        dictionary_uses = decoder->collectDictionaryUses(&requested_top_level_fields, &requested_field_target_types);
+    }
 
     prepared = true;
 }

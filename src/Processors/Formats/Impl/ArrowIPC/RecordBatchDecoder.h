@@ -53,11 +53,16 @@ struct DictionaryUse
 
 using DictionaryUses = VectorWithMemoryTracking<DictionaryUse>;
 
-/// Requested types by the top-level field a column is read from, then by the column's dotted path below it.
-using RequestedTypesByField = UnorderedMapWithMemoryTracking<String, UnorderedMapWithMemoryTracking<String, DataTypePtr>>;
+/// The types requested for a top-level field (null: none) and, by dotted path, for the fields below it.
+struct RequestedTypes
+{
+    DataTypePtr whole;
+    UnorderedMapWithMemoryTracking<String, DataTypePtr> nested;
+};
 
-const UnorderedMapWithMemoryTracking<String, DataTypePtr> * requestedTypesOf(
-    const RequestedTypesByField * types, const String & field_name);
+using RequestedTypesByField = UnorderedMapWithMemoryTracking<String, RequestedTypes>;
+
+const RequestedTypes & requestedTypesOf(const RequestedTypesByField * types, const String & field_name);
 
 /// Decoded dictionary values (from `DictionaryBatch` messages), keyed by Arrow dictionary id and by the use
 /// they were decoded for. Referenced by `RecordBatchDecoder` when materializing dictionary-encoded
@@ -411,7 +416,8 @@ private:
         const flatbuf::RecordBatch & batch, const PODArray<char> & body,
         const VectorWithMemoryTracking<char> * reachable_buffers,
         const RequestedTypesByField * requested_types_);
-    void beginField(const String & top_level_field);
+    /// Selects the requested types of a top-level field, and returns the one of the field itself.
+    const DataTypePtr & beginField(const String & top_level_field);
     /// Decodes one column of the current batch after the caller has validated its root node's row count,
     /// and reports its ClickHouse type. `target_hint`, `path`, and `list_depth` describe the requested-type
     /// position used by `decodeField`: a record batch column sits at the top level, and dictionary values
