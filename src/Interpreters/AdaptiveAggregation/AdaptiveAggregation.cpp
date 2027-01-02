@@ -262,9 +262,7 @@ bool AdaptiveAggregationProducer::FrozenState::stagingIsExpensive() const
     return windowRecords() * window_reduction_factor >= rows - rows_before_window;
 }
 
-/// Combining is expensive if the misses of the current window took more comparisons per record they left
-/// than adding a group to a new table costs. Rows without a record of their key are not compared, so only
-/// misses that combined well count.
+/// Rows without a record of their key are not compared, so only misses that combined well count.
 bool AdaptiveAggregationProducer::FrozenState::combiningIsExpensive(size_t comparisons_per_row) const
 {
     return windowMisses() * comparisons_per_row > windowRecords() * comparisons_per_new_group
@@ -319,7 +317,6 @@ void AdaptiveAggregationProducer::finishFrozenBlock(
         return;
 
     const size_t window_records = frozen.windowRecords();
-    /// Long runs of a key leave few records, so the rows that combined into them can end a window too.
     const bool long_runs = frozen.windowMisses() >= FrozenState::BypassWindow::full_window_records
         && frozen.combiningIsExpensive(comparisons_per_row);
     if (!long_runs && window_records < frozen.bypass_window->minRecords())
@@ -371,7 +368,6 @@ bool AdaptiveAggregationProducer::FrozenState::BypassWindow::finish(
     }
 
     chassert(physical_records >= window_records);
-    /// One window of long runs can end with the next block, so two in a row start a new table.
     if (std::exchange(previous_long_runs, long_runs) && long_runs)
         return true;
 

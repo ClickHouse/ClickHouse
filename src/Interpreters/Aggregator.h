@@ -707,7 +707,6 @@ private:
     /// Set with the layout when every aggregate depends on only some rows of its group, so the misses of a
     /// key combine into one record (see `AdaptiveRowSelection`).
     std::unique_ptr<const AdaptiveRowSelection> adaptive_row_selection;
-    /// See `AdaptiveRowSelection::comparisonsPerRow`.
     size_t adaptive_comparisons_per_row = 0;
     /// Whether every aggregate takes any one row of its group, as `any` does (see
     /// `AggregateFunctionRowSelection::Kind::AnyRow`). The merge then applies only the record that creates

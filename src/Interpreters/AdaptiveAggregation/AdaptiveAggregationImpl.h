@@ -425,8 +425,7 @@ struct AdaptiveAggregationProducer
     /// record, and the slot never grows the table. The row takes no lookup, so it is neither a hit nor a miss.
     ///
     /// A low hit rate ends probing. A table that reduced the input well can give way to a new one
-    /// immediately. Otherwise the producer stages misses directly and watches for new frequent keys, and for runs
-    /// of a key that take more comparisons to combine than a group of a new table costs.
+    /// immediately. Otherwise the producer stages misses directly and watches for new frequent keys.
     /// Constant-key blocks still look up their one key, so they can keep growing the retained states even
     /// after per-row probes are bypassed.
     struct FrozenState
@@ -526,7 +525,6 @@ struct AdaptiveAggregationProducer
         /// Thawing also weighs the cost of these records and estimates how often their keys repeat
         /// from a sparse sample of distinct hashes (see `Aggregator::adaptiveStagingRepeats`).
         size_t rows = 0;
-        /// The rows that missed the table, combined or not.
         size_t missed_rows = 0;
         size_t staged_records = 0;
         size_t staged_bytes = 0;

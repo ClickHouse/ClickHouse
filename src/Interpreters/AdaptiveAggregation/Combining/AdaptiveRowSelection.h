@@ -96,7 +96,6 @@ struct AdaptiveRowSelection
     VectorWithMemoryTracking<size_t> count_aggregates;
     /// The aggregates whose arguments a miss repeats to combine, in query order.
     VectorWithMemoryTracking<size_t> compared_aggregates;
-    /// Whether adding a row to the states takes as many comparisons as combining it.
     bool updates_by_comparison = true;
 
     /// The comparisons that combining a row takes, or 0 when they save more work than they cost.
