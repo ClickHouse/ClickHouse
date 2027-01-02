@@ -709,3 +709,103 @@ def test_worker_replaced_after_downscale(with_custom_config):
             for thread in (victim, competitor):
                 if thread.ident is not None:
                     thread.join()
+
+
+# A CPU slot granted while the only running thread of a query is inside a task gets its thread at once, not when
+# that task ends. The single task here sleeps, so only the grant can start the second thread.
+@pytest.mark.parametrize(
+    "query, ready_rows",
+    [
+        # The second thread is requested at the start of the query: two sources are ready.
+        pytest.param(
+            "select sleep(300) from numbers(1) union all select sleep(300) from numbers(1)",
+            1,
+            id="requested_at_start",
+        ),
+        # The second thread is requested later: the query starts with one task, which fills the set.
+        pytest.param(
+            "select sleep(300) from numbers_mt(2) where toString(number) not in (select 'x')",
+            2,
+            id="requested_later",
+        ),
+    ],
+)
+def test_thread_starts_on_grant(query, ready_rows):
+    node.query(
+        """
+        create resource cpu (master thread, worker thread);
+        create workload all settings max_concurrent_threads=2;
+        create workload victim in all;
+        create workload competitor in all;
+    """
+    )
+
+    victim_id = "test_thread_starts_on_grant_victim"
+    competitor_id = "test_thread_starts_on_grant_competitor"
+    settings = "function_sleep_max_microseconds_per_block=300000000, max_block_size=1"
+    errors = {}
+
+    def run(name, query_id, text):
+        try:
+            node.query(text, query_id=query_id)
+        except QueryRuntimeException as e:
+            errors[name] = e
+
+    def wait_for(condition, what, timeout=60):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            assert time.monotonic() < deadline, f"Timed out waiting for {what}, errors: {errors}"
+            time.sleep(0.1)
+
+    def victim_value(expression):
+        value = node.query(f"select {expression} from system.processes where query_id = '{victim_id}'").strip()
+        return int(value) if value else 0
+
+    def scheduler_value(column, node_type, path):
+        return int(
+            node.query(
+                f"select sum({column}) from system.scheduler where resource = 'cpu' and type = '{node_type}' and path like '{path}'"
+            )
+        )
+
+    # It sleeps because a query that uses CPU gives its slot back after every quantum.
+    competitor = threading.Thread(
+        target=run,
+        args=(
+            "competitor",
+            competitor_id,
+            f"select sleep(300) settings {settings}, max_threads=1, workload='competitor'",
+        ),
+    )
+    victim = threading.Thread(
+        target=run,
+        args=("victim", victim_id, f"{query} settings {settings}, max_threads=2, max_threads_min_free_memory_per_thread=0, workload='victim'"),
+    )
+    try:
+        competitor.start()
+        wait_for(
+            lambda: scheduler_value("inflight_requests", "inflight_limit", "%/all/%") == 1,
+            "the competitor to take a slot",
+        )
+
+        victim.start()
+        wait_for(lambda: victim_value("read_rows") >= ready_rows, "the victim to sleep")
+        wait_for(
+            lambda: scheduler_value("queue_length", "request_queue", "%/victim/%") == 1,
+            "the victim to request the second slot",
+        )
+        rows = victim_value("read_rows")
+
+        node.query(f"kill query where query_id = '{competitor_id}' sync")
+        wait_for(
+            lambda: victim_value("read_rows") > rows,
+            "the victim to start a thread on the granted slot",
+            timeout=30,
+        )
+    finally:
+        try:
+            node.query(f"kill query where query_id in ('{victim_id}', '{competitor_id}') sync")
+        finally:
+            for thread in (victim, competitor):
+                if thread.ident is not None:
+                    thread.join()

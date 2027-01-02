@@ -1,4 +1,6 @@
 <clickhouse>
+    <workloads_respect_server_cpu_limit>false</workloads_respect_server_cpu_limit>
+    <implicit_default_workload>false</implicit_default_workload>
     <concurrent_threads_soft_limit_ratio_to_cores>0</concurrent_threads_soft_limit_ratio_to_cores>
     <concurrent_threads_soft_limit_num>50</concurrent_threads_soft_limit_num>
     <query_log>

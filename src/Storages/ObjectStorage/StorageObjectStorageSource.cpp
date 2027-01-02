@@ -10,6 +10,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
@@ -1744,8 +1745,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeReaderC
             readers_ahead->num_readers.store(readers_ahead->readers.size(), std::memory_order_relaxed);
         }
 
-        /// The first `get` waits until the task is scheduled, the second one until it is finished.
-        if (auto result = scheduled.get().get())
+        /// The first `get` waits until the task is scheduled, the `wait` until it is finished.
+        auto task = scheduled.get();
+        if (task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            CPULeaseParkGuard cpu_park;
+            task.wait();
+        }
+        if (auto result = task.get())
             return result;
         /// The iterator had no file for this one, but may have had one for a reader that was created after it.
     }
@@ -2283,7 +2290,7 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
 {
     /// One at a time: a task of the source may be creating a reader ahead, with the same members.
-    std::lock_guard lock(create_reader_mutex);
+    CPULeaseParkingLockGuard lock(create_reader_mutex);
     if (rows_to_read_total)
         rows_to_read_total->startFile();
     auto result = createReader(
@@ -4832,7 +4839,7 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
 
 ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor)
 {
-    std::unique_lock lock{next_mutex};
+    CPULeaseParkingLockGuard lock(next_mutex);
     IArchiveReader::FileInfo current_file_info{};
     std::optional<size_t> archive_entry_index;
     while (true)

@@ -8,6 +8,10 @@ import time
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.config_cluster import minio_access_key, minio_secret_key
+from helpers.mock_servers import start_s3_mock
+
+S3_MOCK_PORT = "8088"
 
 cluster = ClickHouseCluster(__file__)
 
@@ -18,6 +22,7 @@ node = cluster.add_instance(
         "configs/00_cpu_slot_parking.xml",
     ],
     with_zookeeper=True,
+    with_minio=True,
 )
 
 
@@ -28,6 +33,17 @@ def start_cluster():
         yield
     finally:
         cluster.shutdown()
+
+
+@pytest.fixture(scope="module")
+def init_broken_s3(start_cluster):
+    yield start_s3_mock(cluster, "broken_s3", S3_MOCK_PORT)
+
+
+@pytest.fixture(scope="function")
+def broken_s3(init_broken_s3):
+    init_broken_s3.reset()
+    yield init_broken_s3
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -283,3 +299,159 @@ def test_parked_query_still_renews_cpu_slot():
     assert (
         wait_us < 2000000
     ), f"query in workload b waited {wait_us} us for a CPU slot held by a query that parked {parks} times"
+
+
+# With the adaptive timeouts, the first attempt of a request times out before the stall of the S3 mock ends.
+def s3_disk(host, path):
+    return (
+        f"disk(type = s3, endpoint = 'http://{host}/root/data/{path}/', access_key_id = '{minio_access_key}', "
+        f"secret_access_key = '{minio_secret_key}', use_adaptive_timeouts = 0)"
+    )
+
+
+def setup_single_cpu_slot_workload():
+    node.query(
+        """
+        create resource cpu (master thread, worker thread);
+        create workload all settings max_concurrent_threads = 1;
+    """
+    )
+
+
+# Query `a` waits for S3 for 10 seconds, and query `b` has to get the only CPU slot in that time.
+# The answer to the read has to be the last one of the `count` slow answers.
+def check_slow_read_gives_slot_away(
+    broken_s3, query_a, expected, query_id, after_bytes=None, count=1
+):
+    broken_s3.setup_slow_get_answers(
+        timeout=10, count=count, after_bytes=after_bytes
+    )
+
+    results_a = []
+    thread_a = threading.Thread(
+        target=lambda: results_a.append(node.query(query_a, query_id=query_id))
+    )
+    thread_a.start()
+    try:
+        deadline = time.monotonic() + 60
+        while (
+            node.query(
+                f"select count() from system.processes where query_id = '{query_id}' and ProfileEvents['S3GetObject'] > 0"
+            ).strip()
+            != "1"
+        ):
+            assert time.monotonic() < deadline, "query a did not send its S3 request"
+            time.sleep(0.05)
+
+        # The first quantum does not need a free slot, so this has to run for many of them
+        node.query(
+            "select count() from numbers(30000000) where cityHash64(number) % 3 = 0 settings workload = 'all', max_threads = 1"
+        )
+        assert (
+            node.query(
+                f"select count() from system.processes where query_id = '{query_id}'"
+            ).strip()
+            == "1"
+        ), "query b had to wait for the S3 read of query a"
+    finally:
+        thread_a.join()
+    assert results_a == [expected]
+
+
+@pytest.mark.parametrize(
+    "prefetch, after_bytes",
+    [
+        pytest.param(1, None, id="prefetch"),
+        pytest.param(0, None, id="no_prefetch"),
+        # Just after the first read of 65536 bytes, so that the read that stalls has a part of its data already
+        pytest.param(0, 66000, id="no_prefetch_stall_in_body"),
+    ],
+)
+def test_slow_s3_read_gives_slot_away(broken_s3, prefetch, after_bytes):
+    setup_single_cpu_slot_workload()
+    node.query("drop table if exists slow_s3_data sync")
+    node.query(
+        "create table slow_s3_data (key UInt64, value UInt64) engine = MergeTree order by key "
+        f"settings disk = {s3_disk('resolver:' + S3_MOCK_PORT, 'slow_s3_data')}, min_bytes_for_wide_part = 0"
+    )
+    node.query(
+        "insert into slow_s3_data select number, rand64() from numbers(100000)"
+    )
+
+    query_a = (
+        "select sum(cityHash64(value)) from slow_s3_data settings workload = 'all', max_threads = 1, "
+        f"remote_filesystem_read_prefetch = {prefetch}, allow_prefetched_read_pool_for_remote_filesystem = 0, "
+        "max_read_buffer_size_remote_fs = 65536"
+    )
+    # Also loads the marks, so that the first request of the next run is for the data
+    expected = node.query(query_a)
+    query_id = f"slow_s3_read_{prefetch}_{after_bytes}_{time.monotonic_ns()}"
+    check_slow_read_gives_slot_away(
+        broken_s3, query_a, expected, query_id, after_bytes
+    )
+
+
+def test_slow_s3_positioned_read_gives_slot_away(broken_s3):
+    setup_single_cpu_slot_workload()
+
+    def table_function(host):
+        return (
+            f"s3('http://{host}/root/data/slow_s3_positioned.parquet', '{minio_access_key}', '{minio_secret_key}', "
+            "'Parquet', 'key UInt64, value UInt64')"
+        )
+
+    node.query(
+        f"insert into function {table_function('minio1:9001')} "
+        "select number as key, rand64() as value from numbers(10000) settings s3_truncate_on_insert = 1"
+    )
+
+    # The footer is read with `readBigAt`, from the prefetch of the whole object
+    query_a = (
+        f"select sum(cityHash64(value)) from {table_function('resolver:' + S3_MOCK_PORT)} "
+        "settings workload = 'all', max_threads = 1, remote_filesystem_read_prefetch = 1, "
+        "use_parquet_metadata_cache = 0, use_page_cache_for_object_storage = 0, s3_use_adaptive_timeouts = 0"
+    )
+    expected = node.query(query_a)
+    query_id = f"slow_s3_positioned_read_{time.monotonic_ns()}"
+    # The first slow answer is the one to the `HEAD` request for the object
+    check_slow_read_gives_slot_away(broken_s3, query_a, expected, query_id, count=2)
+
+
+@pytest.mark.parametrize("cache", ["none", "filesystem_cache", "page_cache"])
+def test_received_data_does_not_park(cache):
+    setup_cpu_workload()
+    disk = s3_disk("minio1:9001", f"received_data_{cache}")
+    if cache == "filesystem_cache":
+        disk = f"disk(type = cache, path = 'received_data', max_size = '100Mi', disk = {disk})"
+    node.query("drop table if exists received_data sync")
+    # A compact part that is read in small pieces
+    node.query(
+        f"create table received_data (k UInt64, v UInt64) engine = MergeTree order by k settings disk = {disk}, "
+        "index_granularity = 256, min_bytes_for_wide_part = 10737418240, min_bytes_for_full_part_storage = 0, "
+        "compact_parts_max_granules_to_buffer = 1"
+    )
+    node.query("insert into received_data select number, number from numbers(100000)")
+
+    # A full queue of result blocks parks too, so `max_block_size` keeps the number of blocks small
+    query = (
+        "select v, k from received_data format Null settings workload = 'all', max_threads = 1, max_block_size = 65409, "
+        "remote_filesystem_read_prefetch = 0, page_cache_block_size = 4096, "
+        f"use_page_cache_for_disks_without_file_cache = {int(cache == 'page_cache')}"
+    )
+    if cache != "none":
+        node.query(query)
+    query_id = f"received_data_{cache}_{time.monotonic_ns()}"
+    node.query(query, query_id=query_id)
+    node.query("system flush logs query_log")
+
+    reads = get_profile_event(query_id, "RemoteFSUnprefetchedReads")
+    parks = get_profile_event(query_id, "ConcurrencyControlParks")
+    requests = get_profile_event(query_id, "S3GetObject")
+    print(f"reads: {reads}, parks: {parks}, S3 requests: {requests}")
+
+    assert reads > 100, f"expected reads > 100, got {reads}"
+    assert (requests > 0) == (cache == "none"), f"S3 requests: {requests}"
+    # With a cache, nothing waits for the storage. Without one, a read can really wait for the network,
+    # about once per piece of 32 KB that MinIO sends at most.
+    max_parks = 40 if cache == "none" else 10
+    assert parks <= max_parks, f"{parks} parks for {reads} reads"

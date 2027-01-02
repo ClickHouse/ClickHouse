@@ -9,6 +9,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/assert_cast.h>
@@ -139,6 +140,7 @@ IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(const Request & re
     auto read_counters = fd->getReadCounters();
     std::optional<AsyncReadIncrement> increment = read_counters ? std::optional<AsyncReadIncrement>(read_counters) : std::nullopt;
 
+    std::optional<CPULeaseParkGuard> cpu_park;
     {
         ProfileEventTimeIncrement<Microseconds> elapsed(ProfileEvents::ThreadpoolReaderPrepareMicroseconds);
         if (!seek_performed)
@@ -147,6 +149,11 @@ IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(const Request & re
                 reader.set(request.buf, request.size);
             reader.seek(request.offset, SEEK_SET);
         }
+
+        /// The answer of the reader depends on its position, and `ignore` can already read.
+        const auto * cpu_slot = getCurrentCPUSlot();
+        if (cpu_slot && cpu_slot->isParkingEnabled() && !reader.canReadWithoutParking(request.ignore + request.size))
+            cpu_park.emplace();
 
         if (request.ignore)
         {

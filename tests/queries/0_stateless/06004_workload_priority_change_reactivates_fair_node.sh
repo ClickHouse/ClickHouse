@@ -49,7 +49,7 @@ function wait_for_active_workload()
 
 function print_priority_active_children()
 {
-    echo "priority node active children: $(timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT -q "SELECT active_children FROM system.scheduler WHERE resource = '$resource' AND type = 'priority'")"
+    echo "priority node active children: $(timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT -q "SELECT active_children FROM system.scheduler WHERE resource = '$resource' AND type = 'priority' AND path LIKE '%/$all/%'")"
 }
 
 timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT -nm -q "
@@ -62,7 +62,7 @@ CREATE WORKLOAD $h IN $all SETTINGS priority = 1;
 "
 
 timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT --query_id "$holder" --workload "$h" -q "SELECT sleepEachRow(3) FROM numbers(20) SETTINGS max_threads = 1, max_block_size = 1 FORMAT Null" >& /dev/null &
-wait_for_one "SELECT inflight_requests FROM system.scheduler WHERE resource = '$resource' AND type = 'inflight_limit'"
+wait_for_one "SELECT inflight_requests FROM system.scheduler WHERE resource = '$resource' AND type = 'inflight_limit' AND path LIKE '%/$all/%'"
 wait_for_one "SELECT read_rows >= 1 FROM system.processes WHERE query_id = '$holder'"
 
 # Each waiter uses more CPU than its first quantum, so it waits for the slot

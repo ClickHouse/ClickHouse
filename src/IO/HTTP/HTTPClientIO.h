@@ -113,6 +113,9 @@ public:
     /// Whether the response body has been read to the end.
     [[nodiscard]] bool isResponseComplete() const { return response_complete; }
 
+    /// Whether the next `size` bytes of the body, or all that is left of it, have arrived. `false` if that is not known.
+    [[nodiscard]] bool isReceived(size_t size);
+
     [[nodiscard]] bool supportsExternalBufferMode() const override { return true; }
 
     /// Reads into the caller's memory directly, so that a large read costs no copy at all.
@@ -147,6 +150,8 @@ private:
     const size_t own_buffer_size;
 
     UInt64 bytes_read = 0;
+    /// The body is known to have arrived up to this offset.
+    UInt64 received_end = 0;
     UInt64 chunk_left = 0;
     bool chunked_eof = false;
     bool response_complete = false;

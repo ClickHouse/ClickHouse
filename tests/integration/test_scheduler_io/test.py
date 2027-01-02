@@ -740,31 +740,31 @@ def test_create_workload():
     def do_checks():
         assert (
             node.query(
-                "select count() from system.scheduler where path ilike '%/admin/%' and type='request_queue'"
+                "select count() from system.scheduler where resource in ('io_write', 'io_read') and path ilike '%/admin/%' and type='request_queue'"
             )
             == "2\n"
         )
         assert (
             node.query(
-                "select count() from system.scheduler where path ilike '%/admin' and type='workload' and priority=0"
+                "select count() from system.scheduler where resource in ('io_write', 'io_read') and path ilike '%/admin' and type='workload' and priority=0"
             )
             == "2\n"
         )
         assert (
             node.query(
-                "select count() from system.scheduler where path ilike '%/production/%' and type='request_queue'"
+                "select count() from system.scheduler where resource in ('io_write', 'io_read') and path ilike '%/production/%' and type='request_queue'"
             )
             == "2\n"
         )
         assert (
             node.query(
-                "select count() from system.scheduler where path ilike '%/production' and type='workload' and weight=9"
+                "select count() from system.scheduler where resource in ('io_write', 'io_read') and path ilike '%/production' and type='workload' and weight=9"
             )
             == "2\n"
         )
         assert (
             node.query(
-                "select count() from system.scheduler where path ilike '%/development/%' and type='request_queue'"
+                "select count() from system.scheduler where resource in ('io_write', 'io_read') and path ilike '%/development/%' and type='request_queue'"
             )
             == "2\n"
         )
@@ -1253,11 +1253,14 @@ def test_throw_on_unknown_workload():
 
     update_workloads_config(throw_on_unknown_workload="true")
 
-    try:
-        node.query("insert into data select * from numbers(1e5)")
-        assert False, "Exception have to be thrown"
-    except Exception as ex:
-        assert "RESOURCE_ACCESS_DENIED" in str(ex)
+    # Without the setting `workload`, the query belongs to the implicit workload `default`
+    node.query("insert into data select * from numbers(1e5)")
+
+    # Without CPU slots, the disk is the only resource that the query uses
+    error = node.query_and_get_error(
+        "insert into data select * from numbers(1e5) settings workload='unknown', use_concurrency_control=0"
+    )
+    assert "Could not access resource 'io'" in error and "RESOURCE_ACCESS_DENIED" in error
 
 
 def test_config_based_workloads_and_resources():
@@ -1275,23 +1278,22 @@ def test_config_based_workloads_and_resources():
     # Verify config-based entities are loaded
     assert (
         node.query(
-            "SELECT count() FROM system.resources"
+            "SELECT count() FROM system.resources WHERE source != 'implicit'"
         )
         == "2\n"
     )
 
-    # The root workload (empty name) is always present
     assert (
         node.query(
-            "SELECT count() FROM system.workloads"
+            "SELECT count() FROM system.workloads WHERE source != 'implicit'"
         )
-        == "3\n"
+        == "2\n"
     )
 
     # Verify scheduler nodes exist for config entities
     assert (
         node.query(
-            "SELECT count() == 2 FROM system.scheduler WHERE resource IN ('config_io_read', 'config_io_write') AND path = '/all'"
+            "SELECT count() == 2 FROM system.scheduler WHERE resource IN ('config_io_read', 'config_io_write') AND path LIKE '%/all'"
         )
         == "1\n"
     )
@@ -1354,16 +1356,15 @@ def test_config_based_workloads_and_resources():
     # Verify entities are updated
     assert (
         node.query(
-            "SELECT count() FROM system.resources"
+            "SELECT count() FROM system.resources WHERE source != 'implicit'"
         )
         == "1\n"
     )
-    # The root workload (empty name) is always present
     assert (
         node.query(
-            "SELECT count() FROM system.workloads"
+            "SELECT count() FROM system.workloads WHERE source != 'implicit'"
         )
-        == "3\n"
+        == "2\n"
     )
 
     # Make sure it's possible to clean the config without "Logical error: 'Removing workload 'all' with children"

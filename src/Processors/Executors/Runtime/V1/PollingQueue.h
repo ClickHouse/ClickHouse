@@ -26,6 +26,7 @@ public:
     {
         Finish = 1,
         Spill = 2,
+        SlotGranted = 4,
     };
 
 private:

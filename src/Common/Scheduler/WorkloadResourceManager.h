@@ -109,7 +109,8 @@ namespace DB
  * query thread:
  *  - multiple independent threads
  *  - send resource requests
- *  - acquire and release classifiers (via scheduler event queues)
+ *  - acquire classifiers (attach them directly, holding WorkloadResourceManager::mutex)
+ *  - release classifiers (via scheduler event queues)
  * control thread:
  *  - modify workload and resources through subscription
  *
@@ -118,6 +119,8 @@ namespace DB
  * WorkloadResourceManager::mutex
  *  - protects resource manager data structures - resource and workloads
  *  - serialize control thread actions
+ *  - allows reading the scheduler hierarchy outside of the scheduler thread: nodes, their links and settings, and the current
+ *    version are modified only in the scheduler thread, while a control thread holds this mutex and waits for the scheduler thread
  * WorkloadResourceManager::Resource::scheduler->event_queue
  *  - serializes scheduler hierarchy events
  *  - events are created in control and query threads
@@ -192,8 +195,8 @@ private:
         /// Updates resource entity
         void updateResource(const ASTPtr & new_resource_entity);
 
-        /// Updates a classifier to contain a reference for specified workload
-        std::future<void> attachClassifier(Classifier & classifier, const String & workload_name);
+        /// Updates a classifier to contain a reference for specified workload. Requires `WorkloadResourceManager::mutex`.
+        void attachClassifier(Classifier & classifier, const String & workload_name);
 
         /// Remove classifier reference. This destroys scheduler nodes in proper scheduler thread
         std::future<void> detachClassifier(VersionPtr && version);
@@ -293,8 +296,8 @@ private:
         std::atomic<bool> dropped{false};
         SchedulerNodePtr scheduler;
 
-        // TODO(serxa): consider using resource_manager->mutex + scheduler thread for updates and mutex only for reading to avoid slow acquire/release of classifier
-        /// These field should be accessed only by the scheduler thread
+        /// Once the resource is constructed, these fields are modified only in the scheduler thread with `WorkloadResourceManager::mutex`
+        /// held by the waiting control thread. They may be read either in the scheduler thread or with that mutex held.
         /// Maps workload name to its node. The implicit anonymous root workload (the scheduler's
         /// single child, empty basename) is stored under the empty-string key: every workload without
         /// an explicit parent is its child, so multiple SQL "root" workloads form one hierarchy under
@@ -328,7 +331,7 @@ private:
         WorkloadSettings getWorkloadSettings(const String & resource_name) const override;
 
         /// Attaches/detaches a specific resource
-        /// NOTE: It is called from scheduler threads (possibly multiple)
+        /// NOTE: `attach` is called from the query thread, with `WorkloadResourceManager::mutex` held
         void attach(const ResourcePtr & resource, const VersionPtr & version, IWorkloadNode & node);
         void detach(const ResourcePtr & resource);
 

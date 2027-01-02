@@ -81,6 +81,9 @@ public:
 
     bool isContentCached(size_t offset, size_t size) override;
 
+    /// The waits for a concurrent download and for the storage park the CPU slot themselves.
+    bool canReadWithoutParking(size_t /*size*/) override { return true; }
+
     bool isRangeCachedLocally(size_t offset, size_t size) const override;
 
     std::optional<size_t> tryGetFileSize() override;

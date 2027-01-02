@@ -397,6 +397,15 @@ bool ReadBufferFromRemoteFSGather::isContentCached(size_t offset, size_t size)
     return false;
 }
 
+bool ReadBufferFromRemoteFSGather::canReadWithoutParking(size_t size)
+{
+    if (!current_buf)
+        initialize();
+
+    /// A read that ends an object can go on to the next one, and that is a new request.
+    return current_buf && current_buf_idx + 1 == blobs_to_read.size() && current_buf->canReadWithoutParking(size);
+}
+
 bool ReadBufferFromRemoteFSGather::supportsReadAt()
 {
     if (blobs_to_read.size() != 1)

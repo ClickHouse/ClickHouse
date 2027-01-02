@@ -560,6 +560,13 @@ void ReadBufferFromS3::setIOSchedulingSettings(const IOSchedulingSettings & io_s
     read_settings.io_scheduling = io_scheduling;
 }
 
+bool ReadBufferFromS3::canReadWithoutParking(size_t size)
+{
+    /// Without `impl`, or at the end of a cut request, the read sends a new request.
+    /// With IO scheduling, each read from the socket waits for the scheduler.
+    return impl && !cut_request_end && !read_settings.io_scheduling.read_resource_link && impl->isReceived(size);
+}
+
 void ReadBufferFromS3::setReadUntilEnd()
 {
     if (read_until_position)

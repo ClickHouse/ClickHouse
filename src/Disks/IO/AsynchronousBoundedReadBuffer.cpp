@@ -54,6 +54,20 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace
+{
+
+void waitForPrefetch(const std::future<IAsynchronousReader::Result> & future)
+{
+    if (future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        return;
+
+    CPULeaseParkGuard cpu_park;
+    future.wait();
+}
+
+}
+
 AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     ImplPtr impl_,
     IAsynchronousReader & reader_,
@@ -259,11 +273,10 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     if (prefetch_future.valid())
     {
         {
-            /// Park the CPU lease while waiting for the prefetch
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
             CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
 
+            waitForPrefetch(prefetch_future);
             result = prefetch_future.get();
         }
 
@@ -286,8 +299,6 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
             memory.resize(buffer_size);
 
         {
-            /// Park the CPU lease during the remote read
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousRemoteReadWaitMicroseconds);
             result = readSync(memory.data(), buffer_size);
         }
@@ -468,6 +479,7 @@ void AsynchronousBoundedReadBuffer::resetPrefetch(FilesystemPrefetchState state)
     if (!prefetch_future.valid())
         return;
 
+    waitForPrefetch(prefetch_future);
     auto result = prefetch_future.get();
     prefetch_future = {};
     prefetch_pending.store(false, std::memory_order_relaxed);
@@ -506,6 +518,7 @@ size_t AsynchronousBoundedReadBuffer::readBigAt(char * to, size_t n, size_t rang
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
                 CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
+                waitForPrefetch(prefetch_future);
                 prefetch_result = prefetch_future.get();
             }
             prefetch_future = {};
@@ -568,11 +581,9 @@ std::optional<Field> AsynchronousBoundedReadBuffer::getMetadata(const String & n
         std::lock_guard lock(prefetch_future_mutex);
         if (prefetch_future.valid())
         {
-            /// Park the CPU lease while waiting for the prefetch
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
             CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
-            prefetch_future.wait();
+            waitForPrefetch(prefetch_future);
         }
     }
 

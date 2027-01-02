@@ -454,7 +454,14 @@ void ExecutorTasks::resume(size_t)
     ++total_slots;
 }
 
-void ExecutorTasks::processAsyncTasks()
+void ExecutorTasks::notifySlotGranted()
+{
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    async_task_queue.notify(PollingQueue::Notification::SlotGranted);
+#endif
+}
+
+void ExecutorTasks::processAsyncTasks([[maybe_unused]] const std::function<void()> & spawn_threads)
 {
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     {
@@ -465,6 +472,16 @@ void ExecutorTasks::processAsyncTasks()
             auto task = async_task_queue.wait(lock);
             if (task.hasNotification(PollingQueue::Notification::Finish))
                 break;
+            if (task.hasNotification(PollingQueue::Notification::SlotGranted))
+            {
+                if (hasThreadsToSpawn())
+                {
+                    lock.unlock();
+                    spawn_threads();
+                    lock.lock();
+                }
+                continue;
+            }
             if (task.hasNotification(PollingQueue::Notification::Spill))
                 continue;
             if (!task)

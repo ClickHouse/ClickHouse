@@ -66,6 +66,7 @@ CREATE WORKLOAD 06018_w14 IN 06018_all SETTINGS max_memory = 1000, max_memory_be
 SELECT splitByChar('/', path)[-2] AS workload, resource, type, max_requests, max_cost, max_speed, max_burst, soft_limit
 FROM system.scheduler
 WHERE resource IN ('06018_io', '06018_cpu', '06018_q', '06018_mem')
+  AND startsWith(workload, '06018_')
   AND (type IN ('inflight_limit', 'allocation_limit', 'allocation_rate_limit') OR (type = 'bandwidth_limit' AND resource != '06018_cpu'))
 ORDER BY workload, resource;
 

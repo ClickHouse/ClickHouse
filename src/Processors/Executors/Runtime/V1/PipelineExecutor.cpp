@@ -394,6 +394,18 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
     is_execution_finalized = true;
 
+    /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
+    /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
+    /// to be done by the executor threads. It stays within the resource accounting of the query: the CPU slots
+    /// are released only after the hooks have run, on every exit path. A failed executor must not keep its slot either:
+    /// it can be destroyed by another thread.
+    SCOPE_EXIT({
+        single_thread_cpu_slot.reset();
+        tasks.freeCPU();
+        /// No thread spawns anymore: the pool is waited for, or there is no pool.
+        cpu_slots.reset();
+    });
+
     if (exception)
     {
         logProcessorsProfile(getExceptionErrorCode(exception), getExceptionMessage(exception, /*with_stacktrace=*/ false));
@@ -407,17 +419,6 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
         step_profiler->markExecutionFinished();
         step_profiler->addProcessors(graph->getProcessors());
     }
-
-    /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
-    /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
-    /// to be done by the executor threads. It stays within the resource accounting of the query: the CPU slots
-    /// are released only after the hooks have run, on every exit path.
-    SCOPE_EXIT({
-        single_thread_cpu_slot.reset();
-        tasks.freeCPU();
-        /// No thread spawns anymore: the pool is waited for, or there is no pool.
-        cpu_slots.reset();
-    });
 
     for (size_t thread_num = 0; thread_num < tasks.getNumThreads(); ++thread_num)
         tasks.getThreadContext(thread_num).flushWorkIntervals();
@@ -668,6 +669,9 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
                         tasks.downscale(resources.getCPULeaseSlotId());
                         /// The slot may be granted again later: start a thread for it then.
                         tasks.requestThreads(1);
+                        /// It may also have been granted before this request.
+                        if (pool)
+                            tasks.notifySlotGranted();
                         break; // Downscaling. Unable to renew the lease - thread should stop (but could be rerun later).
                     }
                 }
@@ -713,10 +717,16 @@ SlotAllocationPtr PipelineExecutor::allocateCPU(size_t num_threads, bool concurr
 {
     if (concurrency_control)
     {
+        /// With one thread there is no pool, and nobody waits in `processAsyncTasks`.
+        std::function<void()> on_grant;
+        if (num_threads > 1)
+            on_grant = [this] { tasks.notifySlotGranted(); };
+
         return allocateCPUSlots(num_threads, lazy_allocation, /*blocking=*/ true,
             {
                 .on_preempt = [this](size_t slot_id) { tasks.preempt(slot_id); },
                 .on_resume = [this](size_t slot_id) { tasks.resume(slot_id); },
+                .on_grant = std::move(on_grant),
             });
     }
 
@@ -819,7 +829,7 @@ void PipelineExecutor::executeImpl(size_t num_threads, bool concurrency_control)
         {
             // Start at least one thread on the first CPU slot
             spawnThreads(cpu_slots->acquire());
-            tasks.processAsyncTasks();
+            tasks.processAsyncTasks([this] { spawnThreads({}); });
             pool->wait();
         }
         else
