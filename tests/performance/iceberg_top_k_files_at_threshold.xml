@@ -1,0 +1,29 @@
+<!--
+    ORDER BY ... LIMIT over an Iceberg table of 1000 data files in one manifest, where every file holds every value of
+    `m`, so all files have the same manifest bounds of `m`. With one sort column, the files whose bound equals the
+    threshold are skipped without being opened. The last query has two sort columns and opens every file.
+-->
+<test>
+    <settings>
+        <allow_insert_into_iceberg>1</allow_insert_into_iceberg>
+        <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
+        <iceberg_delete_data_on_drop>1</iceberg_delete_data_on_drop>
+    </settings>
+
+    <create_query>
+        CREATE TABLE iceberg_top_k_at_threshold (m Int32, k Int64, s String)
+        ENGINE = IcebergLocal((SELECT value FROM system.server_settings WHERE name = 'user_files_path') || '/iceberg_top_k_at_threshold_' || toString(toUnixTimestamp64Micro(now64(6))) || '/', 'Parquet')
+    </create_query>
+    <fill_query>
+        INSERT INTO iceberg_top_k_at_threshold
+        SELECT number % 1000 AS m, number AS k, toString(number) AS s
+        FROM numbers(10000000)
+        SETTINGS max_block_size = 10000, max_threads = 1, max_insert_threads = 1, iceberg_insert_max_rows_in_data_file = 10000
+    </fill_query>
+
+    <query>SELECT m, s FROM iceberg_top_k_at_threshold ORDER BY m LIMIT 10 SETTINGS max_threads = 8 FORMAT Null</query>
+    <query>SELECT m, s FROM iceberg_top_k_at_threshold ORDER BY m DESC LIMIT 10 SETTINGS max_threads = 8 FORMAT Null</query>
+    <query>SELECT m, s FROM iceberg_top_k_at_threshold ORDER BY m, k LIMIT 10 SETTINGS max_threads = 8 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS iceberg_top_k_at_threshold</drop_query>
+</test>
