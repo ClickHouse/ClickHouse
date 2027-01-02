@@ -177,6 +177,7 @@ namespace Setting
     extern const SettingsSQLSecurityType default_materialized_view_sql_security;
     extern const SettingsSQLSecurityType default_streaming_table_sql_security;
     extern const SettingsSQLSecurityType default_normal_view_sql_security;
+    extern const SettingsDefaultDatabaseEngine default_database_engine;
     extern const SettingsDefaultTableEngine default_table_engine;
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
     extern const SettingsString default_view_definer;
@@ -410,7 +411,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
             create.set(create.storage, storage);
         }
         auto engine = make_intrusive<ASTFunction>();
-        engine->name = "Atomic";
+        engine->name = getDefaultDatabaseEngineName(database_name, getContext());
         engine->setNoEmptyArgs(true);
         create.storage->set(create.storage->engine, engine);
         create.storage->normalizeChildrenOrder();
@@ -5159,6 +5160,22 @@ BlockIO InterpreterCreateQuery::execute()
                     backQuote(change.name));
     }
 
+    /// `CREATE DATABASE` without an `ENGINE` clause that gets `Replicated` from `default_database_engine` is written down as
+    /// an explicit `ENGINE = Replicated` before anything inspects the query: the access check, the named collections that
+    /// `ON CLUSTER` authorizes and replays on the other hosts (`collection_name`), and the query sent there all see the same
+    /// engine as `createDatabase` creates. The implicit `Atomic` is left implicit, as it always was.
+    if (is_create_database && !create.attach && (!create.storage || !create.storage->engine)
+        && getDefaultDatabaseEngineName(create.getDatabase(), getContext()) == "Replicated")
+    {
+        if (!create.storage)
+            create.set(create.storage, make_intrusive<ASTStorage>());
+        auto engine = make_intrusive<ASTFunction>();
+        engine->name = "Replicated";
+        engine->setNoEmptyArgs(true);
+        create.storage->set(create.storage->engine, engine);
+        create.storage->normalizeChildrenOrder();
+    }
+
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
         if (create.attach_as_replicated.has_value())
@@ -5191,6 +5208,17 @@ BlockIO InterpreterCreateQuery::execute()
     return createTable(create);
 }
 
+
+String InterpreterCreateQuery::getDefaultDatabaseEngineName(const String & database_name, const ContextPtr & local_context)
+{
+    /// `Ordinary` is accepted for compatibility: an old profile can still carry it from the time the setting was obsolete
+    /// and ignored, so it keeps meaning `Atomic`, like it did then.
+    if (local_context->getSettingsRef()[Setting::default_database_engine] == DefaultDatabaseEngine::Replicated
+        && !DatabaseCatalog::isPredefinedDatabase(database_name)
+        && database_name != DatabaseCatalog::DEFAULT_DATABASE)
+        return "Replicated";
+    return "Atomic";
+}
 
 AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 {
@@ -5273,15 +5301,17 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         }
     }
 
+    /// An implicit `Replicated` database engine is already explicit here (see `execute`). `Atomic`, the implicit default,
+    /// has always been allowed without a grant.
     if (create.storage && create.storage->engine)
     {
+        const String & engine_name = create.storage->engine->name;
         auto required_before = required_access;
         /// `CREATE DATABASE ... ON CLUSTER` checks `CLUSTER` before these.
         if (!create.cluster.empty() && !create.table)
             required_before.emplace_back(AccessType::CLUSTER);
-        throwIfEngineIsUnknownAndNotGranted(
-            create.storage->engine->name, /*is_database_engine=*/ !create.table, required_before, getContext());
-        required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        throwIfEngineIsUnknownAndNotGranted(engine_name, /*is_database_engine=*/ !create.table, required_before, getContext());
+        required_access.emplace_back(AccessType::TABLE_ENGINE, engine_name);
     }
 
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
