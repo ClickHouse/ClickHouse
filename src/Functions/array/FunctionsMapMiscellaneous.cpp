@@ -63,11 +63,8 @@ bool isLowCardinalityOnlyInKeyOrValue(const DataTypePtr & nested_type)
         && std::ranges::all_of(element_types, [](const auto & type) { return type->lowCardinality() || recursiveRemoveLowCardinality(type).get() == type.get(); });
 }
 
-/** `arrayConcat` for the nested columns of maps, `Array(Tuple(key, value))`, whose keys or values are `LowCardinality`.
-  *
-  * The dictionaries of all arguments are inserted into one dictionary, and the positions in it are concatenated instead of the values.
-  * It is much cheaper than to convert the arguments to full columns and to build a dictionary from every value of the result.
-  */
+/// `arrayConcat` for `Array(Tuple(key, value))` with `LowCardinality` keys or values.
+/// Merges the dictionaries of the arguments and concatenates the positions.
 ColumnPtr concatWithLowCardinality(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count)
 {
     const auto & nested_type = assert_cast<const DataTypeArray &>(*result_type).getNestedType();
@@ -91,7 +88,6 @@ ColumnPtr concatWithLowCardinality(const ColumnsWithTypeAndName & arguments, con
         arrays.push_back({column, assert_cast<const ColumnArray &>(*column), column_const != nullptr});
     }
 
-    /// The keys and the values are concatenated separately.
     Columns result_elements;
     ColumnPtr result_offsets;
     for (size_t element = 0; element < element_types.size(); ++element)
@@ -101,7 +97,6 @@ ColumnPtr concatWithLowCardinality(const ColumnsWithTypeAndName & arguments, con
         for (const auto & argument : arrays)
             elements.push_back(assert_cast<const ColumnTuple &>(argument.array.getData()).getColumnPtr(element));
 
-        /// The values of all arguments one after another.
         MutableColumnPtr low_cardinality;
         if (element_types[element]->lowCardinality())
         {
