@@ -3690,13 +3690,14 @@ static bool isInAggregateOrGroupingFunctionScope(const IdentifierResolveScope & 
 }
 
 /** Replace the identifiers in the expression by the expressions of the `REPLACE` transformers of a matcher,
-  * see `resolveMatcher`. The nodes from `nodes_to_skip` are not rewritten.
+  * see `resolveMatcher`. The nodes from `nodes_to_skip` are not rewritten. Returns true if an identifier was replaced.
   */
-static void replaceIdentifiersWithTransformerMappings(
+static bool replaceIdentifiersWithTransformerMappings(
     QueryTreeNodePtr & node,
     const std::unordered_map<std::string, QueryTreeNodePtr> & mappings,
     const std::unordered_set<const IQueryTreeNode *> & nodes_to_skip)
 {
+    bool replaced = false;
     [&](this const auto & self, QueryTreeNodePtr & current) -> void
     {
         if (!current) return;
@@ -3711,6 +3712,7 @@ static void replaceIdentifiersWithTransformerMappings(
             if (it != mappings.end())
             {
                 current = it->second->clone();
+                replaced = true;
                 return;
             }
         }
@@ -3722,6 +3724,7 @@ static void replaceIdentifiersWithTransformerMappings(
                 self(child);
         }
     }(node);
+    return replaced;
 }
 
 /** Resolve query tree matcher. Check MatcherNode.h for detailed matcher description. Check ColumnTransformers.h for detailed transformers description.
@@ -4640,9 +4643,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             auto * query_node = query_scope->scope_node->as<QueryNode>();
             if (query_node)
             {
-                auto replace_identifiers_in_node = [&](QueryTreeNodePtr & node) -> void
+                /// Returns true if an identifier was replaced.
+                auto replace_identifiers_in_node = [&](QueryTreeNodePtr & node) -> bool
                 {
-                    if (!node) return;
+                    if (!node)
+                        return false;
 
                     /// The other clauses of a query with the projection matchers expanded for the second time
                     /// were already rewritten by the first expansion, see `resolveQuery`. The projection and
@@ -4650,14 +4655,14 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     if (query_node == query_with_replaced_clauses
                         && node != query_node->getProjectionNode()
                         && node != query_node->getWindowNode())
-                        return;
+                        return false;
 
                     /// Without `group_by_use_nulls` the projection is already resolved when the other clauses are,
                     /// so their matchers do not rewrite it, see `queries_with_deferred_projection`.
                     if (node == query_node->getProjectionNode() && queries_with_deferred_projection.contains(query_node))
-                        return;
+                        return false;
 
-                    replaceIdentifiersWithTransformerMappings(node, replace_transformer_mappings, projection_nodes_before_matcher);
+                    return replaceIdentifiersWithTransformerMappings(node, replace_transformer_mappings, projection_nodes_before_matcher);
                 };
 
                 if (query_node->getWhere())
@@ -4719,9 +4724,10 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 if (query_node->hasWindow())
                 {
                     auto window_node = query_node->getWindowNode();
-                    replace_identifiers_in_node(window_node);
+                    /// The snapshots of the named windows stay shared if no definition refers to a replaced name.
+                    if (replace_identifiers_in_node(window_node))
+                        ++named_windows_generation;
                     query_node->getWindowNode() = window_node;
-                    ++named_windows_generation;
 
                     /// The `WINDOW` clause will be restored before the second expansion of the projection matchers,
                     /// so the rewrite is replayed on it afterwards, see `resolveQuery`.
@@ -5084,8 +5090,14 @@ void forEachScopeWithVisibleAliases(IdentifierResolveScope & scope, Callback && 
 bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
     const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope, const Names & bound_names)
 {
-    /// Recursive lambdas and aliases are treated conservatively.
+    /// The depth of the aliases and of the called lambdas looked into: recursive ones are treated conservatively.
     static constexpr size_t max_depth = 32;
+    /** The nesting of the expressions themselves is not limited by `max_depth`, only by the stack size, as in the rest
+      * of the analyzer: an expression without aliases and calls of lambdas, as `abs(abs(...(0)))`, is looked into fully.
+      * The number of the nodes looked into is limited instead, because an alias is looked into at each of its uses.
+      */
+    static constexpr size_t max_visited_nodes = 100000;
+    size_t visited_nodes = 0;
 
     /** The lambdas whose bodies are looked into, from the outermost one: the lambda itself, the nested lambdas
       * and the called lambdas. As in `QueryExpressionsAliasVisitor`, the aliases defined inside a lambda body are collected
@@ -5095,13 +5107,17 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
       */
     struct LambdaFrame
     {
+        /// Unique for each pushed frame: the frames below it stay the same while it is on the stack.
+        size_t id = 0;
         Names arguments;
         std::unordered_map<std::string, QueryTreeNodes> aliases;
     };
     std::vector<LambdaFrame> frames;
+    size_t next_frame_id = 0;
     auto push_frame = [&](const Names & arguments, const QueryTreeNodePtr & body)
     {
         auto & frame = frames.emplace_back();
+        frame.id = next_frame_id++;
         frame.arguments = arguments;
         auto collect_aliases = [&](this auto && self, const QueryTreeNodePtr & current) -> void
         {
@@ -5241,12 +5257,11 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
       * as the local `abs` in `x -> if(abs(1), 0, x) + arraySum(arrayMap((y -> 0) AS abs, [0]))`.
       * `tryExtractConstantConditionBeforeResolution` resolves the calls in `scope`, where such a name refers to something else.
       */
-    auto calls_function_bound_by_frames = [&](this auto && self, const QueryTreeNodePtr & current, size_t depth) -> bool
+    auto calls_function_bound_by_frames = [&](this auto && self, const QueryTreeNodePtr & current) -> bool
     {
         if (!current)
             return false;
-        if (depth > max_depth)
-            return true;
+        checkStackSize();
         if (const auto * function_node = current->as<FunctionNode>())
         {
             const auto & function_name = function_node->getFunctionName();
@@ -5258,7 +5273,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         }
         for (const auto & child : current->getChildren())
         {
-            if (self(child, depth + 1))
+            if (self(child))
                 return true;
         }
         return false;
@@ -5306,6 +5321,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
     std::unordered_map<const IQueryTreeNode *, QueryTreeNodePtr> bound_alias_expressions;
     auto bind_scope_aliases_impl = [&](this auto && self, QueryTreeNodePtr & current, size_t depth) -> void
     {
+        checkStackSize();
         if (!current || depth > max_depth || bound_aliases_exceeded)
             return;
 
@@ -5338,7 +5354,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
 
             /// As in `try_extract_constant_condition`: a function bound by the frames refers to something else in `scope`.
             if (isSelfContainedConstantExpression(alias_expression_copy, try_get_called_lambda, {})
-                && !calls_function_bound_by_frames(alias_expression_copy, 0))
+                && !calls_function_bound_by_frames(alias_expression_copy))
             {
                 /** The alias may be used only in an unreachable branch, as `a` in `if(1, 1, a)` with `WITH toUInt8('bad') AS a`.
                   * `resolveFunction` accepts an invalid expression there, see `expandMatchersInsideProjectionExpression`,
@@ -5372,7 +5388,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             return;
 
         for (auto & child : current->getChildren())
-            self(child, depth + 1);
+            self(child, depth);
     };
     auto bind_scope_aliases = [&](QueryTreeNodePtr & current) -> bool
     {
@@ -5389,7 +5405,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         if (!bind_scope_aliases(condition_copy))
             return {};
         /// The value of such a condition is unknown here, and both branches are looked into.
-        if (calls_function_bound_by_frames(condition_copy, 0))
+        if (calls_function_bound_by_frames(condition_copy))
             return {};
         return tryExtractConstantConditionBeforeResolution(condition_copy, scope);
     };
@@ -5408,9 +5424,18 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
     /// For each expression of an alias of the scope that `may_depend` is looking into, the number of frames when it was entered.
     std::vector<size_t> scope_alias_frames;
 
+    /** The results of `may_depend` for the expressions of the aliases, so that an alias used many times is looked into once,
+      * as `a1` in `WITH 1 AS a0, greatest(a0, a0) AS a1, greatest(a1, a1) AS a2, ...`, instead of exponentially many times.
+      * The result depends on the frames, identified by the top one, and on `scope_alias_frames`, of which only the last
+      * element is used. A result of a walk cut by `max_depth` or `max_visited_nodes` is true, which is conservative anywhere.
+      */
+    using AliasExpressionResultKey = std::tuple<const IQueryTreeNode *, std::string, size_t, size_t>;
+    std::map<AliasExpressionResultKey, bool> alias_expression_results;
+
     auto may_depend = [&](this auto && self, const QueryTreeNodePtr & current, const std::string & name, size_t depth) -> bool
     {
-        if (depth > max_depth)
+        checkStackSize();
+        if (depth > max_depth || ++visited_nodes > max_visited_nodes)
             return true;
 
         if (!current)
@@ -5458,7 +5483,20 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             });
             for (const auto & alias_expression : alias_expressions)
             {
-                if (self(alias_expression, name, depth + 1))
+                AliasExpressionResultKey key{
+                    alias_expression.get(), name, frames.back().id,
+                    scope_alias_frames.empty() ? std::numeric_limits<size_t>::max() : scope_alias_frames.back()};
+                bool result;
+                if (auto result_it = alias_expression_results.find(key); result_it != alias_expression_results.end())
+                {
+                    result = result_it->second;
+                }
+                else
+                {
+                    result = self(alias_expression, name, depth + 1);
+                    alias_expression_results.emplace(std::move(key), result);
+                }
+                if (result)
                     return true;
             }
             return false;
@@ -5570,7 +5608,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                     }
                 }
                 if (join_tree_has_column)
-                    return self(join_tree, name, depth + 1);
+                    return self(join_tree, name, depth);
             }
         }
 
@@ -5581,14 +5619,14 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                 return false;
             push_frame(nested_argument_names, lambda_node->getExpression());
             SCOPE_EXIT({ frames.pop_back(); });
-            return self(lambda_node->getExpression(), name, depth + 1);
+            return self(lambda_node->getExpression(), name, depth);
         }
 
         auto any_child_may_depend = [&]
         {
             for (const auto & child : current->getChildren())
             {
-                if (self(child, name, depth + 1))
+                if (self(child, name, depth))
                     return true;
             }
             return false;
@@ -5601,7 +5639,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         const auto & arguments = function_node->getArguments().getNodes();
         for (const auto & parameter : function_node->getParameters().getNodes())
         {
-            if (self(parameter, name, depth + 1))
+            if (self(parameter, name, depth))
                 return true;
         }
 
@@ -5642,7 +5680,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
             /// The arguments of the call are in the scope of the caller, unlike the body of the called lambda.
             std::vector<bool> argument_may_depend(arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)
-                argument_may_depend[i] = self(arguments[i], name, depth + 1);
+                argument_may_depend[i] = self(arguments[i], name, depth);
 
             /// The aliases defined inside the body of the called lambda are visible only inside it.
             push_frame(called_argument_names, called_body);
@@ -5666,7 +5704,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                 const auto & [arguments_order, unreachable] = *order;
                 for (size_t i : arguments_order)
                 {
-                    if (!unreachable[i] && self(arguments[i], name, depth + 1))
+                    if (!unreachable[i] && self(arguments[i], name, depth))
                         return true;
                 }
                 return false;
@@ -5675,7 +5713,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
 
         for (const auto & argument : arguments)
         {
-            if (self(argument, name, depth + 1))
+            if (self(argument, name, depth))
                 return true;
         }
         return false;
@@ -8148,8 +8186,8 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
   * an identifier that may name an alias of a list, or a call of a lambda or of a user-defined function, which may expand
   * to `untuple`, the number is not known. The argument of `untuple` may be wrapped into `materialize`, `identity` or
   * `assumeNotNull`, which keep the elements of the tuple, as in `untuple(materialize(tuple(...)))`. It may also be an alias
-  * of the scope for such an expression, as `v` in `WITH tuple(...) AS v SELECT untuple(v)`, unless a column of the same name
-  * may take precedence with `prefer_column_name_to_alias`. A constant or an already resolved expression of a `Tuple` type
+  * of the scope for such an expression, as `v` in `WITH tuple(...) AS v SELECT untuple(v)`, unless a column of the join tree
+  * with the same name takes precedence with `prefer_column_name_to_alias`. A constant or an already resolved expression of a `Tuple` type
   * has as many columns as the elements of the type.
   *
   * A call of a known function is one column even if its arguments are lists, because they are spliced into its arguments.
@@ -8190,9 +8228,18 @@ std::optional<size_t> QueryAnalyzer::tryGetUntupleColumnsCountWithoutResolution(
         {
             const auto & identifier = identifier_node->getIdentifier();
             ++alias_depth;
-            if (!identifier.isShort() || prefer_column_name_to_alias || alias_depth > max_alias_depth
+            if (!identifier.isShort() || alias_depth > max_alias_depth
                 || scope.expressions_in_resolve_process_stack.getExpressionWithAlias(identifier.getFullName()) != nullptr)
                 return {};
+
+            /// As in `lambdaBodyMayDependOnArgument`: a column of the join tree, even an ambiguous one, takes precedence.
+            if (prefer_column_name_to_alias)
+            {
+                IdentifierLookup column_lookup{identifier, IdentifierLookupContext::EXPRESSION};
+                column_lookup.allow_ambiguous_join_tree_identifier = true;
+                if (identifier_resolver.tryResolveIdentifierFromJoinTree(column_lookup, scope).resolved_identifier)
+                    return {};
+            }
 
             auto alias_it = scope.aliases.alias_name_to_expression_node.find(identifier.getFullName());
             if (alias_it == scope.aliases.alias_name_to_expression_node.end())
@@ -11856,6 +11903,9 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 /** Only the replacements that may apply to a column produced by the matcher: as in `resolveMatcher`,
                   * a column has to match the matcher itself, a `REPLACE` after an `APPLY` is ignored, and a column
                   * removed by a preceding `EXCEPT` is not replaced, as `c` in `* EXCEPT (c) REPLACE (1 AS c)`.
+                  * A matcher inside a lambda, as in `* APPLY (x -> identity(COLUMNS('c') REPLACE (1 AS c)))`, is resolved
+                  * in the scope of the lambda, and `resolveMatcher` does not apply its replacements to the clauses of the query.
+                  * Its transformers are still looked into for the aliases and the named windows they refer to.
                   */
                 const auto * matcher_node = node->as<MatcherNode>();
                 /** The expressions of the transformers that are resolved for some column produced by the matcher,
@@ -11904,7 +11954,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                                     const auto & replacement_expressions = replace_transformer->getReplacements().getNodes();
                                     const auto * replacement_expression = replacement_expressions[replacement_it - replacements_names.begin()].get();
                                     executed_transformer_expressions->insert(replacement_expression);
-                                    replaced_column_names[column_name].push_back({matcher_node, replacement_expression});
+                                    if (!is_inside_lambda)
+                                        replaced_column_names[column_name].push_back({matcher_node, replacement_expression});
                                     transformer_was_used = true;
                                 }
                             }
@@ -11912,7 +11963,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     }
                 }
 
-                if (matcher_node && !executed_transformer_expressions)
+                if (matcher_node && !executed_transformer_expressions && !is_inside_lambda)
                 {
                     std::vector<const ExceptColumnTransformerNode *> preceding_except_transformers;
                     for (const auto & transformer : matcher_node->getColumnTransformers().getNodes())

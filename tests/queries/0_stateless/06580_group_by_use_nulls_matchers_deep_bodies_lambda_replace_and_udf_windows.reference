@@ -1,0 +1,29 @@
+-- a deeply nested body that does not use its input does not consume a nullable-only intermediate
+0
+0
+0
+0
+0
+0
+0
+0
+-- ... while a deeply nested body that uses it still does
+-- an untuple before the positional key with prefer_column_name_to_alias and no competing column
+0	0
+0	1
+0	2
+1	\N
+-- a REPLACE inside an APPLY lambda does not rewrite GROUP BY
+0	1
+0	1
+0	1
+1	1
+-- a bare SQL user defined function passed to arrayMap keeps the named window as of the projection
+0	[1]	0
+1	[1]	0
+2	[1]	1
+3	[1]	1
+0	[1]	0
+1	[1]	0
+2	[1]	1
+3	[1]	1

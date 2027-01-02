@@ -2422,8 +2422,20 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                                         }
 
                                         auto lambda_args_node = std::make_shared<LambdaArgumentsNode>(std::move(lambda_arg_names));
-                                        argument_nodes[0] = std::make_shared<LambdaNode>(
+                                        auto function_reference_lambda = std::make_shared<LambdaNode>(
                                             std::move(lambda_args_node), std::move(func_call), false /*is_operator*/);
+
+                                        /// The snapshots of the named windows taken for the identifier, as for a SQL user defined
+                                        /// function `f` in `arrayMap(f, arr)` with `f` as `x -> count() OVER w`, go to the lambda
+                                        /// that replaces it, see `argument_window_snapshots` below.
+                                        if (auto snapshots_it = lambda_call_window_snapshots.find(argument_nodes[0]);
+                                            snapshots_it != lambda_call_window_snapshots.end())
+                                        {
+                                            auto snapshots = snapshots_it->second;
+                                            lambda_call_window_snapshots[function_reference_lambda] = std::move(snapshots);
+                                        }
+
+                                        argument_nodes[0] = std::move(function_reference_lambda);
                                     }
                                 }
                             }
