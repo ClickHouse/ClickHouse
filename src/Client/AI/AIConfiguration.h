@@ -36,7 +36,7 @@ struct AIConfiguration
     /// The AWS Region of the `bedrock` provider, such as `us-east-1`. When it is not set, it is
     /// the one of the `AWS_REGION` or `AWS_DEFAULT_REGION` environment variable, or else of the
     /// profile of the shared configuration file of AWS. The provider has no credential setting:
-    /// the AWS SDK signs the requests with the credentials it finds (the environment, the shared
+    /// the requests are signed with the credentials of AWS that are found (the environment, the shared
     /// configuration files of AWS, the role of the machine), or sends the API key of Bedrock from
     /// the `AWS_BEARER_TOKEN_BEDROCK` environment variable.
     std::string aws_region;

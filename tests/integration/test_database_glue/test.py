@@ -2457,7 +2457,7 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
     the `ExpiredToken` to the user.
 
     The `s3_send_request_throw_expired_token` failpoint fires inside
-    `S3::Client::GetObject`, so it covers both `nextImpl`-driven
+    `S3::Client::getObject`, so it covers both `nextImpl`-driven
     streaming reads and the `readBigAt` range-read path that Parquet column-chunk
     reads go through. It is `ONCE`, so only the first S3 GET fails — the
     repeated request with the refreshed credentials succeeds.

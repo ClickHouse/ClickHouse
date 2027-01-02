@@ -51,7 +51,8 @@ public:
     /// `AIProviderSetup`).
     static void applyProvider(AIConfiguration & config, const AIConfiguration & provider);
 
-    /// Whether the client is built with the `bedrock` provider: it needs the AWS SDK.
+    /// Whether the client is built with the `bedrock` provider: it needs what ClickHouse has for the
+    /// services of AWS (`USE_AWS_S3`): the signature of the requests and the sources of the credentials.
     static bool hasBedrock();
 
     /// The AWS Region of the `AWS_REGION` or of the `AWS_DEFAULT_REGION` environment variable.

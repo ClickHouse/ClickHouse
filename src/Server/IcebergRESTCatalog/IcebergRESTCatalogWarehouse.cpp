@@ -84,14 +84,14 @@ bool isCatalogTableLocation(const String & location, const String & uuid)
 std::shared_ptr<S3::AWSAssumeRoleClient> createVendingSTSClient(
     const S3::Client & warehouse_s3_client, const S3::S3AuthSettings & auth_settings, const String & sts_endpoint_override)
 {
-    Aws::Auth::AWSCredentials server_keys(
-        Aws::String(auth_settings[S3AuthSetting::access_key_id].value),
-        Aws::String(auth_settings[S3AuthSetting::secret_access_key].value),
-        Aws::String(auth_settings[S3AuthSetting::session_token].value));
+    AWS::Credentials server_keys(
+        auth_settings[S3AuthSetting::access_key_id].value,
+        auth_settings[S3AuthSetting::secret_access_key].value,
+        auth_settings[S3AuthSetting::session_token].value);
 
     S3::CredentialsConfiguration server_identity;
     /// Environment credentials are the only source without keys in config.
-    server_identity.use_environment_credentials = auth_settings[S3AuthSetting::use_environment_credentials] || server_keys.IsEmpty();
+    server_identity.use_environment_credentials = auth_settings[S3AuthSetting::use_environment_credentials] || server_keys.isEmpty();
     server_identity.use_insecure_imds_request = auth_settings[S3AuthSetting::use_insecure_imds_request];
     server_identity.expiration_window_seconds = auth_settings[S3AuthSetting::expiration_window_seconds];
     /// Allows environment credentials. They sign only STS call and never reach a client.
@@ -123,8 +123,6 @@ String getSTSEndpointForWebIdentity(const S3::Client & warehouse_s3_client)
 /// The same values that the S3 client of the warehouse uses.
 S3::ResolvedWebIdentitySettings getWebIdentityOfServer()
 {
-    /// Initializes AWS SDK. Profile lookup below needs it.
-    S3::ClientFactory::instance();
     auto web_identity = S3::resolveWebIdentitySettingsFromEnvironmentAndProfile(/*role_arn_*/ "");
     if (web_identity.role_arn.empty() || web_identity.token_file.empty())
         throw Exception(
@@ -394,9 +392,9 @@ IcebergRESTCatalog::VendedCredentials IcebergRESTCatalogWarehouse::vendCredentia
 void IcebergRESTCatalogWarehouse::checkStorageAccess() const
 {
 #if USE_AWS_S3
-    /// The credentials stay empty when STS refuses the role. S3 requests are then sent anonymously, and a public bucket accepts them.
+    /// The credentials stay empty (or incomplete) when STS refuses the role. S3 requests are then sent anonymously, and a public bucket accepts them.
     const auto credentials = object_storage->getS3StorageClient()->getCredentials();
-    if (credentials.GetAWSAccessKeyId().empty() || credentials.GetAWSSecretKey().empty())
+    if (!credentials.isComplete())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot get credentials of warehouse {}. See the server log for the STS error", name);
 #endif
 

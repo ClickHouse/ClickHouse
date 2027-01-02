@@ -46,7 +46,7 @@ std::unique_ptr<S3ObjectStorage> createStorage(const StorageCredentialsProviderP
         /* opt_disk_name = */ {},
         /* request_throttler = */ {},
         uri.uri.getScheme());
-    client_configuration.endpointOverride = uri.endpoint;
+    client_configuration.endpoint_override = uri.endpoint;
 
     auto client = S3::ClientFactory::instance().create(
         client_configuration,

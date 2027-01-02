@@ -13,6 +13,10 @@
 
 #include <Common/PerCPUSlots.h>
 
+#if USE_SILK
+#include <SilkExternalThreadingSuspensionBlocker.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <mutex>
@@ -85,6 +89,11 @@ public:
         if (unsigned index = slot.load(std::memory_order_acquire))
             return index;
 
+#if USE_SILK
+        /// This runs in the initializer of the thread-local `ThreadCache`. If the mutex suspends a fiber,
+        /// another fiber can initialize the same cache and register a second destructor for it.
+        Silk::ExternalThreadingSuspensionBlocker suspension_blocker;
+#endif
         std::lock_guard lock(mutex);
         if (unsigned index = slot.load(std::memory_order_relaxed))
             return index;

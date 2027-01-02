@@ -10,7 +10,6 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteSettings.h>
-#include <IO/StdIStreamFromMemory.h>
 #include <IO/S3Settings.h>
 #include <IO/S3/Requests.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -105,7 +104,7 @@ private:
     /// We initiate upload, then upload each part and get ETag as a response, and then finalizeImpl() upload with listing all our parts.
     String multipart_upload_id;
     DequeWithMemoryTracking<String> multipart_tags;
-    DequeWithMemoryTracking<Aws::String> multipart_checksums; // if enabled
+    DequeWithMemoryTracking<String> multipart_checksums; // if enabled
     bool multipart_upload_finished = false;
 
     /// Track that prefinalize() is called only once

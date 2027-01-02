@@ -92,9 +92,7 @@ std::streampos StdStreamBufFromReadBuffer::seekoff(std::streamoff off, std::ios_
 std::streampos StdStreamBufFromReadBuffer::seekpos(std::streampos pos, std::ios_base::openmode which)
 {
     /// This is an input-only stream, so seeking its output side fails the way `std::streambuf`
-    /// says it should. Code that hands an `std::iostream` around - the AWS SDK, for example -
-    /// does position the output side of a stream it only reads from, and expects a failure, not
-    /// an exception.
+    /// says it should: with a failure, not with an exception.
     if (!(which & std::ios_base::in))
         return std::streampos(std::streamoff(-1));
 

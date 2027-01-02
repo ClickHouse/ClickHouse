@@ -373,7 +373,7 @@ namespace
                     return false;
                 if (!client->getClientConfiguration().extra_headers.empty())
                     return false;
-                return !client->getCredentials().GetAWSAccessKeyId().empty() || !client->getGCSOAuthToken().empty();
+                return !client->getCredentials().access_key_id.empty() || !client->getGCSOAuthToken().empty();
 #else
                 return false;
 #endif

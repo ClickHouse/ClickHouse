@@ -82,7 +82,7 @@ bool isStaleCredentialsError(const DB::Exception & e)
 
 /// Returns whether there are newer credentials than those of `rejected_fingerprint`, which a kernel engine was built with, so
 /// the caller should build a new engine and repeat `operation`. There are two origins of the newer credentials:
-///   1. They have changed already: another request refreshed them, or the AWS SDK did it for a rotating provider
+///   1. They have changed already: another request refreshed them, or a rotating provider did so automatically
 ///      (assume-role, web-identity, IMDS).
 ///   2. The data lake catalog that vended the rejected ones gives new ones.
 bool renewRejectedCredentials(
@@ -96,7 +96,7 @@ bool renewRejectedCredentials(
         LOG_INFO(
             log,
             "Delta kernel reported stale credentials during {}, but neither a catalog credentials provider "
-            "nor SDK-side credential rotation produced fresh credentials. Propagating exception.",
+            "nor automatic credential rotation produced fresh credentials. Propagating exception.",
             operation);
         return false;
     }
@@ -935,10 +935,10 @@ public:
 private:
     std::shared_ptr<KernelSnapshotState> kernel_snapshot_state;
     /// Fingerprint of the credentials embedded in `kernel_snapshot_state` at build time.
-    /// Used by the retry path to detect SDK-side auto-refresh of rotating S3 providers
+    /// Used by the retry path to detect the automatic refresh of rotating S3 credentials providers
     /// (assume-role, web-identity, IMDS) — `helper->refreshCredentials` does nothing for those,
     /// but `helper->getCredentialsFingerprint` re-reads from the live S3 client and
-    /// reflects any refresh the SDK performed transparently between attempts.
+    /// reflects any refresh the providers performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
     KernelExternEngine query_engine;
     KernelScan scan;
