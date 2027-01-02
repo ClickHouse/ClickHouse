@@ -3,6 +3,8 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Moments.h>
 #include <boost/math/distributions/students_t.hpp>
+#include <cmath>
+#include <numbers>
 
 
 namespace ErrorCodes
@@ -38,6 +40,11 @@ struct StudentTTestOneSampleData : public OneSampleTTestMoments<Float64>
             return {std::numeric_limits<Float64>::quiet_NaN(), std::numeric_limits<Float64>::quiet_NaN()};
 
         Float64 degrees_of_freedom = getDegreesOfFreedom();
+        /// With one degree of freedom the distribution is Cauchy. Its two-sided tail
+        /// avoids squaring large statistics and losing precision near zero.
+        if (degrees_of_freedom == 1)
+            return {t_statistic, 2 * std::atan2(1.0, std::abs(t_statistic)) / std::numbers::pi};
+
         auto student = boost::math::students_t_distribution<Float64>(degrees_of_freedom);
         Float64 p_value = 0;
 
