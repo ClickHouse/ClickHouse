@@ -624,6 +624,7 @@ bool optimizePrewhere(
         filter_step->getFilterColumnName(),
         source_step_with_filter->getContext(),
         is_final,
+        filter_step->removesFilterColumn(),
         columns_read_before_filter,
         top_k_filter_column,
         existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);

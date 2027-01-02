@@ -238,10 +238,13 @@ static std::unordered_set<const ActionsDAG::Node *> findSharedNodes(const Action
     return shared;
 }
 
+static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, ShortCircuitFunctionEvaluation short_circuit_function_evaluation);
+
 MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::optimize(const ActionsDAG & filter_dag,
     const std::string & filter_column_name,
     const ContextPtr & context,
     bool is_final,
+    bool remove_filter_column,
     const NameSet & columns_read_before_filter,
     const String & top_k_filter_column,
     const ActionsDAG * existing_prewhere_actions)
@@ -283,8 +286,9 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     /// PREWHERE evaluated in one step computes the nodes it passes on for all rows. Besides the setting,
     /// Memory evaluates it in one step when it, including the existing PREWHERE, has non-deterministic or stateful functions.
     std::unordered_set<const ActionsDAG::Node *> shared_nodes;
-    if (!settings[Setting::enable_multiple_prewhere_read_steps] || filter_dag.hasNonDeterministicOrStatefulFunctions()
-        || (existing_prewhere_actions && existing_prewhere_actions->hasNonDeterministicOrStatefulFunctions()))
+    const bool may_read_in_one_step = !settings[Setting::enable_multiple_prewhere_read_steps] || filter_dag.hasNonDeterministicOrStatefulFunctions()
+        || (existing_prewhere_actions && existing_prewhere_actions->hasNonDeterministicOrStatefulFunctions());
+    if (may_read_in_one_step)
         shared_nodes = findSharedNodes(filter_dag, filter_node);
     where_optimizer_context.shared_nodes = &shared_nodes;
 
@@ -294,12 +298,26 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     if (!optimize_result)
         return {};
 
+    /// `splitAndFillPrewhereInfo` keeps the original filter if part of it stays in `WHERE` or its result is needed
+    /// later. every moved conjunct then becomes an output, so a single read step evaluates it even on rows that
+    /// its guard would exclude. only the first conjunct has no preceding guard, even within a same-column group.
+    /// `FINAL` uses a different split that does not pass the conjuncts on.
+    bool fully_moved_to_prewhere = optimize_result->where_conditions.empty();
+    const bool eager_outputs = may_read_in_one_step && !is_final && (!fully_moved_to_prewhere || !remove_filter_column);
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> prewhere_conditions;
     ListWithMemoryTracking<const ActionsDAG::Node *> prewhere_conditions_list;
     for (const auto & condition : optimize_result->prewhere_conditions)
     {
         for (const auto & n : condition.nodes)
         {
+            /// a group can contain both a guard and a conversion. keep pushing its safe conjuncts.
+            if (eager_outputs && condition.must_follow_preceding_conditions && (existing_prewhere_actions || !prewhere_conditions.empty())
+                && (condition.nodes.size() == 1 || mustFollowPrecedingConditions(n, where_optimizer_context.short_circuit_function_evaluation)))
+            {
+                fully_moved_to_prewhere = false;
+                continue;
+            }
+
             const ActionsDAG::Node * condition_node = n.getDAGNode();
             if (prewhere_conditions.insert(condition_node).second)
                 prewhere_conditions_list.push_back(condition_node);
@@ -309,7 +327,7 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     return {
         .prewhere_nodes = std::move(prewhere_conditions),
         .prewhere_nodes_list = std::move(prewhere_conditions_list),
-        .fully_moved_to_prewhere = optimize_result->where_conditions.empty()};
+        .fully_moved_to_prewhere = fully_moved_to_prewhere};
 }
 
 static void collectColumns(
