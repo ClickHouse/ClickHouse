@@ -2595,8 +2595,9 @@ public:
         }
 
         /// In `WHERE`, `PREWHERE` and the join tree, the constants stay visible: an always false filter skips the reading, and
-        /// the primary index can use them. The same in the other clauses if the header allows it. Only a function whose type changes with the constant arguments is converted back to
-        /// the type found here, which keeps it a constant too. Otherwise, its folded arguments are kept non-constant as above.
+        /// the primary index can use them. The same in the other clauses if the header allows it. Only a function whose type
+        /// changes with the constant arguments is converted back to the type found here, which keeps it a constant too.
+        /// Otherwise, its folded arguments are kept non-constant as above.
         UnorderedSetWithMemoryTracking<const IQueryTreeNode *> converted_to_low_cardinality;
         for (const auto & [node, has_folded_constant] : visited_keeping_constants)
         {
