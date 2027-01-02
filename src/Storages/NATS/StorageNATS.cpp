@@ -183,6 +183,7 @@ StorageNATS::StorageNATS(
     const StorageID & table_id_,
     ContextPtr context_,
     const ColumnsDescription & columns_,
+    const ConstraintsDescription & constraints_,
     const String & comment,
     std::unique_ptr<NATSSettings> nats_settings_,
     LoadingStrictnessLevel mode,
@@ -289,6 +290,7 @@ StorageNATS::StorageNATS(
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
+    storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals((*nats_settings)[NATSSetting::nats_handle_error_mode]));
     setInMemoryMetadata(storage_metadata);
@@ -1570,6 +1572,7 @@ void registerStorageNATS(StorageFactory & factory)
             args.table_id,
             args.getContext(),
             args.columns,
+            args.constraints,
             args.comment,
             std::move(nats_settings),
             args.mode,

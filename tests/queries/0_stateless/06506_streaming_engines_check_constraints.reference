@@ -1,0 +1,11 @@
+kafka_brokers
+positive	x > 0
+VIOLATED_CONSTRAINT
+kafka_keeper
+positive	x > 0
+VIOLATED_CONSTRAINT
+rabbitmq
+positive	x > 0
+CheckConstraintsTransform
+nats
+positive	x > 0

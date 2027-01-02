@@ -158,6 +158,7 @@ StorageKafka2::StorageKafka2(
     const StorageID & table_id_,
     ContextPtr context_,
     const ColumnsDescription & columns_,
+    const ConstraintsDescription & constraints_,
     const String & comment,
     std::unique_ptr<KafkaSettings> kafka_settings_,
     const String & collection_name_)
@@ -202,6 +203,7 @@ StorageKafka2::StorageKafka2(
     }
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
+    storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(StorageKafkaUtils::createVirtuals(getHandleKafkaErrorMode()));
     setInMemoryMetadata(storage_metadata);

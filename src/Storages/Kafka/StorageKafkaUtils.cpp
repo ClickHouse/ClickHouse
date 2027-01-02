@@ -343,7 +343,7 @@ void registerStorageKafka(StorageFactory & factory)
                     "(requires 'kafka_keeper_path' and 'kafka_replica_name' to be set)");
 
             auto storage = std::make_shared<StorageKafka>(
-                args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+                args.table_id, args.getContext(), args.columns, args.constraints, args.comment, std::move(kafka_settings), collection_name);
             storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
             return storage;
         }
@@ -428,7 +428,7 @@ void registerStorageKafka(StorageFactory & factory)
         (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
 
         auto storage = std::make_shared<StorageKafka2>(
-            args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+            args.table_id, args.getContext(), args.columns, args.constraints, args.comment, std::move(kafka_settings), collection_name);
         storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
         return storage;
     };

@@ -132,6 +132,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         const StorageID & table_id_,
         ContextPtr context_,
         const ColumnsDescription & columns_,
+        const ConstraintsDescription & constraints_,
         const String & comment,
         std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
         bool use_server_credentials,
@@ -326,6 +327,7 @@ StorageRabbitMQ::StorageRabbitMQ(
     }
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
+    storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode], columns_));
     setInMemoryMetadata(storage_metadata);
@@ -1501,7 +1503,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
             args.query, args.mode, named_collection_name, definer_key_from_named_collection);
         auto storage = std::make_shared<StorageRabbitMQ>(
-            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), use_server_credentials, args.mode);
+            args.table_id, args.getContext(), args.columns, args.constraints, args.comment, std::move(rabbitmq_settings), use_server_credentials, args.mode);
         storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
         return storage;
     };
