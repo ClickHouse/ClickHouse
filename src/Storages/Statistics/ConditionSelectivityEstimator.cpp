@@ -924,7 +924,10 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     const UInt64 cardinality = it->second.estimateCardinality();
     if (cardinality && it->second.stats->hasCardinality())
     {
-        const Float64 cap = (1.0 - selectivity.null_sel) * static_cast<Float64>(set_size) / static_cast<Float64>(cardinality);
+        const auto & stats = *it->second.stats;
+        const Float64 ratio = static_cast<Float64>(set_size) / static_cast<Float64>(cardinality);
+        /// The same operations as for the default in `estimateRanges`, so that equal bounds compare equal.
+        const Float64 cap = static_cast<Float64>(stats.getNonNullRowCount()) * ratio / static_cast<Float64>(stats.getNumRows());
         if (cap <= selectivity.true_sel)
         {
             selectivity.true_sel = cap;
