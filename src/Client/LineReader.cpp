@@ -18,6 +18,7 @@
 #include <IO/copyData.h>
 
 #include <algorithm>
+#include <compare>
 #include <cstdlib>
 #include <stdexcept>
 #include <string_view>
@@ -60,14 +61,19 @@ void trimTrailingWhitespace(String & s)
     s.erase(std::find_if(s.rbegin(), s.rend(), [](char ch) { return !isWhitespaceASCII(ch); }).base(), s.end());
 }
 
+/// Orders words without regard to case, and words that differ only in case (`DEFAULT` and `default`) by their bytes.
+/// The order has to be total: `std::unique` in `addNewWords` removes only adjacent duplicates, and the order of
+/// the completions must not depend on the order in which the words were loaded.
 struct NoCaseCompare
 {
-    bool operator()(const std::string & str1, const std::string & str2)
+    bool operator()(const std::string & str1, const std::string & str2) const
     {
-        return std::lexicographical_compare(begin(str1), end(str1), begin(str2), end(str2), [](const char c1, const char c2)
-        {
-            return static_cast<unsigned char>(toLowerASCII(c1)) < static_cast<unsigned char>(toLowerASCII(c2));
-        });
+        const auto order = std::lexicographical_compare_three_way(
+            begin(str1), end(str1), begin(str2), end(str2), [](const char c1, const char c2)
+            {
+                return static_cast<unsigned char>(toLowerASCII(c1)) <=> static_cast<unsigned char>(toLowerASCII(c2));
+            });
+        return std::is_eq(order) ? str1 < str2 : std::is_lt(order);
     }
 };
 
