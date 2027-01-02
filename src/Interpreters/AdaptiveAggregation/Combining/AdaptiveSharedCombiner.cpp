@@ -318,7 +318,10 @@ struct AdaptiveSharedCombiner::Generation
             if (hit)
                 producer.observeSharedHit(hash, misses.getSourceRows()[i]);
             else
-                misses.keepFixed(i, kept++, width);
+            {
+                misses.keepFixed(i, kept, width);
+                ++kept;
+            }
         }
         misses.truncateFixed(kept, width);
         return {.records = total, .saved = total - kept};
