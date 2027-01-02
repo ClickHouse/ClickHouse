@@ -468,7 +468,7 @@ private:
     std::mutex get_aws_credentials_mutex;
 };
 
-AWSKeys toAWSKeys(const Aws::Auth::AWSCredentials & credentials);
+StorageCredentials toStorageCredentials(const Aws::Auth::AWSCredentials & credentials);
 
 /// New credentials from a provider of the AWS SDK, such as a provider chain that assumes a role.
 class AWSCredentialsSource final : public ICredentialsSource
@@ -488,7 +488,7 @@ private:
 /// Whether the requests are authenticated with a token in the `Authorization` header, and so are not signed. The kind of the credentials never changes.
 inline bool usesBearerToken(const StorageCredentialsProviderPtr & provider)
 {
-    return provider && std::holds_alternative<BearerToken>(provider->get());
+    return provider && std::holds_alternative<BearerToken>(provider->get().value);
 }
 
 std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
