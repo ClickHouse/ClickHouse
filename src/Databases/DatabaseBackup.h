@@ -9,6 +9,7 @@
 #include <Databases/DatabaseOrdinary.h>
 
 #include <Common/SecretString.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -27,6 +28,9 @@ public:
     {
         std::string database_name;
         SecretString backup_info;
+        bool has_selectors = false;
+        UInt64 shard_num_in_backup = 0;
+        UInt64 replica_num_in_backup = 0;
         /// The SHA-256 of the metadata of the backup and of its base backups, the backup first, as they were authorized
         /// when the definition was introduced (setting `backup_metadata_sha256`). Empty for a definition stored before
         /// the pin existed.
@@ -99,6 +103,14 @@ private:
     const Configuration config;
 
     std::shared_ptr<IBackup> backup;
+    Strings roots;
+
+    /// The storage policies this database registered, one per selected root. Tables of other databases check them
+    /// (see `checkStoragePolicyOwner`), possibly while this database is being loaded.
+    mutable std::mutex registered_storage_policies_mutex;
+    UnorderedSetWithMemoryTracking<String> registered_storage_policies TSA_GUARDED_BY(registered_storage_policies_mutex);
+
+    bool hasRegisteredStoragePolicy(const String & storage_policy_name) const;
 
     mutable std::mutex table_name_to_create_query_mutex;
     std::unordered_map<String, ASTPtr> table_name_to_create_query TSA_GUARDED_BY(table_name_to_create_query_mutex);
