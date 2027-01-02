@@ -2479,7 +2479,12 @@ public:
         }
 
         /// Fill shared data.
-        std::sort(paths_and_values_for_shared_data.begin(), paths_and_values_for_shared_data.end(), [](const auto & left, const auto & right){ return left.first < right.first; });
+        auto less_by_path = [](const auto & left, const auto & right) { return left.first < right.first; };
+        /// Equal paths must stay in the input order: the loop below keeps the first of them.
+        if (format_settings.json.type_json_skip_duplicated_paths)
+            std::stable_sort(paths_and_values_for_shared_data.begin(), paths_and_values_for_shared_data.end(), less_by_path);
+        else
+            std::sort(paths_and_values_for_shared_data.begin(), paths_and_values_for_shared_data.end(), less_by_path);
 
         size_t new_paths_total_size = 0;
         for (const auto & [path, _] : paths_and_values_for_shared_data)
