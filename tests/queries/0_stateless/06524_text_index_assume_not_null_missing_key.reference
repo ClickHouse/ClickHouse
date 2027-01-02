@@ -1,0 +1,18 @@
+a function of the missing value
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+in a lambda
+[2,3]
+[2,3]
+the missing value of an Enum is 0, not the first member
+[2,3]
+[2,3]
+the index is still used for the missing value itself
+[1]
+[1]
+[1]
+[1]
+[1]
