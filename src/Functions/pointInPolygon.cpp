@@ -20,7 +20,6 @@
 #include <Common/JemallocCacheArena.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
-#include <base/arithmeticOverflow.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -760,15 +759,7 @@ private:
     {
         out_container.reserve(end - begin);
         for (size_t i = begin; i < end; ++i)
-        {
-            Int64 result = 0;
-            if (common::mulOverflow(static_cast<Int64>(x_data[i]), static_cast<Int64>(y_data[i]), result))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of the point are such that "
-                                "subsequent calculations cannot be performed correctly. "
-                                "Most likely they are very large in modulus.");
-
             out_container.emplace_back(x_data[i], y_data[i]);
-        }
     }
 
     void parseConstPolygonWithoutHolesFromSingleColumn(const IColumn & column, size_t i, Polygon & out_polygon) const
@@ -883,7 +874,7 @@ private:
         }
     }
 
-    void NO_SANITIZE_UNDEFINED parseConstPolygon(const ColumnsWithTypeAndName & arguments, Polygon & out_polygon) const
+    void parseConstPolygon(const ColumnsWithTypeAndName & arguments, Polygon & out_polygon) const
     {
         if (arguments.size() == 2)
             parseConstPolygonFromSingleColumn(arguments[1], out_polygon);
@@ -932,7 +923,7 @@ private:
         }
     }
 
-    void NO_SANITIZE_UNDEFINED parseConstMultiPolygon(const ColumnsWithTypeAndName & arguments, MultiPolygon & out_multi_polygon) const
+    void parseConstMultiPolygon(const ColumnsWithTypeAndName & arguments, MultiPolygon & out_multi_polygon) const
     {
         if (arguments.size() == 2)
             parseConstMultiPolygonFromSingleColumn(arguments[1], out_multi_polygon);

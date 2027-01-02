@@ -1,4 +1,7 @@
-SELECT pointInPolygon((0, 0), [[(0, 0), (10, 10), (256, -9223372036854775808)]]) FORMAT Null ;-- { serverError BAD_ARGUMENTS }
+-- A valid polygon does not require the product of each vertex's coordinates to fit in Int64.
+SELECT pointInPolygon((0, 0), [[(0, 0), (10, 10), (256, -9223372036854775808)]]) FORMAT Null;
+SELECT pointInPolygon((1., 1.), [(1e19, -1.), (0., 0.), (1., 5.)]);
+SELECT pointInPolygon((1., 1.), [(nan, 3.), (0., 0.), (1., 5.)]); -- { serverError BAD_ARGUMENTS }
 
 -- An unbounded bounding box has no usable grid.
 SELECT pointInPolygon((1e308, 1.), [(-1.7976931348623157e308, 0.), (1.7976931348623157e308, 0.), (0., 2.)]) FORMAT Null; -- { serverError BAD_ARGUMENTS }
