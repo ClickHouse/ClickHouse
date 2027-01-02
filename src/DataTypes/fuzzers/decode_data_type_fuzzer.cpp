@@ -5,13 +5,16 @@
 #include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/typeid_cast.h>
 
 #include <Core/Field.h>
 #include <Columns/IColumn.h>
@@ -22,6 +25,8 @@
 
 #include <Parsers/SecretArguments.h>
 
+#include <algorithm>
+
 /// No engine is registered, so the secrets of their arguments are shown.
 [[maybe_unused]] static const bool secret_arguments_finder_installed
     = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
@@ -29,6 +34,19 @@
 using namespace DB;
 
 static ContextMutablePtr context;
+
+static bool nameGivesAnotherType(const IDataType & type)
+{
+    /// `Set` is also a MySQL alias of `UInt64`.
+    if (type.getTypeId() == TypeIndex::Set)
+        return true;
+
+    /// The regexps of a `JSON` type are sorted only when it is created from a name.
+    if (const auto * object = typeid_cast<const DataTypeObject *>(&type))
+        return !std::ranges::is_sorted(object->getPathsToSkip()->getRegexps());
+
+    return false;
+}
 
 /// Types are often looked up by name, so a decoded type must be the same as the one its name gives.
 static void checkTypeMatchesItsName(const IDataType & type)
@@ -39,6 +57,9 @@ static void checkTypeMatchesItsName(const IDataType & type)
     if (name.contains("AggregateFunction("))
         return;
 
+    if (anyInTypeTree(type, nameGivesAnotherType))
+        return;
+
     DataTypePtr type_from_name;
     try
     {
@@ -46,7 +67,7 @@ static void checkTypeMatchesItsName(const IDataType & type)
     }
     catch (...)
     {
-        /// Ok: some types, such as `Set` and `Function`, cannot be created from a name.
+        /// Ok: some types, such as `Function`, cannot be created from a name.
         return;
     }
 
