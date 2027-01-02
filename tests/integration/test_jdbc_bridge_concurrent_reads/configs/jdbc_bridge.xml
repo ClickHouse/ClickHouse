@@ -1,0 +1,7 @@
+<clickhouse>
+    <!-- The server does not start the JDBC bridge itself, so the mock (mocks/bridge.py) can take its place. -->
+    <jdbc_bridge>
+        <host>127.0.0.1</host>
+        <port>9020</port>
+    </jdbc_bridge>
+</clickhouse>

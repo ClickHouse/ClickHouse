@@ -29,7 +29,8 @@ Poco::URI XDBCBridgeHelper<T>::createBaseURI() const
 template <typename T>
 bool XDBCBridgeHelper<T>::isSchemaAllowed()
 {
-    if (!is_schema_allowed.has_value())
+    auto allowed = is_schema_allowed.load();
+    if (!allowed.has_value())
     {
         startBridgeSync();
 
@@ -48,16 +49,18 @@ bool XDBCBridgeHelper<T>::isSchemaAllowed()
 
         bool res = false;
         readBoolText(res, *buf);
-        is_schema_allowed = res;
+        allowed = res;
+        is_schema_allowed = allowed;
     }
 
-    return *is_schema_allowed;
+    return *allowed;
 }
 
 template <typename T>
 IdentifierQuotingStyle XDBCBridgeHelper<T>::getIdentifierQuotingStyle()
 {
-    if (!quote_style.has_value())
+    auto style = quote_style.load();
+    if (!style.has_value())
     {
         startBridgeSync();
 
@@ -81,16 +84,18 @@ IdentifierQuotingStyle XDBCBridgeHelper<T>::getIdentifierQuotingStyle()
                 character, T::serviceAlias());
 
         if (character.empty())
-            quote_style = IdentifierQuotingStyle::Backticks;
+            style = IdentifierQuotingStyle::Backticks;
         else if (character[0] == '`')
-            quote_style = IdentifierQuotingStyle::Backticks;
+            style = IdentifierQuotingStyle::Backticks;
         else if (character[0] == '"')
-            quote_style = IdentifierQuotingStyle::DoubleQuotes;
+            style = IdentifierQuotingStyle::DoubleQuotes;
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Can not map quote identifier '{}' to enum value", character);
+
+        quote_style = style;
     }
 
-    return *quote_style;
+    return *style;
 }
 
 void ODBCBridgeMixin::checkColumnTypes(const NamesAndTypesList & columns)
