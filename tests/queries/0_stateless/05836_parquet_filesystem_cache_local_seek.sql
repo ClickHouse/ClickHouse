@@ -58,8 +58,8 @@ SELECT sum(a) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f2.parque
 SETTINGS log_comment = 'cached_read_5_a_cold';
 SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f2.parquet', format = Parquet, structure = 'a UInt64, b String, c UInt64')
 SETTINGS log_comment = 'cached_read_6_a_c_partly_cached';
--- A passive read (read_from_filesystem_cache_if_exists_otherwise_bypass_cache) reads a partially downloaded segment from S3, so
--- it keeps the gap between a and c to read both with one request. Other reads use the downloaded prefix: the gap is skipped with
+-- A passive read (read_from_filesystem_cache_if_exists_otherwise_bypass_cache) reads a and c from the downloaded prefix of the
+-- partially downloaded segment too, without a request to S3. Other reads use the downloaded prefix: the gap is skipped with
 -- a threshold below it and read from the cache with a 1 MiB one.
 SELECT sum(a), sum(c) FROM s3(s3_conn, filename = currentDatabase() || '_05836_f3.parquet', format = Parquet, structure = 'a UInt64, b UInt32, c UInt64, d String')
 SETTINGS filesystem_cache_name = '05836_cache_no_background_download', log_comment = 'partial_read_1_a_c_cold';
