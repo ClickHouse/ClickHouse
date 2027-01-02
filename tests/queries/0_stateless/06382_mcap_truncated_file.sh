@@ -16,7 +16,7 @@ function error()
     $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 'INCORRECT_DATA' || echo "no error"
 }
 
-# The rows of a file that is cut after `$2` bytes, and the same number of the first rows of the whole file.
+# A file that is cut after `$2` bytes must have the first rows of the whole file.
 function check()
 {
     local cut="$TMP_DIR/$1_$2.mcap"
@@ -46,7 +46,7 @@ check zstd 1500
 check unchunked 1000
 
 echo "=== the cached number of rows is only for the same value of the setting ==="
-# The cache is not used for a file that was changed a moment ago.
+# The cache ignores a file that was just changed.
 touch -d '2026-01-01 00:00:00' "$TMP_DIR/zstd_1500.mcap"
 $CLICKHOUSE_LOCAL -q "
     SELECT count() FROM file('$TMP_DIR/zstd_1500.mcap', MCAP) SETTINGS input_format_mcap_allow_truncated_file = 1;

@@ -9,15 +9,14 @@ TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-# Prints the rows in the order of the file and the numbers of chunks that were read, taken from their message index and
-# skipped, with the message index and without it. The rows are the same. The time of a row is in nanoseconds from the first message.
+# The rows must be the same with the message index and without it.
 function check()
 {
     local file=$1
     local columns=$2
     local condition=$3
     echo "--- $columns WHERE $condition ---"
-    # The column `sequence` is not in the message index.
+    # The message index does not have `sequence`.
     for use_message_index in "1" "NOT ignore(sequence)"; do
         $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 -q "
             SELECT groupArray(tuple($columns)) FROM (SELECT * REPLACE (toUnixTimestamp64Nano(log_time) - 1767225600000000000 AS log_time) FROM (SELECT $columns FROM file('$file', MCAP) WHERE ($condition) AND $use_message_index)) FORMAT TSV;

@@ -8,7 +8,7 @@ TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-# The messages of the second file do not have the fields `speed` and `wheels`.
+# The second file has no `speed` and `wheels`.
 FILES="file('$TMP_DIR/messages/versions/{1,2}.mcap', MCAP)"
 
 $CLICKHOUSE_LOCAL --max_threads 1 -q "

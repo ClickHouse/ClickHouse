@@ -9,14 +9,13 @@ TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-# Prints the rows for the condition, the numbers of chunks that were read and skipped, and the rows from a table with all the messages.
-# The rows are the same. The time of a row is in nanoseconds from the first message.
+# The first and the last row of the output must be the same: the file and a table with all its messages.
 function check()
 {
     local source="file('$1', MCAP)"
     local condition=$2
     echo "--- $condition ---"
-    # The column `data` is not in the message indexes, so the chunks are read.
+    # `data` forces a read of the chunks, the message indexes do not have it.
     $CLICKHOUSE_LOCAL --session_timezone UTC -q "
         SELECT groupArray((topic, toUnixTimestamp64Nano(log_time) - 1767225600000000000)) FROM (SELECT topic, log_time FROM $source WHERE ($condition) AND NOT ignore(data) ORDER BY log_time) FORMAT TSV;
         SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV;

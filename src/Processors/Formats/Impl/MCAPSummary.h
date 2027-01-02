@@ -37,7 +37,7 @@ struct MCAPChunkIndex
     UInt64 message_start_time = 0;
     UInt64 message_end_time = 0;
     ByteRange range;
-    /// The Message Index records of the chunk are right after it.
+    /// The message indexes are right after the chunk.
     UInt64 message_index_length = 0;
     StringWithMemoryTracking compression;
     UInt64 compressed_size = 0;
@@ -67,7 +67,7 @@ struct MCAPSummary
     VectorWithMemoryTracking<MCAPAttachmentIndex> attachments;
     /// The places of the Metadata records.
     VectorWithMemoryTracking<ByteRange> metadata;
-    /// The offset of the summary section, or zero without it.
+    /// Where the summary section starts, zero without it.
     UInt64 data_end = 0;
 };
 

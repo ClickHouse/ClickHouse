@@ -23,7 +23,7 @@ enum class MCAPColumn : UInt8
     Data,
 };
 
-/// The columns with their types in the order of `MCAPColumn`.
+/// In the order of `MCAPColumn`.
 const NamesAndTypes & getMCAPColumns();
 inline const NameAndTypePair & getMCAPColumn(MCAPColumn column)
 {
@@ -31,16 +31,15 @@ inline const NameAndTypePair & getMCAPColumn(MCAPColumn column)
 }
 std::optional<MCAPColumn> tryGetMCAPColumn(std::string_view name);
 
-/// Whether all the messages of a channel have the same value.
+/// Whether the value is the same for all messages of a channel.
 bool isMCAPChannelColumn(MCAPColumn column);
 
-/// Such a column with a row for each of the channels in `positions`.
 ColumnPtr createMCAPChannelColumn(MCAPColumn column, const MCAPChannels & channels, std::span<const UInt32> positions);
 
-/// How a column is converted to the type that a query requests. `format_settings` has to outlive the result.
+/// `format_settings` has to outlive the result.
 RequestedTypeCastSettings getMCAPCastSettings(const FormatSettings & format_settings);
 
-/// The memory that a value takes even if it is empty.
+/// The memory that even an empty value takes.
 size_t getMinBytesOfValue(const DataTypePtr & type);
 
 }

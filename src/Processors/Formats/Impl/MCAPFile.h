@@ -28,13 +28,12 @@ public:
     /// Returns the content of the record that takes the whole range.
     std::string_view readRecord(ByteRange range, MCAPOpcode opcode);
 
-    /// Copies the range to `to`. The read can stop before the end of the range if `is_stopped` returns true.
+    /// Can stop before the end if `is_stopped` returns true.
     void readTo(char * to, ByteRange range, const std::function<bool(size_t)> & is_stopped) const;
 
-    /// Whether many threads can call `readTo` at once.
     [[nodiscard]] bool supportsParallelReads() const { return can_read_at; }
 
-    /// Moves the input to the start of the file, to read it without this class.
+    /// For reading the input without this class.
     void rewind();
 
 private:

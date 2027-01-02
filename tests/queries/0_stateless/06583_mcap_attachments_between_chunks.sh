@@ -6,14 +6,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The reads go through the distributed cache by default where it is enabled, but the test checks the reads of this server.
+# The test counts the reads of this server.
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --table_engine_read_through_distributed_cache 0"
 
 TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-# The file has 1.5 MiB of attachments between small chunks. The end of the file, 256 KiB, is always read.
+# 1.5 MiB of attachments between small chunks. The last 256 KiB are always read.
 FILE="$TMP_DIR/messages/attachments_between_chunks.mcap"
 
 echo "=== a local file ==="
@@ -24,7 +24,7 @@ FROM system.events"
 
 echo "=== a remote file ==="
 $CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION s3(s3_conn, filename = '${CLICKHOUSE_TEST_UNIQUE_NAME}.mcap', format = 'RawBLOB') SETTINGS s3_truncate_on_insert = 1 FORMAT RawBLOB" < "$FILE"
-# A part of the file takes no more bytes than these settings tell, so it does not go on through an attachment to the next chunk.
+# Small parts do not reach over an attachment.
 $CLICKHOUSE_CLIENT -q "
 SELECT arraySort(groupArray(sequence)) FROM s3(s3_conn, filename = '${CLICKHOUSE_TEST_UNIQUE_NAME}.mcap', format = 'MCAP', structure = 'sequence UInt32')
 SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}', input_format_mcap_prefer_block_bytes = 1000, remote_read_min_bytes_for_seek = 1000, enable_parallel_replicas = 0;

@@ -18,9 +18,9 @@ namespace ErrorCodes
 namespace
 {
 
-/// A thread has the next part when it finishes one.
+/// So that a thread does not wait for its next part.
 constexpr size_t tasks_per_thread = 2;
-/// For the parts, and the same again for the blocks that wait for the ones before them. A block can be much larger than its messages.
+/// Separately for the parts and for the finished blocks.
 constexpr UInt64 max_bytes_per_thread = 32 * 1024 * 1024;
 
 [[noreturn]] void throwWrongIndex()
@@ -35,20 +35,19 @@ constexpr UInt64 max_bytes_per_thread = 32 * 1024 * 1024;
 struct MCAPPartsReader::Task
 {
     MCAPPart part;
-    /// The bytes of the file from the previous part to the end of this one, for the progress of the query.
+    /// The file bytes since the previous part, for the progress.
     UInt64 num_bytes = 0;
-    /// It is null before the first block and after the last one.
+    /// Only while the part is being read.
     PartReaderPtr reader;
 
     /// Under `mutex`.
     DequeWithMemoryTracking<Chunk> blocks;
     bool has_job = false;
-    /// It needs no more jobs.
     bool is_finished = false;
     std::exception_ptr exception;
 };
 
-/// Makes the blocks of one part after another, for one thread at a time. It keeps its memory between the parts.
+/// Keeps its memory between parts. Not thread-safe.
 class MCAPPartsReader::PartReader
 {
 public:
@@ -179,7 +178,7 @@ MCAPPartsReader::PartReaderPtr MCAPPartsReader::takeReader()
 
 void MCAPPartsReader::returnReader(PartReaderPtr reader, const MCAPPart & part)
 {
-    /// The part is one huge chunk, and the next parts do not need as much memory.
+    /// Do not keep the buffers of a huge chunk.
     if (part.getMemorySize() > max_bytes_per_thread)
         return;
 
@@ -211,7 +210,7 @@ void MCAPPartsReader::addTasks()
         tasks.push_back(std::move(task));
     }
 
-    /// The calling thread reads the only part itself, which leaves the other threads to the other files.
+    /// A single part is read here, so the threads are free for other files.
     if (use_threads && tasks.size() > 1)
         startJobs();
 }
@@ -289,7 +288,7 @@ bool MCAPPartsReader::takeBlock(Task & task, Chunk & block)
             return false;
     }
 
-    /// The format has no other threads, or the blocks of the next parts take all the memory.
+    /// There are no threads or no memory for them, so make the block here.
     return makeBlock(task, block);
 }
 

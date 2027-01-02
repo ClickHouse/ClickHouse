@@ -27,14 +27,14 @@ namespace ErrorCodes
 namespace
 {
 
-/// A block of zstd gives at most 128 KiB from 4 bytes, a byte of lz4 gives at most 255 bytes.
+/// zstd packs 128 KiB into 4 bytes at best, lz4 packs 255 bytes into one.
 constexpr UInt64 max_zstd_ratio = 128 * 1024 / 4;
 constexpr UInt64 max_lz4_ratio = 255;
 
 struct ChunkRecord
 {
     UInt64 uncompressed_size = 0;
-    /// Zero means that the writer did not calculate the checksum.
+    /// Zero if the writer did not calculate it.
     UInt32 uncompressed_crc = 0;
     std::string_view compression;
     std::string_view records;
@@ -43,7 +43,7 @@ struct ChunkRecord
 ChunkRecord parseChunk(std::string_view record)
 {
     MCAPRecordFields fields(record, "Chunk record");
-    /// The times of the first and of the last message.
+    /// Start and end time.
     fields.skip(2 * sizeof(UInt64));
 
     ChunkRecord chunk;
@@ -83,7 +83,7 @@ void MCAPChunkReader::append(std::string_view chunk_record, PaddedPODArray<char>
         if (!is_zstd && chunk.compression != "lz4")
             throw Exception(ErrorCodes::UNKNOWN_COMPRESSION_METHOD, "MCAP chunk has the unknown compression '{}'", chunk.compression);
 
-        /// A damaged size must not allocate more than the input can fill.
+        /// Do not trust a damaged size.
         if (chunk.uncompressed_size / (is_zstd ? max_zstd_ratio : max_lz4_ratio) > chunk.records.size())
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Damaged MCAP chunk: {} compressed bytes cannot give the {} bytes that it declares",
@@ -149,10 +149,10 @@ size_t MCAPChunkReader::decompressLZ4(std::string_view from, char * to, size_t t
 {
     if (!lz4_context && LZ4F_isError(LZ4F_createDecompressionContext(&lz4_context, LZ4F_VERSION)))
         throw Exception(ErrorCodes::LZ4_DECODER_FAILED, "Cannot create an lz4 decompression context");
-    /// A chunk that failed leaves the context inside its frame.
+    /// The previous chunk could fail in the middle of a frame.
     LZ4F_resetDecompressionContext(lz4_context);
 
-    /// The output is one buffer, so lz4 can refer to the bytes that it wrote before.
+    /// lz4 can read its history from `to` and needs no copy of it.
     LZ4F_decompressOptions_t options{};
     options.stableDst = 1;
 
@@ -167,7 +167,7 @@ size_t MCAPChunkReader::decompressLZ4(std::string_view from, char * to, size_t t
         if (LZ4F_isError(hint))
             throw Exception(ErrorCodes::LZ4_DECODER_FAILED, "Cannot decompress an MCAP chunk: {}", LZ4F_getErrorName(hint));
 
-        /// The frame has more bytes than `to` can take.
+        /// `to` is full, but the frame goes on.
         if (part_to_size == 0 && part_from_size == 0)
             break;
 

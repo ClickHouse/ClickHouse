@@ -814,7 +814,7 @@ bool canUseNumRowsFromSchemaCache(const std::optional<FormatSettings> & format_s
     const auto & settings = context->getSettingsRef();
     if (format_settings)
     {
-        /// The `MCAP` format does not read a table with another topic than the query has, so the cache must not answer such a query.
+        /// A query with another topic than the table must fail in the format and not get a cached count.
         const String & mcap_topic = settings[Setting::input_format_mcap_topic];
         return format_settings->input_allow_errors_num == 0 && format_settings->input_allow_errors_ratio == 0
             && (mcap_topic.empty() || mcap_topic == format_settings->mcap.topic);

@@ -10,7 +10,6 @@ python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
 FILE="$TMP_DIR/messages/bytes.mcap"
 
-# An array of bytes of ROS 2 is a String if it has no fixed size.
 $CLICKHOUSE_LOCAL --print_pretty_type_names 0 -q "
 SELECT '=== the type of a topic ===';
 SELECT toTypeName(message) FROM file('$FILE', MCAP) LIMIT 1 SETTINGS input_format_mcap_topic = '/bytes';

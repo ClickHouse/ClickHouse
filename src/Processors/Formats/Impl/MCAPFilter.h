@@ -16,15 +16,14 @@ class ExpressionActions;
 class KeyCondition;
 struct FormatFilterInfo;
 
-/// Finds the channels and the chunks that have no rows for the query, by the setting `input_format_mcap_topic` and by the parts
-/// of the condition on the columns of a channel and on `log_time`. Several threads can use one filter.
+/// Tells which channels and chunks a query needs. Thread-safe.
 class MCAPFilter
 {
 public:
     /// `filter_info` can be null. `channels` and `format_settings` have to outlive the filter.
     MCAPFilter(const Block & header, const MCAPChannels & channels_, const FormatSettings & format_settings, FormatFilterInfo * filter_info);
 
-    /// It is called only for a channel that has messages, because the condition can throw an exception for the other ones.
+    /// Only for a channel with messages, because the condition can throw for the others.
     [[nodiscard]] ALWAYS_INLINE bool isChannelNeeded(size_t position) const
     {
         const ChannelState state = channel_states[position].load(std::memory_order_relaxed);
@@ -44,12 +43,11 @@ private:
     };
 
     const MCAPChannels & channels;
-    /// Empty if all the topics are read.
     const String topic;
     const RequestedTypeCastSettings cast_settings;
-    /// The part of the condition that needs only the columns of a channel, or null.
+    /// The part of the condition on the channel columns, or null.
     std::shared_ptr<const ExpressionActions> channel_condition;
-    /// By the position of a channel. Two threads can check one channel at once, they get the same result.
+    /// By channel. A race only repeats the same check.
     mutable VectorWithMemoryTracking<std::atomic<ChannelState>> channel_states;
 
     /// Null if the condition does not limit `log_time`.

@@ -15,21 +15,21 @@ namespace ErrorCodes
 namespace
 {
 
-/// A Message Index record has the id of a channel and the size of its entries. An entry has a time and an offset.
+/// A channel id and the size of the entries. An entry is a time and an offset.
 constexpr UInt64 message_index_record_size = mcap_record_header_size + sizeof(UInt16) + sizeof(UInt32);
 constexpr UInt64 message_index_entry_size = 2 * sizeof(UInt64);
 
-/// A Message record has at least a channel, a sequence number and two times.
+/// A channel id, a sequence number and two times.
 constexpr UInt64 min_message_record_size = mcap_record_header_size + sizeof(UInt16) + sizeof(UInt32) + 2 * sizeof(UInt64);
 
-/// More bytes outside of chunks are most likely attachments that the index does not have, so they are not read into memory as one part.
+/// More bytes are most likely attachments without an index, so they are not read into memory.
 constexpr UInt64 max_size_outside_of_chunks = 16 * 1024 * 1024;
-/// While a remote storage answers a request, the same connection could read about as many bytes.
+/// About as many bytes arrive during the latency of one request.
 constexpr UInt64 remote_request_cost = 2 * 1024 * 1024;
-/// The same for a system call that reads a local file.
+/// The same for a system call.
 constexpr UInt64 local_request_cost = 8 * 1024;
 
-/// The number of messages that the message indexes of the chunk have. It is known if there is a record for each listed channel and nothing else.
+/// Known only if each listed channel has a record and there is nothing else.
 std::optional<UInt64> getNumIndexedMessages(const MCAPChunkIndex & chunk)
 {
     const UInt64 records_size = message_index_record_size * chunk.channel_ids.size();
@@ -39,7 +39,6 @@ std::optional<UInt64> getNumIndexedMessages(const MCAPChunkIndex & chunk)
     return (chunk.message_index_length - records_size) / message_index_entry_size;
 }
 
-/// The times and the channels that the messages outside of chunks can have.
 MCAPChunkIndex getBoundsOutsideOfChunks(const MCAPStatistics & statistics)
 {
     MCAPChunkIndex bounds;
@@ -75,7 +74,7 @@ VectorWithMemoryTracking<const MCAPChunkIndex *> getOrderedChunks(const MCAPSumm
     return chunks;
 }
 
-/// The attachments and the metadata records in the order of the file.
+/// In the order of the file.
 VectorWithMemoryTracking<ByteRange> getRangesWithoutMessages(const MCAPSummary & summary)
 {
     auto ranges = summary.metadata;
@@ -97,7 +96,7 @@ public:
 
     void addChunk(const MCAPChunkIndex & chunk)
     {
-        /// The entries of a message index are what is left of the messages after decompression.
+        /// The entries are not compressed.
         if (use_message_index)
             add(MCAPPart::Kind::MessageIndexes, {chunk.range.end(), chunk.message_index_length}, chunk.message_index_length, 0);
         else
@@ -110,7 +109,7 @@ public:
         is_after_skipped_chunk = true;
     }
 
-    /// Returns false if there are too many bytes for one part.
+    /// Returns false if there are too many bytes.
     bool addOutsideOfChunks(UInt64 begin, UInt64 end)
     {
         for (; next_without_messages < ranges_without_messages.size() && begin < end; ++next_without_messages)
@@ -134,7 +133,6 @@ private:
     size_t next_without_messages = 0;
     bool is_after_skipped_chunk = false;
 
-    /// Whether `part` stays under both of its limits with the bytes.
     [[nodiscard]] bool hasSpace(const MCAPPart & part, UInt64 size, UInt64 uncompressed_size) const
     {
         const auto fits = [&](UInt64 old_size, UInt64 added_size)
@@ -147,16 +145,16 @@ private:
     void add(MCAPPart::Kind kind, ByteRange range, UInt64 uncompressed_size, size_t num_chunks)
     {
         auto & parts = plan.parts;
-        /// The records outside of chunks are before the chunks of a part.
+        /// Records outside of chunks go before the chunks of a part.
         const bool is_same_part = !parts.empty() && parts.back().kind == kind && (num_chunks != 0 || parts.back().num_chunks == 0);
 
-        /// The last read of the part goes on through the records without messages if that is cheaper than one more read.
+        /// Reading over a short gap is cheaper than one more read.
         const UInt64 gap = is_same_part ? range.offset - parts.back().ranges.back().end() : 0;
         const bool is_same_read = is_same_part && kind == MCAPPart::Kind::Records && !is_after_skipped_chunk
             && gap <= (options.is_remote ? remote_request_cost : local_request_cost);
         is_after_skipped_chunk = false;
 
-        /// A part of a local file can have many reads. A remote storage answers the requests of different parts at once.
+        /// A remote storage answers the requests of different parts at once, so a part has one request there.
         const UInt64 read_size = is_same_read ? gap + range.size : range.size;
         if (!is_same_part || (options.is_remote && !is_same_read) || !hasSpace(parts.back(), read_size, uncompressed_size))
         {
@@ -180,7 +178,7 @@ private:
 
     bool addRecords(UInt64 begin, UInt64 end)
     {
-        /// Such as the Data End record.
+        /// For example, the Data End record.
         if (end - begin < min_message_record_size)
             return true;
         if (end - begin > max_size_outside_of_chunks)
@@ -204,8 +202,7 @@ bool hasAllMCAPChannels(const MCAPSummary & summary)
     if (!statistics)
         return false;
 
-    /// Without the number of messages of each channel it is not known which channels have messages, so all of them are needed.
-    /// With it, the statistics of some writers count only the channels that have messages, and the summary section has more.
+    /// Without the counts any channel can have messages. Some writers count only the channels that have them.
     if (statistics->channel_message_counts.empty())
         return statistics->schema_count == summary.schemas.size()
             && statistics->channel_count
@@ -255,16 +252,14 @@ planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_ne
     const auto & statistics = *summary.statistics;
     const bool are_all_messages_indexed = num_indexed_messages == statistics.message_count;
 
-    /// Adjacent chunks take one request until they fill a part. The message indexes of each chunk take their own. Only the bytes count for a
-    /// local file.
+    /// Adjacent chunks share a request, the message indexes of each chunk need their own.
     const UInt64 request_cost = options.is_remote ? remote_request_cost : 0;
     const UInt64 num_chunk_requests = std::min(num_needed, chunk_bytes / options.max_part_size + 1);
     const bool use_message_index = options.can_use_message_index && are_all_messages_indexed
         && index_bytes + num_needed * request_cost < chunk_bytes + num_chunk_requests * request_cost;
 
-    /// No index has the messages outside of chunks, only the statistics can tell that no message of the file is needed. Some writers
-    /// write wrong times there, mostly zeros, so the statistics are used if the index of chunks agrees with them. The times of a chunk
-    /// without messages are also zeros.
+    /// Only the statistics describe the messages outside of chunks. Some writers put wrong times there, so check them with the chunks.
+    /// A chunk without messages has zero times.
     const auto is_inside_statistics = [&](const MCAPChunkIndex * chunk)
     {
         return statistics.message_start_time <= chunk->message_start_time && chunk->message_end_time <= statistics.message_end_time;

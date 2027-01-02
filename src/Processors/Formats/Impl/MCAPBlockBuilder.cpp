@@ -199,7 +199,7 @@ Columns MCAPBlockBuilder::decode(
     if (decoders.size() < channels.size())
         decoders.resize(channels.size());
 
-    /// A decoder gives only the messages of its channel, so the rows are put back in the order of the messages after it.
+    /// Each channel is decoded on its own, then the rows are put back in the order of the messages.
     VectorWithMemoryTracking<UInt32> block_channels;
     VectorWithMemoryTracking<UInt64> num_channel_messages(channels.size());
     auto positions = ColumnUInt64::create(messages.size());

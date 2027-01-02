@@ -23,7 +23,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-/// The id of a channel has two bytes.
 static constexpr size_t max_channels = std::numeric_limits<UInt16>::max() + 1;
 
 MCAPFilter::MCAPFilter(
@@ -68,13 +67,13 @@ void MCAPFilter::initKeyCondition(const Block & header, FormatFilterInfo & filte
     const auto & condition = filter_info.key_condition;
     const auto & [log_time_name, log_time_type] = getMCAPColumn(MCAPColumn::LogTime);
     const auto * log_time = header.findByName(log_time_name);
-    /// The condition gets the times of a chunk in the type of the format.
+    /// The times of a chunk are not converted to another type.
     if (!condition || condition->alwaysUnknownOrTrue() || !log_time || !log_time->type->equals(*log_time_type))
         return;
 
     key_condition = condition;
     log_time_key = header.getPositionByName(log_time_name);
-    /// The keys are the columns of the header and then the additional columns.
+    /// `KeyCondition` numbers the additional columns after the header.
     key_types = header.getDataTypes();
     for (const auto & column : filter_info.additional_columns)
         key_types.push_back(column.type);
@@ -125,7 +124,7 @@ bool MCAPFilter::isChunkNeeded(const MCAPChunkIndex & chunk, const MCAPStatistic
     if (!canHaveNeededTimes(chunk))
         return false;
 
-    /// The channels of the chunk are not known if the writer did not write the message indexes.
+    /// Not known if the writer did not write the message indexes.
     return chunk.channel_ids.empty() || std::ranges::any_of(chunk.channel_ids, [&](UInt16 id)
     {
         return statistics.canHaveMessages(id) && isChannelNeeded(channels.findChannel(id));

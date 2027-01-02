@@ -11,7 +11,6 @@ python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
 LONG_FILE="$TMP_DIR/valid/long.mcap"
 
-# The rows and their order are the same for any number of threads and any size of a part.
 for settings in "--max_parsing_threads 1" "--max_parsing_threads 4" "--max_parsing_threads 4 --input_format_mcap_prefer_block_bytes 1" "--max_parsing_threads 4 --input_format_mcap_prefer_block_bytes 1000"; do
     echo "=== $settings ==="
     # shellcheck disable=SC2086
@@ -32,7 +31,7 @@ $CLICKHOUSE_LOCAL -q "SELECT groupArray(sequence) FROM file('$TMP_DIR/messages/m
 $CLICKHOUSE_LOCAL -q "SELECT groupArray(sequence) FROM file('$TMP_DIR/messages/missing_chunk_index.mcap', MCAP) SETTINGS input_format_allow_seeks = 0"
 
 echo "=== a damaged chunk after the first parts of the file ==="
-# The size of the only message of the chunk.
+# Damage the size of the message in the chunk.
 offset=$($CLICKHOUSE_LOCAL -q "SELECT chunks[5000].offset + 50 FROM file('$LONG_FILE', MCAPMetadata)")
 printf '\377\377\377\377\377\377\377\377' | dd of="$LONG_FILE" bs=1 seek="$offset" conv=notrunc status=none
 OPTIONS="--max_threads 1 --max_parsing_threads 4 --input_format_mcap_prefer_block_bytes 1000"

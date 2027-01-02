@@ -10,7 +10,7 @@ python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
 FILE="$TMP_DIR/messages/unused_channel.mcap"
 
-# The condition throws an exception for the channel /unused, which has no messages.
+# The condition must not be checked for a channel without messages.
 for allow_seeks in 1 0; do
     echo "=== a channel without messages, input_format_allow_seeks = $allow_seeks ==="
     $CLICKHOUSE_LOCAL --input_format_allow_seeks "$allow_seeks" -q "

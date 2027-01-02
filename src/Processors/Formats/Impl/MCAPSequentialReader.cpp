@@ -49,7 +49,7 @@ std::string_view MCAPSequentialReader::readBytes(UInt64 size)
         return bytes;
     }
 
-    /// The buffer grows as the bytes arrive, so a damaged size does not allocate more than the input has.
+    /// Grows with the input, so a damaged size does not allocate memory.
     buffer.clear();
     while (buffer.size() < size && !in.eof())
     {
@@ -77,7 +77,7 @@ bool MCAPSequentialReader::readRecord(PaddedPODArray<char> & records)
     if (section == Section::Summary && has_messages)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it has messages after the Data End record");
 
-    /// The summary section repeats the schemas and the channels of the data section.
+    /// The summary section only repeats the schemas and the channels.
     const bool is_needed = has_messages
         || (section == Section::Data && (header.opcode == MCAPOpcode::Schema || header.opcode == MCAPOpcode::Channel));
     if (!is_needed)

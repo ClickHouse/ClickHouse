@@ -39,7 +39,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// Each of them can be null.
 ColumnPtr mergeNulls(const ColumnPtr & outer, const ColumnPtr & inner)
 {
     if (!outer || !inner)
@@ -53,7 +52,6 @@ ColumnPtr mergeNulls(const ColumnPtr & outer, const ColumnPtr & inner)
     return res;
 }
 
-/// `nulls` can be null. `object_type` has the limit of the types.
 ColumnPtr makeDynamic(const DataTypeObject & object_type, const DataTypePtr & type, ColumnPtr values, const ColumnPtr & nulls)
 {
     const size_t num_rows = values->size();
@@ -163,7 +161,7 @@ void MCAPMessagesToJSON::addFields(
         }
     }
 
-    /// A path whose values are all NULL is the same as no path.
+    /// All NULL is the same as no path.
     if (nulls && std::ranges::all_of(assert_cast<const ColumnUInt8 &>(*nulls).getData(), [](UInt8 is_null) { return is_null != 0; }))
         return;
     fields.values.emplace_back(path, makeDynamic(object_type, type, column, nulls));
@@ -230,7 +228,7 @@ MutableColumnPtr MCAPMessagesToJSON::makeObjects(const DataTypeObject & object_t
         return res;
     }
 
-    /// The keys of the maps differ from row to row, and the fields over the limit of the paths are stored by rows.
+    /// The keys of maps differ between rows, so they and the paths over the limit are filled by rows.
     const auto [shared_paths, shared_values] = object.getSharedDataPathsAndValues();
     auto & shared_offsets = object.getSharedDataOffsets();
     PathValues values;

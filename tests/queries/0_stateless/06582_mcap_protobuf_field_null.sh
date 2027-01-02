@@ -12,7 +12,7 @@ python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
 FILE="$TMP_DIR/messages/protobuf_field_null.mcap"
 
-# A message can have a field `null`, but a tuple cannot.
+# A tuple cannot have a field `null`.
 $CLICKHOUSE_LOCAL --print_pretty_type_names 0 -q "
 SELECT '=== the type JSON has the field, but not of a nested message with a field that is left out ===';
 SELECT topic, message FROM file('$FILE', MCAP) ORDER BY topic;

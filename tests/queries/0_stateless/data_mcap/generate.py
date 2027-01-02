@@ -145,7 +145,7 @@ write("malformed/metadata_outside_of_file", data, [*groups[:-1], pack_record(0x0
 write("malformed/metadata_opcode", data, [*groups[:-1], pack_record(0x0D, struct.pack("<QQ", 8, 36) + pack_string(b"robot"))])
 
 
-# The files for the `MCAP` format, which reads the messages. The time of a message is in nanoseconds after `START`.
+# The files for the `MCAP` format. The times of messages are in nanoseconds after `START`.
 
 
 def pack_message(channel, time, data, sequence=0):
@@ -245,8 +245,7 @@ def write_messages(name, channels):
     recording.write(name)
 
 
-# Only the channel /used has messages and the metadata `rate`. The schema of the other channel is not in the summary section, and its
-# Channel record is in the file two times.
+# The channel /unused has no messages, its schema is not in the summary section, and its record is repeated.
 recording = Recording()
 used = recording.add_channel(b"/used", b"json", metadata=pack_string(b"rate") + pack_string(b"30"))
 unused_schema = recording.add_schema(b"std_msgs/msg/Empty", b"ros2msg", b"")
@@ -257,7 +256,7 @@ recording.data += recording.channels[unused]
 del recording.schemas[unused_schema]
 recording.write("messages/unused_channel")
 
-# Five messages. The second and the fourth are in chunks, the others are before, between and after the chunks.
+# Messages before, between and after the chunks.
 recording = Recording()
 log = recording.add_channel(b"/log", b"json")
 for i in range(5):
@@ -267,7 +266,7 @@ recording.write("messages/around_chunks")
 del recording.chunk_indexes[0]
 recording.write("messages/missing_chunk_index")
 
-# An attachment after each chunk. The file is longer than 1 MiB, because a smaller object is downloaded as a whole.
+# Longer than 1 MiB, because a smaller object is downloaded as a whole.
 recording = Recording()
 log = recording.add_channel(b"/log", b"json")
 for i in range(12):
@@ -275,8 +274,7 @@ for i in range(12):
     recording.add_attachment(128 * 1024)
 recording.write("messages/attachments_between_chunks")
 
-# A message in a chunk and a message outside of it. A reader must ignore the last bytes of the message index, which look like one more
-# entry. Some writers write wrong times into the statistics.
+# The padding of the message index looks like one more entry. Some writers put wrong times into the statistics.
 recording = Recording()
 log = recording.add_channel(b"/log", b"json")
 recording.add_chunk(log, 0, b'{"text": "%s"}' % (b"a" * 100), 0, index_padding=bytes(16))
@@ -291,7 +289,7 @@ recording.write("messages/wrong_times_without_chunks", times=(0, 0))
 recording.add_chunk()
 recording.write("messages/wrong_times_and_empty_chunk", times=(0, 0))
 
-# Messages of ROS 2 in CDR start with four bytes, which are for little endian here.
+# The header of a ROS 2 message in little endian.
 CDR = b"\x00\x01\x00\x00"
 PLAIN = (b"test_msgs/msg/Plain", b"ros2msg", b"int32 x\nfloat64 y\nstring s\n")
 SEPARATOR = b"=" * 80 + b"\n"
@@ -302,7 +300,7 @@ write_messages(
         (b"/little_endian", b"cdr", PLAIN, [CDR + struct.pack("<i4xdI", -2, 0.25, 3) + b"ab\0"]),
         (b"/big_endian", b"cdr", PLAIN, [bytes(4) + struct.pack(">i4xdI", -2, 0.25, 3) + b"ab\0"]),
         (b"/json_object", b"json", None, [b' {"a": {"b": [1, 2]}, "c.d": "e"}']),
-        # The format does not decode the others.
+        # These are not decoded.
         (b"/json_array", b"json", None, [b"[1, 2]"]),
         (b"/xcdr2", b"cdr", PLAIN, [b"\x00\x07\x00\x00" + struct.pack("<idI", -2, 0.25, 3) + b"ab\0"]),
         (b"/wstring", b"cdr", (b"test_msgs/msg/Wide", b"ros2msg", b"wstring text\n"), [CDR + bytes(8)]),
@@ -318,7 +316,7 @@ def deep_schema(depth):
     return types[0] + b"".join(SEPARATOR + b"MSG: p/T%d\n" % i + types[i] for i in range(1, depth))
 
 
-# The first two schemas are valid. An array of the second one has elements that take no bytes, so a message can have any number of them.
+# The first two schemas are valid. The elements of /empty_elements take no bytes, so their number can be any.
 POINT = b"MSG: p/Point\nint32 x\n"
 write_messages(
     "messages/schemas",
@@ -346,23 +344,21 @@ def pack_bytes_message(image, raw, text, numbers, unused, last):
     return CDR + data + bytes(-len(data) % 4) + struct.pack("<i", last)
 
 
-# Arrays of bytes with and without a fixed size. The second message has empty ones.
 schema = b"uint8[] image\nbyte[] raw\nchar[<=4] text\nuint8[3] rgb\nbyte[2] flags\nuint8[] unused\nint32 last\n"
 bytes_messages = [
     pack_bytes_message(b"\x00\xff[1]", b"ab", b"xyz", bytes([1, 2, 3, 4, 5]), b"123", 7),
     pack_bytes_message(b"", b"", b"", bytes([6, 7, 8, 9, 10]), b"", 8),
 ]
 write_messages("messages/bytes", [(b"/bytes", b"cdr", (b"p/Bytes", b"ros2msg", schema), bytes_messages)])
-# The array has more bytes than the message.
 write_messages("messages/damaged_bytes", [(b"/damaged", b"cdr", (b"p/Image", b"ros2msg", b"uint8[] image\n"), [CDR + struct.pack("<I", 100) + b"abc"])])
 
-# Two recordings of one topic. The second one does not have the fields `speed` and `wheels`.
+# Two recordings of one topic, the second has fewer fields.
 version = (b"p/State", b"ros2msg", b"int32 id\nfloat64 speed\nint32[] wheels\n")
 write_messages("messages/versions/1", [(b"/state", b"cdr", version, [CDR + struct.pack("<i4xdI2i", 1, 10.0, 2, 3, 4)])])
 version = (b"p/State", b"ros2msg", b"int32 id\n")
 write_messages("messages/versions/2", [(b"/state", b"cdr", version, [CDR + struct.pack("<i", 2)])])
 
-# Two publishers of one topic with different schemas. The second one starts after a message of the first one.
+# One topic with two schemas, the second starts after a message of the first.
 recording = Recording()
 number = recording.add_channel(b"/mixed", b"cdr", recording.add_schema(b"p/A", b"ros2msg", b"int32 x\n"))
 recording.add_chunk(number, 0, CDR + struct.pack("<i", 1))
@@ -371,7 +367,7 @@ recording.add_chunk(text, 1, CDR + struct.pack("<I", 4) + b"two\0")
 recording.write("messages/late_schema")
 
 
-# Arrays inside of an array of messages, with an infinity and with more elements than a limit for the type JSON would allow.
+# Long arrays with an infinity inside of an array of messages.
 def pack_ranges(size):
     return struct.pack(f"<I{size}f", size, *([float("inf")] + [0.5] * (size - 1)) if size else [])
 
@@ -414,7 +410,7 @@ def pack_protobuf(*fields):
     return res
 
 
-# The descriptors of a Protobuf schema are also Protobuf messages, see `google/protobuf/descriptor.proto`.
+# A Protobuf schema is also a Protobuf message, see `google/protobuf/descriptor.proto`.
 DOUBLE, INT64, INT32, STRING, GROUP, MESSAGE, BYTES, ENUM = 1, 3, 5, 9, 10, 11, 12, 14
 OPTIONAL, REPEATED = 1, 3
 
@@ -472,7 +468,7 @@ full = pack_protobuf(
     (6, pack_protobuf((2, 1))),
     (7, pack_protobuf((1, 0.5))),
     (7, pack_protobuf((1, 1.5), (2, 1))),
-    # The last entry of a key is its value.
+    # The last entry of a key wins.
     (8, pack_protobuf((1, b"a"), (2, pack_protobuf((1, 9.5), (2, 1))))),
     (8, pack_protobuf((1, b"a"), (2, pack_protobuf((1, 2.5))))),
     (8, pack_protobuf((1, b"c.d"), (2, b""))),
@@ -482,10 +478,10 @@ full = pack_protobuf(
     (10, pack_protobuf((1, b"root"), (2, pack_protobuf((1, b"leaf"))))),
     (11, b"\x00\xff"),
 )
-# The schema does not name the value 9 of the enum.
+# The enum has no value 9.
 unknown = pack_protobuf((3, 3), (5, 9))
 
-# A group is a message between two tags, here with the number 1.
+# A group is between two tags, here with the number 1.
 part = describe_message(b"Part", [describe_field(b"x", 1, INT32)])
 grouped = describe_message(b"M", [describe_field(b"part", 1, GROUP, b".p.M.Part"), describe_field(b"id", 2, INT32)], nested=[part])
 group_schema = pack_protobuf((1, describe_file(b"group.proto", b"p", [grouped], b"proto2")))
@@ -494,7 +490,7 @@ group = pack_varint(1 << 3 | 3) + pack_protobuf((1, 99)) + pack_varint(1 << 3 | 
 required = describe_message(b"M", [describe_field(b"id", 1, INT32, label=2), describe_field(b"name", 2, STRING)])
 required_schema = pack_protobuf((1, describe_file(b"required.proto", b"p", [required], b"proto2")))
 
-# A chain of message types, each in a map of the previous one.
+# Each message type is in a map of the previous one.
 chain = [
     describe_message(
         b"T%d" % i,
@@ -515,7 +511,7 @@ write_messages(
     ],
 )
 
-# The same fields in Protobuf. A field of the type `Node` inside of `Node` is not read.
+# The same in Protobuf. `Node` inside of `Node` is not read.
 part = describe_message(b"Part", [describe_field(b"null", 1, INT32), describe_field(b"x", 2, INT32)])
 node = describe_message(b"Node", [describe_field(b"null", 1, INT32), describe_field(b"child", 2, MESSAGE, b".p.Node")])
 fields = describe_message(

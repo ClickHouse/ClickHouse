@@ -9,7 +9,7 @@ struct LZ4F_dctx_s;
 namespace DB
 {
 
-/// Gives the records that Chunk records hold. It keeps the decompression contexts, so it is for one thread at a time.
+/// Keeps the decompression contexts between chunks, so it is not thread-safe.
 class MCAPChunkReader
 {
 public:
@@ -19,11 +19,9 @@ public:
     MCAPChunkReader(const MCAPChunkReader &) = delete;
     MCAPChunkReader & operator=(const MCAPChunkReader &) = delete;
 
-    /// Appends the records of the chunk to `records`.
     void append(std::string_view chunk, PaddedPODArray<char> & records);
 
-    /// Returns the records of all the chunks one after another. They stay in place if it is one chunk without compression,
-    /// otherwise they are in `buffer`.
+    /// One chunk without compression is returned in place, otherwise the records are in `buffer`.
     std::string_view read(const VectorWithMemoryTracking<std::string_view> & chunks, PaddedPODArray<char> & buffer);
 
 private:
@@ -33,7 +31,6 @@ private:
 
     void verifyChecksum(UInt32 expected, std::string_view records) const;
 
-    /// Both return the number of bytes written to `to`.
     size_t decompressZSTD(std::string_view from, char * to, size_t to_size);
     size_t decompressLZ4(std::string_view from, char * to, size_t to_size);
 };

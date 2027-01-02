@@ -126,7 +126,7 @@ size_t getMinBytesOfValue(const DataTypePtr & type)
             bytes += getMinBytesOfValue(element);
         return bytes;
     }
-    /// The other types have an offset or an index.
+    /// An offset or an index.
     return type->haveMaximumSizeOfValue() ? type->getMaximumSizeOfValueInMemory() : sizeof(UInt64);
 }
 

@@ -7,7 +7,7 @@
 namespace DB
 {
 
-/// The channels of a file with their schemas. The position of a channel does not change.
+/// The position of a channel never changes.
 class MCAPChannels
 {
 public:
@@ -15,7 +15,7 @@ public:
 
     MCAPChannels();
 
-    /// All records of one id are identical, so the first one is enough.
+    /// Repeated records of one id are identical, only the first is kept.
     void addSchema(MCAPSchema schema);
     void addChannel(MCAPChannel channel);
 
@@ -24,7 +24,7 @@ public:
 
     [[nodiscard]] size_t size() const { return channels.size(); }
     [[nodiscard]] const MCAPChannel & getChannel(size_t position) const { return channels[position]; }
-    /// A channel without a schema has an empty schema with the id 0.
+    /// Empty, with the id 0, if the channel has no schema.
     [[nodiscard]] const MCAPSchema & getSchema(size_t position) const { return schemas[schema_positions[channels[position].schema_id]]; }
 
 private:

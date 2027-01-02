@@ -28,7 +28,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// Takes the messages as they are, and a cast parses them.
+/// Leaves the parsing to a cast.
 class JSONMessageReader final : public IMCAPMessageReader
 {
 public:
@@ -52,10 +52,9 @@ DataTypePtr removeArraysAndNullable(DataTypePtr type)
     return type;
 }
 
-/// The subcolumn of a map.
 constexpr auto map_values = "values";
 
-/// A NULL is only a field that a message does not have, and it is the default value of a type without NULL.
+/// NULL is only a missing field. A type that is not Nullable gets its default value.
 RequestedTypeCastSettings getCastSettings(const FormatSettings & format_settings)
 {
     RequestedTypeCastSettings settings = getMCAPCastSettings(format_settings);
@@ -78,7 +77,7 @@ MCAPFieldPaths::MCAPFieldPaths(const MCAPMessageColumns & columns)
 
 void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
 {
-    /// Only the fields that the type names are needed.
+    /// A tuple needs only the fields that it names.
     const DataTypePtr value_type = removeArraysAndNullable(type);
     if (const auto * map = typeid_cast<const DataTypeMap *>(value_type.get()))
     {
@@ -99,7 +98,7 @@ void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
 
 MCAPFieldPaths MCAPFieldPaths::getMapValues() const
 {
-    /// A query can also need only the keys.
+    /// Empty if the query needs only the keys.
     MCAPFieldPaths res = get(map_values);
     return res.empty() ? all() : res;
 }
@@ -215,7 +214,7 @@ ColumnPtr MCAPMessageDecoder::makeJSONColumn(const MCAPMessageColumn & column, c
     return res.column->convertToFullColumnIfConst();
 }
 
-/// Only a field that the schema does not have is missing. A value that is not a message has no fields.
+/// Throws if the path goes into a value that is not a message.
 static void checkFieldIsMissing(const IDataType & type, const String & path)
 {
     for (size_t dot = path.find('.'); dot != String::npos; dot = path.find('.', dot + 1))
@@ -251,9 +250,8 @@ ColumnPtr MCAPMessageDecoder::makeFieldColumn(const MCAPMessageColumn & column, 
 namespace
 {
 
-/// Another recording can have messages without the field, so every field is Nullable. An array or a map is empty then. A nested message
-/// has Nullable fields and is not Nullable itself, because ClickHouse reads a field of a Nullable tuple only together with the others.
-/// A field whose name a tuple cannot have is left out. Returns null if a message has no other fields.
+/// Every field is Nullable, because another recording can miss it. A nested message is not, because a Nullable tuple is read as a whole.
+/// Returns null if there are no fields that a tuple can have.
 DataTypePtr getInferredType(const DataTypePtr & type, const MCAPFields & fields, bool is_field, UInt64 make_columns_nullable)
 {
     checkStackSize();

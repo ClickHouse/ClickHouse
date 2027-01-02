@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILE="$CUR_DIR/data_mcap/zstd.mcap"
 TMP_FILE="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}.mcap"
 trap 'rm -f "$TMP_FILE"' EXIT
-# The number of rows of a file is not cached if the file was changed a moment ago.
+# The cache of row counts ignores a file that was just changed.
 cp "$FILE" "$TMP_FILE"
 touch -d '2026-01-01 00:00:00' "$TMP_FILE"
 

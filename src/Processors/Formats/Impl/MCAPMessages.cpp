@@ -59,10 +59,10 @@ struct MessageIndexEntry
 
 using MessageIndexEntries = PaddedPODArray<MessageIndexEntry>;
 
-/// `runs` has the positions where the entries of each record start, and the number of the entries.
+/// `runs` has the starts of the records in `entries` and the end.
 void sortByOffset(MessageIndexEntries & entries, const VectorWithMemoryTracking<size_t> & runs)
 {
-    /// The entries of a record are usually in the order of the messages.
+    /// The entries of a record are usually sorted.
     for (size_t i = 0; i + 1 < runs.size(); ++i)
     {
         if (!std::ranges::is_sorted(entries.begin() + runs[i], entries.begin() + runs[i + 1], {}, &MessageIndexEntry::offset))

@@ -60,13 +60,11 @@ error "SELECT count() FROM file('$TMP_DIR/malformed/summary_start.mcap', MCAP)"
 error "SELECT sum(length(data)) FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAP)"
 $CLICKHOUSE_LOCAL -q "SELECT sum(length(data)) FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAP) FORMAT TSV SETTINGS input_format_allow_seeks = 0"
 
-# A changed byte of a message, so the checksum of its chunk does not match.
 LC_ALL=C sed 's/step 2"/step 7"/' "$DATA_DIR/uncompressed.mcap" > "$TMP_DIR/wrong_checksum.mcap"
 error "SELECT sum(length(data)) FROM file('$TMP_DIR/wrong_checksum.mcap', MCAP)"
 $CLICKHOUSE_LOCAL -q "SELECT countIf(data LIKE '%step 7\"%') FROM file('$TMP_DIR/wrong_checksum.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
 
-# The file ends inside the magic bytes, inside a chunk, before the Footer record and inside the last magic bytes.
-# The queries read the messages, because a count of rows takes only the statistics at the end of a file.
+# The file ends inside the magic bytes, a chunk, the Footer record and the last magic bytes.
 size=$(stat -c %s "$DATA_DIR/zstd.mcap")
 for cut in 4 500 $((size - 37)) $((size - 3)); do
     head -c "$cut" "$DATA_DIR/zstd.mcap" > "$TMP_DIR/cut.mcap"

@@ -10,7 +10,7 @@ python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
 FILE="$TMP_DIR/messages/field_null.mcap"
 
-# A message can have a field `null`, but a tuple cannot.
+# A tuple cannot have a field `null`.
 $CLICKHOUSE_LOCAL --print_pretty_type_names 0 -q "
 SELECT '=== the type JSON has the field ===';
 SELECT topic, message FROM file('$FILE', MCAP) ORDER BY topic;

@@ -53,7 +53,7 @@ namespace
 
 using ProtobufField = google::protobuf::FieldDescriptor;
 
-/// The message types of a schema, which is a binary `FileDescriptorSet`.
+/// A schema is a binary `FileDescriptorSet`.
 class ProtobufSchema
 {
 public:
@@ -72,14 +72,13 @@ public:
         return {};
     }
 
-    /// Of the messages of the channel.
     [[nodiscard]] const google::protobuf::Descriptor & getMessageType() const { return *message_type; }
 
 private:
     google::protobuf::DescriptorPool pool;
     const google::protobuf::Descriptor * message_type = nullptr;
 
-    /// A file is built after the files that it imports, so that the library does not look for them with recursive calls.
+    /// Builds the imports first, otherwise the library looks for them recursively.
     std::optional<String> buildFiles(const google::protobuf::FileDescriptorSet & files)
     {
         UnorderedMapWithMemoryTracking<std::string_view, int> index_by_name;
@@ -127,27 +126,23 @@ private:
     }
 };
 
-/// A field of a message type for the decoder into columns, or a part of its type.
 struct ProtobufTypedField
 {
     enum class Kind : UInt8
     {
         Value,
-        /// The numbers become the names.
         Enum,
-        /// The tuples of seconds and nanoseconds become times.
         Timestamp,
         Message,
-        /// The arrays and the maps have one child for their values.
+        /// Their only child is the value.
         Array,
         Map,
     };
 
-    /// Empty if it is a part of a type.
     String name;
     Kind kind = Kind::Value;
     const google::protobuf::EnumDescriptor * enum_type = nullptr;
-    /// The type of the column that `ProtobufSerializer` fills.
+    /// What `ProtobufSerializer` fills before the conversion to `type`.
     DataTypePtr read_type;
     DataTypePtr type;
     VectorWithMemoryTracking<ProtobufTypedField> children;
@@ -155,7 +150,6 @@ struct ProtobufTypedField
 
 using ProtobufTypedFieldOrError = std::expected<ProtobufTypedField, String>;
 
-/// Returns the fields of the message that `field` has.
 MCAPFields getMessageFields(const ProtobufTypedField & field)
 {
     if (field.kind == ProtobufTypedField::Kind::Array || field.kind == ProtobufTypedField::Kind::Map)
@@ -167,17 +161,17 @@ MCAPFields getMessageFields(const ProtobufTypedField & field)
     return fields;
 }
 
-/// Makes the types of messages. A field that a message can leave out is Nullable, also if it is a message.
+/// A field that a message can leave out is Nullable.
 class ProtobufTypeBuilder
 {
 public:
-    /// Makes a tuple of the needed fields of the message type. The types of the result are null if there are none.
+    /// The types are null if no field is needed.
     ProtobufTypedFieldOrError buildMessage(const google::protobuf::Descriptor & message_type, const MCAPFieldPaths & paths)
     {
         ProtobufTypedField res;
         res.kind = ProtobufTypedField::Kind::Message;
 
-        /// A type cannot have itself inside, so such a field is left out unless the query names it.
+        /// A recursive field is left out unless the query names it.
         if (paths.isWhole() && std::ranges::contains(open_types, &message_type))
             return res;
         if (open_types.size() == mcap_max_message_depth)
@@ -191,7 +185,7 @@ public:
         {
             const ProtobufField & field = *message_type.field(i);
             const MCAPFieldPaths field_paths = paths.get(field.name());
-            /// `ProtobufSerializer` does not read the groups of proto2, so they are left out unless the query names them.
+            /// So is a group of proto2, because `ProtobufSerializer` does not read groups.
             if (field_paths.empty() || (isGroup(field) && paths.isWhole()))
                 continue;
 
@@ -215,8 +209,7 @@ public:
         res.read_type = paths.makeTuple(read_types, names);
         res.type = paths.makeTuple(types, names);
 
-        /// `ProtobufSerializer` takes the names of the columns apart from their types, but it can match a nested tuple without names only
-        /// with all the fields of its message.
+        /// `ProtobufSerializer` matches a nested tuple without names only with all the fields of its message.
         const bool is_nested = !open_types.empty();
         const bool has_names = assert_cast<const DataTypeTuple &>(*res.read_type).hasExplicitNames();
         if (is_nested && !has_names && std::cmp_not_equal(names.size(), message_type.field_count()))
@@ -271,7 +264,7 @@ private:
         return value;
     }
 
-    /// Of a field that is not repeated, or of one value of another field.
+    /// Ignores that the field is repeated.
     ProtobufTypedFieldOrError buildValue(const ProtobufField & field, const MCAPFieldPaths & paths)
     {
         ++num_fields;
@@ -325,7 +318,7 @@ private:
     }
 };
 
-/// Appends messages to columns with `ProtobufSerializer`, and then converts the types that it does not have.
+/// Reads with `ProtobufSerializer` and then makes the types that it does not have.
 class MCAPProtobufMessageReader final : public IMCAPMessageReader
 {
 public:
@@ -375,7 +368,7 @@ private:
     ProtobufReader reader{no_message};
     std::unique_ptr<ProtobufSerializer> serializer;
 
-    /// The inference of the type does not need it.
+    /// Not needed to infer the type.
     void createSerializer()
     {
         Names names;
@@ -439,7 +432,7 @@ private:
         return ColumnNullable::create(res, nulls);
     }
 
-    /// A message can have several entries with one key, and the value of the key is in the last of them.
+    /// The last entry of a key wins.
     static ColumnPtr removeRepeatedKeys(const ColumnArray & map)
     {
         const IColumn & keys = assert_cast<const ColumnTuple &>(map.getData()).getColumn(0);
@@ -474,7 +467,7 @@ private:
                 continue;
             }
 
-            /// A number that the schema does not name stays a number.
+            /// An unknown number stays a number.
             const Int32 number = column.getData()[i];
             if (const auto * value = field.enum_type->FindValueByNumber(number))
                 res->insertData(value->name().data(), value->name().size());
@@ -494,7 +487,6 @@ private:
         auto res = ColumnDateTime64::create(seconds.size(), 9);
         for (size_t i = 0; i < seconds.size(); ++i)
         {
-            /// A time that does not fit is saturated.
             Int64 time = 0;
             if (common::mulOverflow(seconds[i], Int64(1'000'000'000), time) || common::addOverflow(time, Int64(nanoseconds[i]), time))
                 time = seconds[i] < 0 ? std::numeric_limits<Int64>::min() : std::numeric_limits<Int64>::max();

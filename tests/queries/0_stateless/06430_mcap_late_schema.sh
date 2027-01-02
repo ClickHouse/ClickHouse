@@ -11,10 +11,9 @@ python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 FILE="$TMP_DIR/messages/late_schema.mcap"
 TRUNCATED_FILE="$TMP_DIR/truncated.mcap"
 
-# Without its last bytes the file has no summary.
+# The summary is not found without the last bytes.
 head -c -8 "$FILE" > "$TRUNCATED_FILE"
 
-# The second schema of the topic starts after the first message of the topic.
 function check()
 {
     echo "=== $1 ==="

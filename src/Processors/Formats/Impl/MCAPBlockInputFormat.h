@@ -17,7 +17,6 @@ namespace DB
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResources>;
 
-/// Produces one row per message of an MCAP file, with the properties of its channel and schema.
 class MCAPBlockInputFormat final : public IInputFormat
 {
 public:
@@ -32,7 +31,7 @@ public:
 
     String getName() const override { return "MCAPBlockInputFormat"; }
 
-    /// Zero would mean that the bytes are not known.
+    /// Zero means unknown.
     size_t getApproxBytesReadForChunk() const override { return std::max<size_t>(num_bytes_read, 1); }
     size_t getApproxRowsReadForChunk() const override { return num_rows_read; }
     std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override { return {num_rows_read, num_bytes_read}; }
@@ -44,7 +43,6 @@ protected:
 
 private:
     const FormatSettings format_settings;
-    /// See `MCAPReadOptions`.
     const UInt64 max_part_size;
     const bool is_remote;
     const FormatParserSharedResourcesPtr parser_shared_resources;
@@ -55,29 +53,28 @@ private:
     std::optional<MCAPFilter> filter;
     std::optional<MCAPBlockBuilder> builder;
 
-    /// The number of messages by the statistics of the file that `read` did not return yet, for a query that only counts rows.
+    /// The rows left to return if the query needs only their number.
     std::optional<UInt64> rows_to_count;
 
-    /// Reads the file by its index of chunks.
+    /// For a file with a complete index.
     std::optional<MCAPPartsReader> parts_reader;
 
-    /// Otherwise the file is read from its start.
+    /// For the other files.
     std::optional<MCAPSequentialReader> sequential_reader;
     PaddedPODArray<char> records;
     MCAPMessages messages;
     std::span<const MCAPMessage> rest_messages;
     MCAPBlockBuilder::Decoders decoders;
 
-    /// To make the last chunk, or after it.
     size_t num_rows_read = 0;
     size_t num_bytes_read = 0;
 
-    /// The engine of a table takes the settings of the format from `CREATE TABLE`, so the topic of the query would be ignored.
+    /// A table takes the format settings only from `CREATE TABLE`, so another topic in the query is an error.
     void checkTopicOfQuery() const;
     void open();
     /// Returns false if the file has to be read from its start.
     bool openParts(MCAPFile & file, const MCAPSummary & summary);
-    /// Returns false at the end of the file. A block can have no rows.
+    /// Returns false at the end of the file. A block can be empty.
     bool readBlockFromStart(Chunk & block);
 };
 
@@ -92,7 +89,6 @@ private:
     const FormatSettings format_settings;
 
     MCAPChannels readChannels();
-    /// The type of the messages of the topic from the settings. It is null if their schema does not tell it.
     DataTypePtr readMessageType();
 };
 

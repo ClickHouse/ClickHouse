@@ -17,21 +17,19 @@ namespace DB
 
 struct FormatSettings;
 
-/// A column of the query that has the messages or one of their fields.
+/// The column `message` or one of its fields.
 struct MCAPMessageColumn
 {
-    /// The names of the fields with dots between them. It is empty for the whole messages.
+    /// Such as `a.b.c`, empty for the whole message.
     String path;
     String name;
     DataTypePtr type;
 
-    /// Otherwise the column is made from the fields.
     [[nodiscard]] bool isJSON() const;
 };
 
 using MCAPMessageColumns = VectorWithMemoryTracking<MCAPMessageColumn>;
 
-/// The fields that are needed.
 class MCAPFieldPaths
 {
 public:
@@ -39,15 +37,12 @@ public:
     static MCAPFieldPaths all() { return MCAPFieldPaths(Paths{""}); }
 
     [[nodiscard]] bool empty() const { return paths.empty(); }
-    /// Whether the value itself is needed and not only some of its fields.
+    /// Needed as a whole and not only some of its fields.
     [[nodiscard]] bool isWhole() const;
-    /// The paths inside of the field.
     [[nodiscard]] MCAPFieldPaths get(std::string_view field) const;
-    /// The same for the values of the field if it is a map.
     [[nodiscard]] MCAPFieldPaths getMapValues() const;
 
-    /// Makes the type of a message from its needed fields. ClickHouse reserves the name `null` in a tuple, so a message with such a field
-    /// is a tuple without names. Throws an exception if the query needs the names.
+    /// A tuple cannot have a field `null`, so a message with it is a tuple without names. Throws if the query needs the names.
     [[nodiscard]] DataTypePtr makeTuple(const DataTypes & types, const Names & names) const;
 
 private:
@@ -65,15 +60,14 @@ class IMCAPMessageReader
 public:
     virtual ~IMCAPMessageReader() = default;
 
-    /// A tuple with the needed fields in the types of the schema, see `MCAPFieldPaths::makeTuple`, or String if the messages are texts
-    /// of JSON. It is null if the schema has none of these fields, and then nothing below is called.
+    /// A tuple of the needed fields, or String for JSON texts. Null if the schema has none of them, then nothing below is called.
     [[nodiscard]] const DataTypePtr & getType() const { return type; }
-    /// The names for the elements of the tuple.
+    /// The names of the tuple elements, see `makeTuple`.
     [[nodiscard]] const MCAPFields & getFields() const { return fields; }
 
-    /// The column can be of another type than `getType` until `finish` converts it.
+    /// Can have another type than `getType` until `finish`.
     virtual MutableColumnPtr createColumn() { return type->createColumn(); }
-    /// Appends a message. Returns false if this message is not supported, its value has no meaning then.
+    /// Returns false if this message is not supported.
     virtual bool read(std::string_view message, IColumn & to) = 0;
     [[nodiscard]] virtual ColumnPtr finish(MutableColumnPtr column) const { return column; }
 
@@ -82,26 +76,25 @@ protected:
     MCAPFields fields;
 };
 
-/// The error tells why the messages of the channel are not supported.
 using MCAPMessageReaderOrError = std::expected<std::unique_ptr<IMCAPMessageReader>, String>;
 
 MCAPMessageReaderOrError createMCAPMessageReader(const MCAPChannel & channel, const MCAPSchema & schema, const MCAPFieldPaths & paths);
 MCAPMessageReaderOrError createMCAPROS2MessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths);
 MCAPMessageReaderOrError createMCAPProtobufMessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths);
 
-/// The type of the `message` column for the messages of a channel, or null if their schema has no fields for a tuple.
+/// Null if the messages can only be `JSON`.
 DataTypePtr tryGetMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings);
 
-/// Makes `columns` from the messages of one channel. They are the messages in the type JSON, or fields of the messages.
+/// Decodes the messages of one channel, either to `JSON` or to typed fields.
 class MCAPMessageDecoder
 {
 public:
-    /// Throws an exception if `columns` are fields and the messages have none. `format_settings` has to outlive the decoder.
+    /// Throws if `columns` are fields and the messages have none. `format_settings` has to outlive the decoder.
     MCAPMessageDecoder(
         const MCAPChannel & channel, const MCAPSchema & schema, MCAPMessageColumns columns_, const FormatSettings & format_settings);
 
     void add(std::string_view message);
-    /// The columns have the messages that were added after the last call.
+    /// The messages since the last call.
     Columns takeColumns();
 
 private:
@@ -110,9 +103,9 @@ private:
     const MCAPMessagesToJSON messages_to_json;
     bool has_fields = false;
 
-    /// It is null if the messages are not supported, and then they are NULL.
+    /// Null if the messages are not supported and have to be NULL.
     std::unique_ptr<IMCAPMessageReader> reader;
-    /// The messages of a type with thousands of fields are converted in parts, because each field takes memory in each row.
+    /// A type can have thousands of fields, and each takes memory in every row.
     size_t max_rows_to_convert = 0;
     MutableColumnPtr messages;
     PaddedPODArray<UInt8> nulls;
@@ -123,7 +116,7 @@ private:
     [[nodiscard]] ColumnPtr makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & values, size_t num_rows) const;
 };
 
-/// A schema is input data. A small one can have a long chain of message types, or a huge number of fields if many of them have one type.
+/// A small schema can describe a huge type.
 constexpr size_t mcap_max_message_depth = 100;
 constexpr size_t mcap_max_message_fields = 10000;
 

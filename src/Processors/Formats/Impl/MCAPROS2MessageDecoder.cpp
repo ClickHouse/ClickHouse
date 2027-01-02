@@ -53,7 +53,7 @@ enum class ROS2Kind : UInt8
     Float32,
     Float64,
     String,
-    /// `uint8[]`, `byte[]` or `char[]`, such as an image. An array with a fixed size is usually a few numbers, so it stays an array.
+    /// `uint8[]`, for example an image. `uint8[N]` is usually numbers and stays an array.
     Bytes,
     Message,
 };
@@ -62,17 +62,17 @@ struct ROS2Field
 {
     String name;
     ROS2Kind kind = ROS2Kind::Message;
-    /// For `ROS2Kind::Message`, the position of the type in `ROS2Messages`.
+    /// The position in `ROS2Messages` for `ROS2Kind::Message`.
     size_t message = 0;
-    /// The type is `builtin_interfaces/Time`, which has seconds and nanoseconds since the epoch.
+    /// `builtin_interfaces/Time`.
     bool is_time = false;
     bool is_array = false;
-    /// An array without it has the number of its elements before them.
+    /// Other arrays have their size before the elements.
     std::optional<UInt32> fixed_size;
 };
 
 using ROS2Message = VectorWithMemoryTracking<ROS2Field>;
-/// The message types of a schema. The type of the messages of the channel is the first.
+/// The first one is the type of the channel.
 using ROS2Messages = VectorWithMemoryTracking<ROS2Message>;
 
 std::optional<ROS2Kind> tryGetROS2Primitive(std::string_view name)
@@ -100,7 +100,6 @@ std::optional<ROS2Kind> tryGetROS2Primitive(std::string_view name)
     return {};
 }
 
-/// Takes the characters up to the next whitespace.
 std::string_view takeToken(std::string_view & line)
 {
     line = trimWhitespace(line);
@@ -122,7 +121,7 @@ String normalizeROS2TypeName(std::string_view name)
     return String(name.substr(0, first)) + String(name.substr(last));
 }
 
-/// Parses a schema in the `ros2msg` encoding. An error tells what is wrong with the schema.
+/// The `ros2msg` encoding: definitions between lines of `=`, the type of the channel is first.
 class ROS2SchemaParser
 {
 public:
@@ -153,7 +152,6 @@ private:
     /// Returns an error.
     std::optional<String> readDefinitions(const MCAPSchema & schema)
     {
-        /// The definition of the type of the channel is first. Each of the other definitions follows a line of `=` and a line `MSG: <name>`.
         String type_name = normalizeROS2TypeName(schema.name);
         definitions[type_name];
         bool is_repeated = false;
@@ -185,7 +183,7 @@ private:
             std::string_view rest = line;
             const std::string_view type = takeToken(rest);
             std::string_view name = takeToken(rest);
-            /// A constant has `=` after its name.
+            /// `int32 X=1` is a constant.
             const bool is_constant = name.contains('=') || trimWhitespace(rest).starts_with('=');
             name = name.substr(0, name.find('='));
             if (type_name.empty() || name.empty() || !std::ranges::all_of(name, isWordCharASCII))
@@ -195,13 +193,13 @@ private:
                 definitions[type_name].push_back({String(type), String(name)});
         }
 
-        /// A schema can use these two types without their definitions.
+        /// These two can be used without a definition.
         for (const char * time : {"builtin_interfaces/Time", "builtin_interfaces/Duration"})
             definitions.try_emplace(time, Definition{{"int32", "sec"}, {"uint32", "nanosec"}});
         return {};
     }
 
-    /// Returns the position of the message type in `messages`.
+    /// Returns the position in `messages`.
     std::expected<size_t, String> addMessage(const String & type_name)
     {
         if (const auto position = positions.find(type_name); position != positions.end())
@@ -246,7 +244,7 @@ private:
         std::string_view type = definition.type;
         if (const size_t bracket = type.find('['); bracket != std::string_view::npos)
         {
-            /// `T[]`, `T[<=N]` and `T[N]`. Only the last one has no number of elements in a message.
+            /// `T[]`, `T[<=N]` or `T[N]`.
             field.is_array = true;
             const std::string_view size = type.substr(bracket + 1, type.find(']', bracket) - bracket - 1);
             type = type.substr(0, bracket);
@@ -258,10 +256,10 @@ private:
                 field.fixed_size = fixed_size;
             }
         }
-        /// `string<=N` is a string with a limit of its length.
+        /// `string<=N`.
         type = type.substr(0, type.find("<="));
 
-        /// Its layout in CDR depends on the DDS implementation.
+        /// Its CDR layout depends on the DDS implementation.
         if (type == "wstring")
             return std::unexpected(fmt::format("the field '{}' of the schema has the type `wstring`, which is not supported", field.name));
 
@@ -276,7 +274,7 @@ private:
             return field;
         }
 
-        /// A name without a package is a type of the same package, and `Header` is also `std_msgs/Header`.
+        /// A name without a package is from the same package. `Header` is also `std_msgs/Header`.
         String type_name = normalizeROS2TypeName(type);
         if (!type.contains('/'))
         {
@@ -301,7 +299,7 @@ private:
     }
 };
 
-/// Reads the values of a message in the plain CDR encoding. A value of N bytes is at an offset that is a multiple of N.
+/// Reads plain CDR, where a value of N bytes is aligned to N.
 class CDRReader
 {
 public:
@@ -327,7 +325,6 @@ public:
         return value;
     }
 
-    /// Appends `size` values to `to`.
     template <typename T>
     void read(size_t size, PaddedPODArray<T> & to)
     {
@@ -402,7 +399,6 @@ private:
     }
 };
 
-/// Calls `f` with a value of the type of the number.
 template <typename F>
 decltype(auto) callWithNumber(ROS2Kind kind, F && f)
 {
@@ -426,13 +422,12 @@ decltype(auto) callWithNumber(ROS2Kind kind, F && f)
     }
 }
 
-/// Returns nothing if the message is not in the plain CDR encoding.
 std::optional<CDRReader> tryReadEncapsulation(std::string_view data)
 {
     if (data.size() < CDRReader::encapsulation_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged CDR message: it has {} bytes", data.size());
 
-    /// The second byte is 0 for the plain CDR in big endian and 1 in little endian. The other kinds have another layout.
+    /// Plain CDR is 0 in big endian and 1 in little endian.
     const auto kind = static_cast<UInt8>(data[1]);
     if (data[0] != 0 || kind > 1)
         return std::nullopt;
@@ -444,7 +439,7 @@ UInt32 getArraySize(const ROS2Field & field, CDRReader & reader)
     if (field.fixed_size)
         return *field.fixed_size;
 
-    /// An element has at least one byte.
+    /// An element takes at least one byte.
     const auto size = reader.read<UInt32>();
     if (size > reader.available())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -491,15 +486,12 @@ void skipMessage(const ROS2Messages & messages, const ROS2Message & message, CDR
         skipField(messages, field, reader);
 }
 
-/// A field of a message type for the decoder into columns.
 struct ROS2TypedField
 {
     const ROS2Field * field = nullptr;
-    /// Otherwise its values are skipped.
     bool is_needed = false;
-    /// Its values are read into a column of times and not of tuples.
+    /// Read as a time and not as a tuple.
     bool is_time = false;
-    /// The fields of its message type.
     VectorWithMemoryTracking<ROS2TypedField> fields;
 };
 
@@ -519,7 +511,7 @@ class ROS2TypeBuilder
 public:
     explicit ROS2TypeBuilder(const ROS2Messages & messages_) : messages(messages_) {}
 
-    /// Fills `fields` with all the fields of the message type and returns the type of a tuple of the needed ones, or null if there are none.
+    /// Adds all the fields to `fields`, but returns a tuple of the needed ones. Null if there are none.
     DataTypePtr build(const ROS2Message & message, const MCAPFieldPaths & paths, ROS2TypedFields & fields)
     {
         Names names;
@@ -573,7 +565,6 @@ private:
     }
 };
 
-/// Appends messages to columns.
 class MCAPROS2MessageReader final : public IMCAPMessageReader
 {
 public:
@@ -585,7 +576,7 @@ public:
         if (builder.hasTooManyFields())
             return std::unexpected(fmt::format("the schema has more than {} fields in all its nested messages", mcap_max_message_fields));
         reader->fields = getNeededFields(reader->typed_fields);
-        /// The end of a message after its last needed field is not read.
+        /// No need to read past the last needed field.
         while (!reader->typed_fields.empty() && !reader->typed_fields.back().is_needed)
             reader->typed_fields.pop_back();
         return reader;

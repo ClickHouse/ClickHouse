@@ -15,7 +15,7 @@ namespace DB
 
 struct FormatParserSharedResources;
 
-/// Reads the parts of a file in the threads of the format and gives their blocks in the order of the file.
+/// Reads the parts in parallel and returns the blocks in the order of the file.
 class MCAPPartsReader
 {
 public:
@@ -29,10 +29,9 @@ public:
         FormatParserSharedResources & shared_resources_,
         std::function<bool()> is_cancelled_);
 
-    /// Waits for the jobs that run.
     ~MCAPPartsReader();
 
-    /// Returns false after the last block. A block can have no rows. Adds the bytes of the file that were read for it to `num_bytes`.
+    /// Returns false after the last block. A block can be empty. `num_bytes` grows by the file bytes that it took.
     bool read(Chunk & block, size_t & num_bytes);
 
 private:
@@ -54,13 +53,12 @@ private:
     size_t next_part = 0;
     UInt64 position = 0;
 
-    /// In the order of the parts.
     DequeWithMemoryTracking<TaskPtr> tasks;
     UInt64 num_bytes_in_tasks = 0;
 
     std::mutex mutex;
     std::condition_variable condvar;
-    /// Of all the tasks, under `mutex`.
+    /// Under `mutex`.
     UInt64 num_bytes_in_blocks = 0;
     VectorWithMemoryTracking<PartReaderPtr> free_readers;
 
@@ -68,18 +66,17 @@ private:
 
     [[nodiscard]] bool isStopped() const { return shutdown->shutdown_requested() || is_cancelled(); }
 
-    /// Whether the blocks that wait take all the memory for them.
     [[nodiscard]] bool areBlocksFull() const;
 
     void addTasks();
-    /// A task gets a new job if the last one stopped because of the memory.
+    /// Also continues the tasks that stopped because of the memory.
     void startJobs();
 
-    /// Both run in another thread. `makeBlocks` returns false if the task needs one more job.
+    /// Run in another thread. `makeBlocks` returns false if the task needs one more job.
     void runJob(Task & task);
     bool makeBlocks(Task & task);
 
-    /// Return false if the part has no more blocks.
+    /// Return false at the end of the part.
     bool takeBlock(Task & task, Chunk & block);
     bool makeBlock(Task & task, Chunk & block);
 

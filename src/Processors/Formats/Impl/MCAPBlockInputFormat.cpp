@@ -55,7 +55,6 @@ MCAPBlockInputFormat::MCAPBlockInputFormat(
 {
 }
 
-/// The number of messages of the topic, or of the whole file if it is empty. Returns nothing if the statistics do not have it.
 static std::optional<UInt64> getNumMessages(const MCAPSummary & summary, const String & topic)
 {
     const auto & statistics = summary.statistics;
@@ -237,7 +236,7 @@ Chunk MCAPBlockInputFormat::read()
 
 void MCAPBlockInputFormat::resetReadBuffer()
 {
-    /// Its jobs read the buffer.
+    /// Its jobs still read the buffer.
     parts_reader.reset();
     IInputFormat::resetReadBuffer();
 }
