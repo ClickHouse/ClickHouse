@@ -1,0 +1,5 @@
+src	10000	49995000	38890
+dst_native_copy	10000	49995000	38890
+dst_read_write	10000	49995000	38890
+native copy	1
+read and write	0
