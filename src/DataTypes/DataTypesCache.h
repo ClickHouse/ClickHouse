@@ -89,9 +89,8 @@ const SimpleDataTypesCache & getSimpleDataTypesCache();
 /// exactly what SerializationJSON::create's "do NOT pool" comment is about, and two
 /// gaps this cache does not track would then matter. First, `DataTypeObject::doGetSerialization`
 /// reads `allow_simdjson` at construction; a client session that flips it in place would
-/// keep the previously-built parser, and rapidjson (`RAPIDJSON_PARSE_DEFAULT_FLAGS` lacks
-/// `kParseFullPrecisionFlag`) is not a drop-in replacement for simdjson's parsing the way
-/// it is for output - it can round Float64 differently and has no nesting-depth cap. Second,
+/// keep the previously-built parser, and rapidjson is not a drop-in replacement for
+/// simdjson's parsing the way it is for output - it has no nesting-depth cap. Second,
 /// the extraction tree's caches would then legitimately accumulate per-query state and need
 /// the same cross-query invalidation this cache does not extend to their internals.
 class DataTypesCache
