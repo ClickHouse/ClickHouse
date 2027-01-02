@@ -75,13 +75,57 @@ public:
         return at;
     }
 
-    /// Appends `count` records of `bytes` bytes each, as many calls of `append` would: the `i`-th goes to the
-    /// partition `partition_of(i)`, and `write(i, storage)` fills it. A record for which `takes_own_path(i)` holds
+    /// Appends the records [begin, end), as many calls of `append` would: the `i`-th takes `bytes_of(i)` bytes in the
+    /// partition `partition_of(i)`, and `write(i, storage, bytes)` fills it. A record for which `takes_own_path(i)` holds
     /// is appended by `own_path(i, partition)` instead, for example as several records. It prefetches the storage
-    /// of the record `prefetch_distance` ahead, as `prefetchAppend` does. The inner loop holds no call, so it keeps
-    /// the cursors' array and what the callbacks capture by value in registers: a call to `startChunk` in it would
+    /// of the record `prefetch_distance` ahead, as `prefetchAppend` does. The inner loop holds no call, so it can
+    /// keep the cursors' array and what the callbacks capture by value in registers: a call to `startChunk` in it would
     /// make the loop keep them in memory and load them again for every record. The loop leaves for the record that
     /// needs a new chunk, which a partition needs once per chunk, or its own path.
+    template <typename PartitionOf, typename BytesOf, typename Write, typename TakesOwnPath, typename OwnPath>
+    ALWAYS_INLINE void appendBatch(
+        size_t begin,
+        size_t end,
+        size_t prefetch_distance,
+        PartitionOf && partition_of,
+        BytesOf && bytes_of,
+        Write && write,
+        TakesOwnPath && takes_own_path,
+        OwnPath && own_path)
+    {
+        size_t i = begin;
+        while (i < end)
+        {
+            Cursor * const partition_cursors = cursors.get();
+            size_t partition = 0;
+            size_t bytes = 0;
+            for (; i < end; ++i)
+            {
+                if (i + prefetch_distance < end)
+                    __builtin_prefetch(partition_cursors[partition_of(i + prefetch_distance)].pos, 1);
+                partition = partition_of(i);
+                bytes = bytes_of(i);
+                chassert(bytes > 0);
+                Cursor & cursor = partition_cursors[partition];
+                if (cursor.remaining < bytes || takes_own_path(i)) [[unlikely]]
+                    break;
+                char * const at = cursor.pos;
+                cursor.pos += bytes;
+                cursor.remaining -= static_cast<UInt32>(bytes);
+                ++cursor.records;
+                write(i, at, bytes);
+            }
+            if (i == end)
+                break;
+            if (takes_own_path(i))
+                own_path(i, partition);
+            else
+                write(i, append(partition, bytes), bytes);
+            ++i;
+        }
+    }
+
+    /// `appendBatch` for records of `bytes` bytes each.
     template <typename PartitionOf, typename Write, typename TakesOwnPath, typename OwnPath>
     ALWAYS_INLINE void appendFixed(
         size_t count,
@@ -92,34 +136,15 @@ public:
         TakesOwnPath && takes_own_path,
         OwnPath && own_path)
     {
-        chassert(bytes > 0);
-        size_t i = 0;
-        while (i < count)
-        {
-            Cursor * const partition_cursors = cursors.get();
-            size_t partition = 0;
-            for (; i < count; ++i)
-            {
-                if (i + prefetch_distance < count)
-                    __builtin_prefetch(partition_cursors[partition_of(i + prefetch_distance)].pos, 1);
-                partition = partition_of(i);
-                Cursor & cursor = partition_cursors[partition];
-                if (cursor.remaining < bytes || takes_own_path(i)) [[unlikely]]
-                    break;
-                char * const at = cursor.pos;
-                cursor.pos += bytes;
-                cursor.remaining -= bytes;
-                ++cursor.records;
-                write(i, at);
-            }
-            if (i == count)
-                break;
-            if (takes_own_path(i))
-                own_path(i, partition);
-            else
-                write(i, append(partition, bytes));
-            ++i;
-        }
+        appendBatch(
+            0,
+            count,
+            prefetch_distance,
+            partition_of,
+            [bytes](size_t) ALWAYS_INLINE { return bytes; },
+            [&](size_t i, char * record, size_t) ALWAYS_INLINE { write(i, record); },
+            takes_own_path,
+            own_path);
     }
 
     /// Gives back the last record of the partition, of `bytes` bytes, so the next append to the partition

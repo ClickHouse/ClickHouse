@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <span>
@@ -181,6 +182,55 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     size_t key_bytes = 0;
     size_t record_bytes = 0;
 
+    /// Appends the records [begin, end) with `PartitionedRecordBuffer::appendBatch`, whose callbacks here capture copies.
+    /// `write_fields` writes what precedes the key and returns where the key goes. Returns false, and appends nothing,
+    /// when the state does not expose the buffers of the keys or the batch has a constant key.
+    const auto append_keys_and_packed_strings
+        = [&]<typename Record>(
+              [[maybe_unused]] const Record & format,
+              [[maybe_unused]] size_t begin,
+              [[maybe_unused]] size_t end,
+              [[maybe_unused]] const auto bytes_of,
+              [[maybe_unused]] const auto write_fields) ALWAYS_INLINE -> bool
+    {
+        if constexpr (!is_keys_and_packed_string<RecordKey>)
+            return false;
+        else
+        {
+            const auto key_buffers = local_find_state.tryGetKeyBuffers();
+            if (!key_buffers || keys_are_const)
+                return false;
+
+            const auto buffers = *key_buffers;
+            const Record record_format = format;
+            const AdaptivePartitionLayout record_layout = layout;
+            const UInt64 * const record_hashes = hashes;
+            const UInt64 * const record_key_sizes = staged_key_sizes;
+            const UInt32 * const record_rows = source_rows;
+            for (size_t i = begin; i < end; ++i)
+            {
+                key_bytes += record_format.keyBytes(record_key_sizes[i]);
+                record_bytes += bytes_of(record_format, i, record_key_sizes[i]);
+            }
+            partitions.appendBatch(
+                begin,
+                end,
+                adaptive_append_prefetch_distance,
+                [record_hashes, record_layout](size_t i) ALWAYS_INLINE { return record_layout.partitionOf(record_hashes[i]); },
+                [=](size_t i) ALWAYS_INLINE { return bytes_of(record_format, i, record_key_sizes[i]); },
+                [=](size_t i, char * record, size_t bytes) ALWAYS_INLINE
+                {
+                    const auto [keys, str] = buffers.getKeyParts(record_rows[i]);
+                    chassert(sizeof(keys) + str.size() == record_key_sizes[i]);
+                    record_format.writeKey(write_fields(record_format, i, record, record_hashes[i], record_key_sizes[i], bytes), keys, str);
+                    check_record(record_format, record, i, record_hashes[i], bytes);
+                },
+                [](size_t) ALWAYS_INLINE { return false; },
+                [](size_t, size_t) {});
+            return true;
+        }
+    };
+
     const auto append_key_records = [&]<typename Record, bool with_positions>(const Record & format, std::bool_constant<with_positions>) ALWAYS_INLINE
     {
         if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
@@ -246,6 +296,37 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             key_bytes += (total + extra_records) * format.keyBytes(0);
             record_bytes += (total + extra_records) * bytes;
             return;
+        }
+
+        if constexpr (is_keys_and_packed_string<RecordKey>)
+        {
+            /// A batch with a count past `max_count` takes the loop below, which splits the count.
+            const UInt32 * const counts = Record::with_count ? misses.getMultiplicities().data() : nullptr;
+            const auto count_of = [=](size_t i) ALWAYS_INLINE -> UInt32
+            {
+                if constexpr (Record::with_count)
+                    return counts[i];
+                else
+                    return 0;
+            };
+            const bool counts_fit = !Record::with_count
+                || std::all_of(counts, counts + total, [](UInt32 count) { return count <= Record::max_count; });
+            if (counts_fit
+                && append_keys_and_packed_strings(
+                    format,
+                    0,
+                    total,
+                    [=](const Record & record_format, size_t i, size_t key_size) ALWAYS_INLINE
+                    {
+                        return record_format.bytesForKey(key_size, count_of(i));
+                    },
+                    [=](const Record & record_format, size_t i, char * record, UInt64 hash, size_t key_size, size_t) ALWAYS_INLINE
+                    {
+                        if constexpr (with_positions)
+                            record_positions[i] = record;
+                        return record_format.writeHeader(record, hash, key_size, count_of(i));
+                    }))
+                return;
         }
 
         for (size_t i = 0; i < total; ++i)
@@ -326,7 +407,33 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             char ** const positions = record_positions ? record_positions + batch_begin : batch_positions.data();
             const size_t batch_end = std::min(total, batch_begin + batch_positions.size());
             size_t batch_diverged = 0;
-            for (size_t i = batch_begin; i < batch_end; ++i)
+
+            /// The gather below writes the fixed-size arguments. Other arguments and slot fields need the loop after this.
+            bool batch_appended = false;
+            [[maybe_unused]] char ** const batch_records = argument_rows.data();
+            if constexpr (is_keys_and_packed_string<RecordKey> && !Record::may_diverge)
+            {
+                if (argument_layout.variable_fields.empty())
+                    batch_appended = append_keys_and_packed_strings(
+                        format,
+                        batch_begin,
+                        batch_end,
+                        [](const Record & record_format, size_t, size_t key_size) ALWAYS_INLINE
+                        {
+                            return record_format.bytesFor(key_size, 0);
+                        },
+                        [=](const Record & record_format, size_t i, char * record, UInt64 hash, size_t key_size, size_t bytes) ALWAYS_INLINE
+                        {
+                            batch_records[i - batch_begin] = record;
+                            if constexpr (with_positions)
+                                record_positions[i] = record;
+                            if constexpr (Record::with_multiplicity)
+                                record_format.writeMultiplicity(record, batch_multiplicities ? batch_multiplicities[i] : 1);
+                            return record_format.writeHeader(record, hash, key_size, bytes);
+                        });
+            }
+
+            for (size_t i = batch_appended ? batch_end : batch_begin; i < batch_end; ++i)
             {
                 prefetch_append(i);
                 const UInt64 hash = hashes[i];

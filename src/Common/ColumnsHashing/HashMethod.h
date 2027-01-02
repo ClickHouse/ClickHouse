@@ -541,6 +541,29 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
         return {getFixedKeys(row), stringOfRow(row, stringPositionOf(row))};
     }
 
+    /// The packed fixed-width values of every row, null flags included, and the padded buffers of the strings.
+    struct KeyBuffers
+    {
+        const Keys * keys;
+        const IColumn::Offset * string_offsets;
+        const UInt8 * string_chars;
+
+        [[nodiscard]] ALWAYS_INLINE std::pair<Keys, std::string_view> getKeyParts(ssize_t row) const
+        {
+            const auto * data = reinterpret_cast<const char *>(string_chars + string_offsets[row - 1]);
+            return {keys[row], {data, string_offsets[row] - string_offsets[row - 1]}};
+        }
+    };
+
+    /// Returns nothing for a `LowCardinality(String)` key, whose rows are positions in its dictionary.
+    [[nodiscard]] std::optional<KeyBuffers> tryGetKeyBuffers() const
+        requires(!for_sub_range)
+    {
+        if (low_cardinality_strings)
+            return std::nullopt;
+        return KeyBuffers{column_keys ? column_keys : prepared_keys.data(), string_offsets, string_chars};
+    }
+
     ALWAYS_INLINE ArenaKeysAndPackedStringHolder<Keys> getKeyHolder(ssize_t row, Arena & pool) const
     {
         const Keys keys = getFixedKeys(row);
