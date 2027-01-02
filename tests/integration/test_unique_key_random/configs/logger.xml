@@ -1,0 +1,6 @@
+<clickhouse>
+    <logger>
+        <!-- At level `test` the queue of the async logger overflows, and it drops messages -->
+        <level>trace</level>
+    </logger>
+</clickhouse>
