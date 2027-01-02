@@ -1,0 +1,17 @@
+variant_a	1
+variant_a	2
+ILLEGAL_COLUMN
+variant_b	42
+variant_c	7	__default
+variant_d_policy	t_direct	__default
+variant_d_policy	t_disk	__default
+variant_d_policy	t_log	
+variant_d_rows	10	20	30
+variant_d_log_cold	31
+UNKNOWN_POLICY
+UNKNOWN_POLICY
+variant_e_custom_disk	1
+UNKNOWN_POLICY
+variant_f_extra	30
+variant_f_cfg	50
+variant_f_cfg_disks	['disk_extra']

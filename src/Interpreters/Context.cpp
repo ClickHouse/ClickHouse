@@ -9339,11 +9339,57 @@ DiskPtr Context::getOrCreateDisk(const String & name, DiskCreator creator) const
     return disk;
 }
 
+static StoragePolicyPtr createAndAddSingleDiskStoragePolicy(
+    const StoragePolicySelectorPtr & storage_policy_selector,
+    const String & disk_name,
+    DiskPtr disk,
+    std::lock_guard<std::mutex> & /* storage_policies_lock */)
+{
+    const std::string storage_policy_name = StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + disk_name;
+    auto volume = std::make_shared<SingleDiskVolume>("_volume_" + disk_name, std::move(disk));
+
+    static const auto move_factor_for_single_disk_volume = 0.0;
+    auto storage_policy = std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume);
+    /// Note: it is important to put storage policy into policy selector (and not recreate it on each call)
+    /// because in some places there are checks that storage policy pointers are the same from different tables.
+    /// (We can assume that tables with the same `disk` setting are on the same storage policy).
+    const_cast<StoragePolicySelector *>(storage_policy_selector.get())->add(storage_policy);
+    return storage_policy;
+}
+
+template <typename GetDiskSelector>
+static StoragePolicyPtr tryGetOrCreateSingleDiskStoragePolicy(
+    const StoragePolicySelectorPtr & policy_selector,
+    const String & name,
+    GetDiskSelector && get_disk_selector,
+    std::lock_guard<std::mutex> & storage_policies_lock)
+{
+    if (auto policy = policy_selector->tryGet(name))
+        return policy;
+
+    /// `getStoragePolicyFromDisk` registers an in-memory single-disk policy `__<disk>` in
+    /// `StoragePolicySelector`. If a table persisted `SETTINGS storage_policy = '__<disk>'`
+    /// and the server later restarts without a `disk = '<disk>'` table initializing it first,
+    /// lazily recreate the policy when `<disk>` is a configured (non-custom) disk.
+    constexpr std::string_view tmp_prefix = StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX;
+    if (name.starts_with(tmp_prefix) && name.size() > tmp_prefix.size())
+    {
+        const String disk_name = name.substr(tmp_prefix.size());
+        auto disk_selector = get_disk_selector();
+        if (auto disk = disk_selector->tryGet(disk_name); disk && !disk->isCustomDisk())
+            return createAndAddSingleDiskStoragePolicy(policy_selector, disk_name, std::move(disk), storage_policies_lock);
+    }
+
+    return nullptr;
+}
+
 StoragePolicyPtr Context::getStoragePolicy(const String & name) const
 {
     std::lock_guard lock(shared->storage_policies_mutex);
 
     auto policy_selector = getStoragePolicySelector(lock);
+    if (auto policy = tryGetOrCreateSingleDiskStoragePolicy(policy_selector, name, [&] { return getDiskSelector(lock); }, lock))
+        return policy;
 
     return policy_selector->get(name);
 }
@@ -9353,8 +9399,7 @@ StoragePolicyPtr Context::tryGetStoragePolicy(const String & name) const
     std::lock_guard lock(shared->storage_policies_mutex);
 
     auto policy_selector = getStoragePolicySelector(lock);
-
-    return policy_selector->tryGet(name);
+    return tryGetOrCreateSingleDiskStoragePolicy(policy_selector, name, [&] { return getDiskSelector(lock); }, lock);
 }
 
 StoragePolicyPtr Context::getStoragePolicyFromDisk(const String & disk_name) const
@@ -9363,23 +9408,12 @@ StoragePolicyPtr Context::getStoragePolicyFromDisk(const String & disk_name) con
 
     const std::string storage_policy_name = StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + disk_name;
     auto storage_policy_selector = getStoragePolicySelector(lock);
-    StoragePolicyPtr storage_policy = storage_policy_selector->tryGet(storage_policy_name);
+    if (auto storage_policy = storage_policy_selector->tryGet(storage_policy_name))
+        return storage_policy;
 
-    if (!storage_policy)
-    {
-        auto disk_selector = getDiskSelector(lock);
-        auto disk = disk_selector->get(disk_name);
-        auto volume = std::make_shared<SingleDiskVolume>("_volume_" + disk_name, disk);
-
-        static const auto move_factor_for_single_disk_volume = 0.0;
-        storage_policy = std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume);
-        const_cast<StoragePolicySelector *>(storage_policy_selector.get())->add(storage_policy);
-    }
-    /// Note: it is important to put storage policy into disk selector (and not recreate it on each call)
-    /// because in some places there are checks that storage policy pointers are the same from different tables.
-    /// (We can assume that tables with the same `disk` setting are on the same storage policy).
-
-    return storage_policy;
+    auto disk_selector = getDiskSelector(lock);
+    auto disk = disk_selector->get(disk_name);
+    return createAndAddSingleDiskStoragePolicy(storage_policy_selector, disk_name, std::move(disk), lock);
 }
 
 StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const
