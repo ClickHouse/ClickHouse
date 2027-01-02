@@ -404,21 +404,8 @@ class PortPoolManager:
 
     @classmethod
     def get_port(cls):
-        lock = FileLock(str(cls.LOCK_FILE))
-
-        try:
-            with lock.acquire(timeout=5):
-                return cls._allocate_port()
-        except Timeout:
-            # Force unlock if lock file is stale
-            print(f"[WARN] Lock timeout exceeded, removing {cls.LOCK_FILE}")
-            try:
-                os.remove(cls.LOCK_FILE)
-            except FileNotFoundError:
-                pass
-            # Retry once after force unlock
-            with lock:
-                return cls._allocate_port()
+        with FileLock(str(cls.LOCK_FILE)):
+            return cls._allocate_port()
 
     @classmethod
     def _allocate_port(cls):
