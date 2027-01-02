@@ -1,0 +1,7 @@
+42	42
+42	42
+Tuple(QBit(Int8, 8))
+Tuple(QBit(Int8, 8))	42
+42	Tuple(QBit(Int8, 8))
+String	3
+String	3	42
