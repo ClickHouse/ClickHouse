@@ -14,8 +14,9 @@ struct AdaptiveAggregationProducer;
 struct AdaptiveRowSelection;
 
 /// Combines the misses of all producers after each has combined runs and tried its partition tails.
-/// A sample estimates how often a shared lookup would save a record. Once enabled, the combiner
-/// measures actual savings and returns to sampling when too few lookups save a record.
+/// One sample estimates how often a shared lookup would save a record and whether to divide the
+/// table among groups of producers. Once enabled, the combiner measures actual savings across
+/// all groups and returns to sampling when too few lookups save a record.
 ///
 /// Sampling leaves the partition tails intact. Once the table filters a batch, the producer gives
 /// up its mutable tails. It can no longer replace a record or change a count that the shared table
@@ -62,7 +63,7 @@ public:
     }
 
     /// Makes the counts of the written records available to other producers.
-    void publish(const PendingCounts & batch, std::span<char * const> positions, size_t count_offset);
+    void publish(const AdaptiveAggregationProducer & producer, std::span<char * const> positions, size_t count_offset);
 
     /// Applies outstanding counts and forgets all record positions. The caller does this before
     /// reading or freeing any of the producers' records.
@@ -85,8 +86,8 @@ private:
         bool simple_count,
         DirectInput direct);
 
-    /// The caller holds the exclusive lock, so all producers have stopped using this table.
-    void discardTable();
+    /// The caller holds the exclusive lock, so all producers have stopped using these tables.
+    void discardGeneration();
 
     const size_t producers;
     const size_t spill_share;

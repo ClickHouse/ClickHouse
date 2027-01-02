@@ -102,7 +102,7 @@ namespace
         if (track_tails)
             tails->recordsWritten(format, positions);
         else if constexpr (requires { format.multiplicityOffset(); })
-            producer.session->combiner.publish(producer.pending_counts, positions, format.multiplicityOffset());
+            producer.session->combiner.publish(producer, positions, format.multiplicityOffset());
         else
             UNREACHABLE();
     }

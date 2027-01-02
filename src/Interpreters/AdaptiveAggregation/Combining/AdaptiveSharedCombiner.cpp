@@ -1,5 +1,6 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveSharedCombiner.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <mutex>
@@ -8,6 +9,8 @@
 #include <span>
 #include <string_view>
 
+#include <Common/CacheLine.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
@@ -20,6 +23,7 @@ namespace ProfileEvents
     extern const Event AdaptiveAggregationCombinedRows;
     extern const Event AdaptiveAggregationSharedCombinerSavedRecords;
     extern const Event AdaptiveAggregationSharedCombinerActivations;
+    extern const Event AdaptiveAggregationSharedCombinerPartitionedActivations;
     extern const Event AdaptiveAggregationSharedCombinerDeactivations;
 }
 
@@ -105,13 +109,14 @@ struct Reduction
     size_t inserted = 0;
     size_t measured_records = 0;
     size_t record_bytes = 0;
+    size_t scattered_updates = 0;
     KeyRange range{};
 };
 
 }
 
-/// The producers share a table and its measurement window for one generation. A sample probes
-/// digests for a fraction of the keys. An active generation filters records by exact matches.
+/// All producers share one sample and measurement window. An active generation can divide
+/// the slots among groups of producers. Each group filters records by exact matches.
 struct AdaptiveSharedCombiner::Generation
 {
     using Ordering = AdaptiveMissOrdering;
@@ -121,22 +126,31 @@ struct AdaptiveSharedCombiner::Generation
     /// The sample always hashes digests. Only an active table can index the keys by offset.
     explicit Generation(const Layout & shape)
         : sampling(true)
-        , table(
-              Layout{
-                  .capacity = shape.capacity / AdaptiveMissBatch::key_sample_rate,
-                  .width = sizeof(UInt64),
-                  .groups = shape.groups,
-                  .counts = false,
-                  .compares = false,
-              },
-              {})
     {
+        tables.emplace_back(
+            Layout{
+                .capacity = shape.capacity / AdaptiveMissBatch::key_sample_rate,
+                .width = sizeof(UInt64),
+                .groups = shape.groups,
+                .counts = false,
+                .compares = false,
+            },
+            KeyRange{});
     }
 
-    Generation(const Layout & shape, const KeyRange & range)
+    Generation(Layout shape, const KeyRange & range, size_t num_tables)
         : sampling(false)
-        , table(shape, range)
     {
+        chassert(std::has_single_bit(num_tables));
+        shape.capacity /= num_tables;
+        for (size_t i = 0; i < num_tables; ++i)
+            tables.emplace_back(shape, range);
+    }
+
+    /// A producer must publish counts to the same table it probed, even if it changes threads.
+    AdaptiveSharedTable & tableFor(const AdaptiveAggregationProducer & producer)
+    {
+        return tables[producer.index & (tables.size() - 1)];
     }
 
     enum class Admission : UInt8
@@ -156,7 +170,7 @@ struct AdaptiveSharedCombiner::Generation
             const auto & column = producer.ordering_ranks[group.column];
             const auto row = producer.misses.slotRow(g, record);
             const auto rank = column.rankAt(row);
-            better |= table.improveRank(slot, g, group.complemented ? ~rank : rank);
+            better |= tables.front().improveRank(slot, g, group.complemented ? ~rank : rank);
         }
         return better;
     }
@@ -171,12 +185,20 @@ struct AdaptiveSharedCombiner::Generation
         const auto & misses = producer.misses;
         Reduction result;
         bool require_repeat = mode == Admission::OnRepeat;
+
+        const auto key_at = [&](size_t i) -> UInt64
+        {
+            const char * key = misses.getKeys().data() + shape.width * i;
+            return shape.width == sizeof(UInt64) ? unalignedLoad<UInt64>(key) : unalignedLoad<UInt32>(key);
+        };
+
         misses.forEachSampledRecord([&](size_t i, UInt64 hash)
         {
             /// The sample fixes the low bits of the routing hash. Mix them again but keep all
             /// argument tuples of a key in the same probe sequence, as in the active table.
             const UInt64 home = intHash64(hash);
             UInt64 identity = home;
+            bool scattered = false;
             if (shape.compares)
             {
                 SipHash digest;
@@ -187,13 +209,21 @@ struct AdaptiveSharedCombiner::Generation
             }
             else if (!shape.needsKeyBytes())
             {
-                const char * key = misses.getKeys().data() + shape.width * i;
-                const UInt64 value = shape.width == sizeof(UInt64) ? unalignedLoad<UInt64>(key) : unalignedLoad<UInt32>(key);
+                const UInt64 value = key_at(i);
                 result.range.extend({value, value});
                 require_repeat |= !result.range.fits(shape.capacity);
+
+                /// Compare with the preceding record in the batch. Sampled keys alone would
+                /// look scattered even in sorted input. A gap of a cache line in keys separates
+                /// even the one-byte counters of a dense table.
+                if (i && !require_repeat)
+                {
+                    const UInt64 previous = key_at(i - 1);
+                    scattered = std::max(value, previous) - std::min(value, previous) >= CH_CACHE_LINE_SIZE;
+                }
             }
 
-            const auto lookup = table.findOrInsert<Storage::Word>(home, identity, require_repeat);
+            const auto lookup = tables.front().findOrInsert<Storage::Word>(home, identity, require_repeat);
             ++result.records;
             result.misses += !lookup.found;
             if (lookup.slot != skip)
@@ -201,6 +231,12 @@ struct AdaptiveSharedCombiner::Generation
                 result.inserted += !lookup.found;
                 const bool better = shape.groups && improvesSample(producer, *selection, lookup.slot, i);
                 result.saved += lookup.found && !better;
+
+                /// The sample stores no counts. A repeat can only add to a record that
+                /// already represents at least one row.
+                const bool can_add_count = shape.counts
+                    && (!misses.hasMultiplicities() || stagedMultiplicityTakes(1, misses.getMultiplicities()[i]));
+                result.scattered_updates += scattered && lookup.found && (can_add_count || better);
             }
         });
 
@@ -215,8 +251,12 @@ struct AdaptiveSharedCombiner::Generation
     }
 
     template <Storage layout, typename Key, bool counts, Ordering ordering, bool direct = false>
-    Reduction filter(
-        AdaptiveAggregationProducer & producer, const Layout & shape, const AdaptiveRowSelection * selection, DirectInput input = {})
+    static Reduction filter(
+        AdaptiveSharedTable & table,
+        AdaptiveAggregationProducer & producer,
+        const Layout & shape,
+        const AdaptiveRowSelection * selection,
+        DirectInput input = {})
     {
         constexpr bool indirect = layout == Storage::Indirect;
         constexpr bool orders = ordering != Ordering::none;
@@ -345,6 +385,7 @@ struct AdaptiveSharedCombiner::Generation
     Reduction combine(
         AdaptiveAggregationProducer & producer, const Layout & shape, const AdaptiveRowSelection * selection, DirectInput input)
     {
+        auto & table = tableFor(producer);
         const auto storage = table.storage;
         const auto run = [&]<Storage layout, typename Key = void>()
         {
@@ -352,15 +393,15 @@ struct AdaptiveSharedCombiner::Generation
             {
                 if constexpr (!std::is_void_v<Key>)
                     if (input.keys)
-                        return filter<layout, Key, counts, Ordering::none, true>(producer, shape, nullptr, input);
+                        return filter<layout, Key, counts, Ordering::none, true>(table, producer, shape, nullptr, input);
                 switch (shape.groups)
                 {
                     case 0:
-                        return filter<layout, Key, counts, Ordering::none>(producer, shape, selection);
+                        return filter<layout, Key, counts, Ordering::none>(table, producer, shape, selection);
                     case 1:
-                        return filter<layout, Key, counts, Ordering::one>(producer, shape, selection);
+                        return filter<layout, Key, counts, Ordering::one>(table, producer, shape, selection);
                     default:
-                        return filter<layout, Key, counts, Ordering::several>(producer, shape, selection);
+                        return filter<layout, Key, counts, Ordering::several>(table, producer, shape, selection);
                 }
             };
             if (shape.counts)
@@ -378,8 +419,8 @@ struct AdaptiveSharedCombiner::Generation
             if (storage == Storage::PackedCount)
             {
                 if (input.keys)
-                    return filter<Storage::PackedCount, Key, true, Ordering::none, true>(producer, shape, nullptr, input);
-                return filter<Storage::PackedCount, Key, true, Ordering::none>(producer, shape, selection);
+                    return filter<Storage::PackedCount, Key, true, Ordering::none, true>(table, producer, shape, nullptr, input);
+                return filter<Storage::PackedCount, Key, true, Ordering::none>(table, producer, shape, selection);
             }
             return run.template operator()<Storage::Word, Key>();
         };
@@ -398,11 +439,32 @@ struct AdaptiveSharedCombiner::Generation
 
     static constexpr size_t records_per_producer = 65536;
 
+    /// Start with one table. Splitting reduces contention when at least half the records
+    /// would update counts or ranks at scattered offsets. Each group needs at least two
+    /// producers and room for the same key range. Each extra group can stage its own first
+    /// records and rank improvements. Limit those duplicates to one per unused sample slot.
+    size_t chooseTableCount(const Layout & shape, size_t producer_count) const
+    {
+        if (2 * window.scattered_updates < window.records)
+            return 1;
+
+        const size_t retained = window.records - window.saved;
+        const size_t spare_slots = tables.front().capacity - window.inserted;
+        size_t num_tables = 1;
+        for (size_t next = 2; next <= producer_count / 2; next *= 2)
+        {
+            if (!window.range.fits(shape.capacity / next) || (next - 1) * retained > spare_slots)
+                break;
+            num_tables = next;
+        }
+        return num_tables;
+    }
+
     /// Runs under the window lock. The sample models the admission rule of the active table.
     /// Keys that need a separate byte comparison still have to fit at half occupancy.
     Action evaluateSample(const Layout & shape, size_t producer_count)
     {
-        const bool fits = window.misses <= table.capacity / 2;
+        const bool fits = window.misses <= tables.front().capacity / 2;
         const bool needs_bytes = shape.needsKeyBytes();
         if (needs_bytes)
         {
@@ -416,7 +478,7 @@ struct AdaptiveSharedCombiner::Generation
         /// per producer on average. Count all records so one sampled hot key cannot end the window.
         const size_t deadline = std::max(4 * (fits ? shape.capacity : max_cells), producer_count * records_per_producer);
         const bool early = !needs_bytes && seen >= shape.capacity && batches >= 2 * producer_count;
-        if (window.records >= table.capacity && (early || seen >= deadline))
+        if (window.records >= tables.front().capacity && (early || seen >= deadline))
         {
             /// Require two saved records for each record the sample would keep. The active table
             /// starts empty, so allow one more record to fill each slot the sample used.
@@ -457,6 +519,7 @@ struct AdaptiveSharedCombiner::Generation
             window.inserted += part.inserted;
             window.measured_records += part.measured_records;
             window.record_bytes += part.record_bytes;
+            window.scattered_updates += part.scattered_updates;
             seen += records;
             ++batches;
             const auto action = evaluateSample(shape, producer_count);
@@ -466,7 +529,7 @@ struct AdaptiveSharedCombiner::Generation
 
         /// Keep the table while it saves at least one record in four. Otherwise a fresh sample
         /// can find a new set of repeating keys.
-        if (window.records < std::max(2 * table.capacity, producer_count * 2 * records_per_producer))
+        if (window.records < std::max(2 * shape.capacity, producer_count * 2 * records_per_producer))
             return Action::Keep;
         const bool useful = window.saved * 4 >= window.records;
         window = {};
@@ -475,7 +538,7 @@ struct AdaptiveSharedCombiner::Generation
     }
 
     const bool sampling;
-    AdaptiveSharedTable table;
+    DequeWithMemoryTracking<AdaptiveSharedTable> tables;
     std::mutex window_mutex;
     Reduction window;
     std::atomic<Admission> admission{Admission::Immediate};
@@ -546,10 +609,15 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
         {
             const bool enable = action == Generation::Action::Enable;
             const auto range = state->window.range;
-            discardTable();
-            state = enable ? std::make_unique<Generation>(shape, range) : std::make_unique<Generation>(shape);
+            const size_t num_tables = enable ? state->chooseTableCount(shape, producers) : 1;
+            discardGeneration();
+            state = enable ? std::make_unique<Generation>(shape, range, num_tables) : std::make_unique<Generation>(shape);
             if (enable)
+            {
                 ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerActivations);
+                if (num_tables > 1)
+                    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerPartitionedActivations);
+            }
             else if (!sampling)
                 ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerDeactivations);
         }
@@ -562,22 +630,25 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
     return Result::PublishCounts;
 }
 
-void AdaptiveSharedCombiner::publish(const PendingCounts & batch, std::span<char * const> positions, size_t offset)
+void AdaptiveSharedCombiner::publish(const AdaptiveAggregationProducer & producer, std::span<char * const> positions, size_t offset)
 {
+    const auto & batch = producer.pending_counts;
     chassert(positions.size() <= batch.slots.size());
     std::shared_lock lock(mutex);
     if (batch.generation != generation)
         return;
+    auto & table = state->tableFor(producer);
     for (size_t i = 0; i < positions.size(); ++i)
     {
         if (const auto slot = batch.slots[i]; slot != AdaptiveSharedTable::skip)
-            state->table.publish(slot, positions[i] + offset);
+            table.publish(slot, positions[i] + offset);
     }
 }
 
-void AdaptiveSharedCombiner::discardTable()
+void AdaptiveSharedCombiner::discardGeneration()
 {
-    state->table.flush();
+    for (auto & table : state->tables)
+        table.flush();
     state.reset();
     ++generation;
 }
@@ -586,7 +657,7 @@ void AdaptiveSharedCombiner::reset()
 {
     std::lock_guard lock(mutex);
     if (state)
-        discardTable();
+        discardGeneration();
 }
 
 }
