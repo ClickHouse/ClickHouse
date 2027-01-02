@@ -1637,7 +1637,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 && join_operator.kind == JoinKind::Inner && join_operator.strictness == JoinStrictness::All)
             {
                 /// Even if every pair matches, an inner join produces at most the Cartesian product.
-                UInt64 product;
+                UInt64 product = 0;
                 if (!common::mulOverflow(*left_bound.upper_bound, *right_bound.upper_bound, product))
                     joined_bound.upper_bound = product;
 
