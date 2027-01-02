@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <Common/ErrorCodes.h>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -425,6 +426,7 @@ void TCPHandler::runImpl()
             session->makeSessionContext();
 
         sendHello();
+        hello_sent = true;
 
         if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_ADDENDUM)
             receiveAddendum();
@@ -1128,7 +1130,7 @@ void TCPHandler::runImpl()
             if (query_state)
                 query_state->io.onException();
             exception = std::make_unique<DB::Exception>(Exception::CreateFromSTDTag{}, e);
-            sendException(*exception, send_exception_with_stack_trace);
+            sendException(*exception, send_exception_with_stack_trace, query_state.get());
             std::abort();
         }
 #endif
@@ -1196,7 +1198,7 @@ void TCPHandler::runImpl()
                 try
                 {
                     std::lock_guard lock(*callback_mutex);
-                    sendException(*exception, send_exception_with_stack_trace);
+                    sendException(*exception, send_exception_with_stack_trace, query_state.get());
                 }
                 catch (...) // NOLINT(bugprone-empty-catch)
                 {
@@ -1267,7 +1269,7 @@ void TCPHandler::runImpl()
                     out->sync();
                 }
                 else
-                    sendException(*exception, send_exception_with_stack_trace);
+                    sendException(*exception, send_exception_with_stack_trace, query_state.get());
             }
             catch (...)
             {
@@ -3582,13 +3584,29 @@ void TCPHandler::sendTableColumns(QueryState & state, const ColumnsDescription &
 }
 
 
-void TCPHandler::sendException(const Exception & e, bool with_stack_trace)
+void TCPHandler::sendException(const Exception & e, bool with_stack_trace, const QueryState * state)
 {
     if (out->isCanceled())
         return;
 
     writeVarUInt(Protocol::Server::Exception, *out);
     writeException(e, *out, with_stack_trace);
+    if (hello_sent && client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_EXCEPTION_QUERY_INFO)
+    {
+        /// The query context gets its query id (the one from the `Query` packet, or a generated one if it is empty)
+        /// only after the settings of the packet are applied. If they fail, report the id that the client sent.
+        String query_id;
+        if (state)
+        {
+            if (state->query_context)
+                query_id = state->query_context->getCurrentQueryId();
+            if (query_id.empty())
+                query_id = state->query_id;
+        }
+
+        writeStringBinary(ErrorCodes::getName(e.code()), *out);
+        writeStringBinary(query_id, *out);
+    }
 
     out->finishChunk();
     out->sync();
