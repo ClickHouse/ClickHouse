@@ -565,6 +565,9 @@ public:
 
     bool canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const override;
 
+    /// Unfiltered rows of a single file, if already cached, e.g. by `Parquet` schema inference.
+    std::optional<UInt64> getCachedFileRows() const;
+
     ReadFromFile(
         const Names & column_names_,
         const SelectQueryInfo & query_info_,
