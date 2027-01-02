@@ -1,0 +1,8 @@
+['a','b']	Array(String)	[NULL,'x']	Array(Nullable(String))
+['a']	1	['x']	1
+[{'b':['c']}]	Array(Map(String, Array(String)))
+mapKeys	1
+mapKeys, Nullable	1
+mapValues	1
+formatDateTime	1
+mapContainsKeyLike	1

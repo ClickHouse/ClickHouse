@@ -29,6 +29,8 @@
     <query>SELECT sum(length(mapExtractKeyLike(map_key_lc, 'k1%'))) FROM perf_nested_lc_functions</query>
     <query>SELECT sum(toUInt64(mapContainsValueLike(map_value_lc, 'v1%'))) FROM perf_nested_lc_functions</query>
     <query>SELECT sum(length(mapExtractValueLike(map_value_lc, 'v1%'))) FROM perf_nested_lc_functions</query>
+    <query>SELECT sum(length(mapKeys(map_value_lc))) FROM perf_nested_lc_functions SETTINGS optimize_functions_to_subcolumns = 0</query>
+    <query>SELECT sum(length(mapValues(map_key_lc))) FROM perf_nested_lc_functions SETTINGS optimize_functions_to_subcolumns = 0</query>
 
     <drop_query>DROP TABLE IF EXISTS perf_nested_lc_functions</drop_query>
 </test>
