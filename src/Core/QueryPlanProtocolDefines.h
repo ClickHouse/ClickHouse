@@ -151,6 +151,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
 /// key. Release 26.12 is at version 23 and knows only version 0 of `Filter`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 3 of `Aggregating`, which carries the collation of each key
+/// that the `GROUP BY` top-K ranks. Below it, a top-K with a collated key is not sent.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K_COLLATION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `enable_amac_in_hash_join` plan setting. Older plans use
 /// ordinary hash join lookups.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;

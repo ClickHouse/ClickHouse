@@ -452,6 +452,9 @@ void hashAggregation(const AggregationDescription & description, const Aggregati
         hash.update(description.top_k->nulls_directions.size());
         for (int nulls_direction : description.top_k->nulls_directions)
             hash.update(nulls_direction);
+        if (description.top_k->hasCollators())
+            for (const auto & collator : description.top_k->collators)
+                hashString(collator ? collator->getLocale() : String{}, hash);
         hash.update(hints.top_k_threshold_tracker != nullptr);
     }
 

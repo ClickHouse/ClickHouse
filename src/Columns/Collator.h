@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 
@@ -9,6 +10,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 struct UCollator;
+struct CollationRanks;
 
 /// Represents available locales for collations.
 class AvailableCollationLocales : private boost::noncopyable
@@ -46,6 +48,16 @@ public:
 
     int compare(const char * str1, size_t length1, const char * str2, size_t length2) const;
 
+    /// An ASCII primary rank of zero cannot decide an order. A matching non-ASCII byte can be
+    /// skipped unless it might start a rule that changes the interpretation of a later ASCII byte.
+    struct PrefixRanks
+    {
+        std::array<unsigned char, 256> primary{};
+        std::array<bool, 256> starts_context{};
+    };
+
+    [[nodiscard]] const PrefixRanks & getPrefixRanks() const;
+
     [[nodiscard]] const std::string & getLocale() const;
 
     bool operator==(const Collator & other) const { return this->getLocale() == other.getLocale(); }
@@ -53,4 +65,6 @@ public:
 private:
     std::string locale;
     UCollator * collator;
+    /// Shared by the collators of the same locale, see `compare`.
+    const CollationRanks * ranks = nullptr;
 };

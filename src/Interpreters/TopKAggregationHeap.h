@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <base/defines.h>
@@ -28,6 +29,9 @@ namespace DB
 
 class ITopKThresholdTracker;
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
+struct TopKRejectedKeyCache;
+class ColumnLowCardinality;
+class ColumnString;
 
 /** The tightest skip boundary any aggregation thread has published, shared by all
   * per-thread top-K sets of one `Aggregator`. A set at capacity K with boundary B proves
@@ -71,11 +75,12 @@ struct TopKAggregationHeapBase
     bool frozen = false;                    /// abandoned at runtime; aggregation proceeds as if the optimization were off
     std::vector<AggregateDataPtr> free_states;  /// state slots of pruned groups, reused by later inserts (arena memory is never returned)
 
-    TopKAggregationHeapBase() = default;
+    TopKAggregationHeapBase();
+    ~TopKAggregationHeapBase();
     TopKAggregationHeapBase(const TopKAggregationHeapBase &) = delete;
     TopKAggregationHeapBase & operator=(const TopKAggregationHeapBase &) = delete;
-    TopKAggregationHeapBase(TopKAggregationHeapBase &&) noexcept = default;
-    TopKAggregationHeapBase & operator=(TopKAggregationHeapBase &&) noexcept = default;
+    TopKAggregationHeapBase(TopKAggregationHeapBase &&) noexcept;
+    TopKAggregationHeapBase & operator=(TopKAggregationHeapBase &&) noexcept;
 
     [[nodiscard]] size_t size() const { return heap_indices.size(); }
 
@@ -87,6 +92,8 @@ struct TopKAggregationHeapBase
         skipped_rows += skipped;
         if (boundary_changed)
             publishBoundary();
+        if (rejected_keys) [[unlikely]]
+            advanceRejectedKeys(observed);
     }
 
     [[nodiscard]] bool everRejected() const { return skipped_rows > 0 || evicted_keys > 0; }
@@ -132,6 +139,19 @@ struct TopKAggregationHeapBase
         return skip_bitmap_stale && hasBoundary() && recheckRow(row);
     }
 
+    /// `startBatch` for a loop that visits every dictionary position of a single collated `LowCardinality(String)` key once,
+    /// at its first row. Returns a byte per dictionary entry, set when the boundary rejects the entry, or null when the
+    /// heap does not decide this batch by entry; then the loop uses `startBatch`.
+    const UInt8 * startBatchByEntry(const ColumnRawPtrs & key_columns, size_t begin, size_t end);
+
+    /// `shouldSkip` for a batch started by `startBatchByEntry`, for the first row of a dictionary entry.
+    [[nodiscard]] ALWAYS_INLINE bool shouldSkipEntry(const UInt8 * entries, size_t entry, size_t row)
+    {
+        if (entries[entry])
+            return true;
+        return skip_bitmap_stale && hasBoundary() && recheckRow(row);
+    }
+
 protected:
     static constexpr size_t invalid_row = static_cast<size_t>(-1);
 
@@ -154,8 +174,11 @@ protected:
     bool publish_pending = false;           /// a trim tightened the local boundary since the last exchange
 
     /// Ranking configuration.
+    bool has_collators = false;             /// some entry of `collators` is set
     std::vector<int> directions;            /// per ranked column: +1/-1 for ASC/DESC
     std::vector<int> nulls_directions;      /// per ranked column: NULLs/NaNs placement for `compareAt`/`CompareHelper`
+    std::vector<std::shared_ptr<Collator>> collators;  /// per ranked column, null without `COLLATE`
+    mutable std::unique_ptr<TopKRejectedKeyCache> rejected_keys;   /// only for a single collated `String` or `Nullable(String)` key
     TypeIndex typed_key_type = TypeIndex::Nothing;  /// single numeric key type for the inlined fast paths; `Nothing` means the virtual `compareAt` path
 
     std::vector<size_t> low_cardinality_columns;    /// positions of `ColumnLowCardinality` heap columns, for dictionary compaction after a trim
@@ -178,6 +201,10 @@ protected:
 
     /// Scratch buffers; members only to avoid per-batch/per-trim allocation.
     std::vector<UInt8> skip_bitmap;         /// per-row skip decisions of the current batch
+    VectorWithMemoryTracking<UInt8> entry_rejected; /// per dictionary entry of a `LowCardinality` batch column: whether the boundary rejects it
+    bool entries_reusable = false;          /// `entry_rejected` holds the decisions for the shared dictionary and boundary below
+    UInt128 entries_dictionary_hash{};
+    StringWithMemoryTracking entries_boundary;
     bool skip_bitmap_stale = false;         /// the boundary moved since the bitmap was filled, or there was none
     bool skip_bitmap_filled = false;        /// the bitmap of the current batch was compared with a boundary
     size_t batch_end = 0;                   /// the end of the current batch
@@ -198,6 +225,7 @@ protected:
         size_t query_k,
         const VectorWithMemoryTracking<int> & dirs,
         const VectorWithMemoryTracking<int> & null_dirs,
+        const VectorWithMemoryTracking<std::shared_ptr<Collator>> & cols,
         UInt64 observation_rows);
 
     void freezeBase();
@@ -347,13 +375,19 @@ private:
 
     void setK(size_t query_k);
 
-    void init(const IColumn & source_column, size_t query_k, int direction, int nulls_direction);
+    void init(
+        const IColumn & source_column,
+        size_t query_k,
+        int direction,
+        int nulls_direction,
+        const VectorWithMemoryTracking<std::shared_ptr<Collator>> & cols);
 
     void init(
         const ColumnRawPtrs & source_columns,
         size_t query_k,
         const VectorWithMemoryTracking<int> & dirs,
-        const VectorWithMemoryTracking<int> & null_dirs);
+        const VectorWithMemoryTracking<int> & null_dirs,
+        const VectorWithMemoryTracking<std::shared_ptr<Collator>> & cols);
 
     void findLowCardinalityColumns();
 
@@ -378,16 +412,39 @@ private:
     /// Marks the rows from `begin` to `end` that rank below the boundary.
     void fillSkipBitmap(size_t begin, size_t end);
 
+    /// `fillSkipBitmap` for a single collated `String` key, also inside `Nullable` or `LowCardinality`, through the
+    /// collator's primary ranks. Returns false and marks nothing for other keys and for a NULL boundary.
+    bool fillSkipBitmapRanked(size_t begin, size_t end);
+
+    /// Decides every dictionary entry of the `LowCardinality` batch column against the boundary, which is not NULL, into
+    /// `entry_rejected`. Batches that share a dictionary (the blocks of a wide part) reuse the decisions until the boundary moves.
+    const UInt8 * decideEntries(const ColumnLowCardinality & column, const ColumnString & strings);
+
     /// Compares the row with the boundary key.
     [[nodiscard, gnu::hot]] bool aboveBoundary(size_t row) const;
 
     /// `aboveBoundary` for the keys that are not numeric; out of line, so the numeric path needs no stack frame.
     [[nodiscard]] NO_INLINE bool aboveBoundaryGeneric(size_t row) const;
 
+    /// `aboveBoundary` for a collated key; a single `String` or `Nullable(String)` key goes through `rejected_keys`.
+    [[nodiscard]] bool aboveBoundaryCollated(size_t row) const;
+
+    template <bool with_collation>
+    [[nodiscard]] bool aboveBoundaryImpl(size_t row) const;
+
+    void advanceRejectedKeys(UInt64 rows);
+
     [[nodiscard]] int compareHeapRowsComposite(size_t a, size_t b) const;
 
+    /// `with_collation = false` is valid only without `has_collators`.
+    template <bool with_collation = true>
     [[nodiscard]] int compareColumns(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row, size_t column_index) const
     {
+        if constexpr (with_collation)
+        {
+            if (const auto & collator = collators[column_index])
+                return lhs.compareAtWithCollation(lhs_row, rhs_row, rhs, nulls_directions[column_index], *collator);
+        }
         return lhs.compareAt(lhs_row, rhs_row, rhs, nulls_directions[column_index]);
     }
 };
@@ -415,6 +472,7 @@ struct TopKAggregationHeap : public TopKAggregationHeapBase
         size_t query_k,
         const VectorWithMemoryTracking<int> & dirs,
         const VectorWithMemoryTracking<int> & null_dirs,
+        const VectorWithMemoryTracking<std::shared_ptr<Collator>> & cols,
         UInt64 observation_rows,
         SharedTopKBoundary * shared,
         TopKThresholdTrackerPtr tracker)
@@ -425,7 +483,7 @@ struct TopKAggregationHeap : public TopKAggregationHeapBase
         shared_boundary = shared;
 
         const size_t reserve_hint
-            = initBase(key_columns, heap_key_count, total_group_by_keys, query_k, dirs, null_dirs, observation_rows);
+            = initBase(key_columns, heap_key_count, total_group_by_keys, query_k, dirs, null_dirs, cols, observation_rows);
         threshold_tracker = std::move(tracker);
 
         hash_table_keys.clear();

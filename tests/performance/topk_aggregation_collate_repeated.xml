@@ -1,0 +1,22 @@
+<test>
+    <!-- Keep generation out of the timed queries and preserve the order of the input blocks. -->
+    <create_query>CREATE TABLE topk_collate_repeated (s String, a String, b String) ENGINE = Memory</create_query>
+    <fill_query>
+        INSERT INTO topk_collate_repeated
+        SELECT concat('д', toString(number % 100000)),
+               concat('д', leftPad(toString(greatest(50000 - toInt64(number), 1)), 5, '0')),
+               'x'
+        FROM numbers(20000000)
+        SETTINGS max_threads = 1, max_block_size = 8192, max_insert_threads = 1
+    </fill_query>
+
+    <!-- The 100K rejected and retained keys repeat well beyond the capacity of the rejected-key cache. -->
+    <query>SELECT s, count() FROM topk_collate_repeated GROUP BY s ORDER BY s COLLATE 'ru' LIMIT 10 SETTINGS max_threads = 1, collect_hash_table_stats_during_aggregation = 0 FORMAT Null</query>
+    <query>SELECT s, count() FROM topk_collate_repeated GROUP BY s ORDER BY s COLLATE 'ru' LIMIT 10 SETTINGS max_threads = 1, collect_hash_table_stats_during_aggregation = 0, enable_group_by_top_k_optimization = 0 FORMAT Null</query>
+
+    <!-- 50K improving keys cause evictions before the best retained key repeats. -->
+    <query>SELECT a, b, count() FROM topk_collate_repeated GROUP BY a, b ORDER BY a COLLATE 'ru', b LIMIT 10 SETTINGS max_threads = 1, collect_hash_table_stats_during_aggregation = 0 FORMAT Null</query>
+    <query>SELECT a, b, count() FROM topk_collate_repeated GROUP BY a, b ORDER BY a COLLATE 'ru', b LIMIT 10 SETTINGS max_threads = 1, collect_hash_table_stats_during_aggregation = 0, enable_group_by_top_k_optimization = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS topk_collate_repeated</drop_query>
+</test>
