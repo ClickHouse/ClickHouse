@@ -52,7 +52,8 @@ public:
         ContextMutablePtr context_,
         const String & date_column_name,
         const MergingParams & merging_params_,
-        std::unique_ptr<MergeTreeSettings> settings_);
+        std::unique_ptr<MergeTreeSettings> settings_,
+        const QueryStatusPtr & query_status = nullptr);
 
     void startup() override;
     void flushAndPrepareForShutdown() override;

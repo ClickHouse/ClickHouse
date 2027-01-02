@@ -98,6 +98,9 @@ enum class MergeTreePartMinMaxIndexColumns : uint64_t;
 class MarkCache;
 using MarkCachePtr = std::shared_ptr<MarkCache>;
 
+class QueryStatus;
+using QueryStatusPtr = std::shared_ptr<QueryStatus>;
+
 /// Throws if an index or primary-key expression list contains a duplicate sub-expression (unless allow_suspicious_indices)
 void checkSuspiciousIndices(const ASTFunction * index_function);
 
@@ -828,7 +831,9 @@ public:
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
     /// Returns the broken parts of rolled back transactions: the caller removes them, after their deduplication entries.
-    MutableDataPartsVector loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts);
+    /// Throws when the query of `query_status` (can be null) is cancelled.
+    MutableDataPartsVector loadDataParts(
+        bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts, const QueryStatusPtr & query_status);
 
     /// Check the set of data parts on disk and load if needed, assuming the data on disk can change under the hood.
     /// This method allows read-only replicas of tables on a shared storage.
@@ -2583,7 +2588,7 @@ protected:
         /// Builds a tree from the list of part infos.
         /// @param relative_data_path - path to the table data directory on disks,
         ///   used to check for transaction metadata when parts intersect.
-        static PartLoadingTree build(PartLoadingInfos nodes, const String & relative_data_path);
+        static PartLoadingTree build(PartLoadingInfos nodes, const String & relative_data_path, const QueryStatusPtr & query_status);
 
         /// Traverses a tree and call @func on each node.
         /// If recursive is false traverses only the top level.
@@ -2669,7 +2674,7 @@ protected:
         DataPartsLock & lock,
         DataPartsVector * out_covered_parts);
 
-    std::vector<LoadPartResult> loadDataPartsFromDisk(PartLoadingTreeNodes & parts_to_load);
+    std::vector<LoadPartResult> loadDataPartsFromDisk(PartLoadingTreeNodes & parts_to_load, const QueryStatusPtr & query_status);
 
     struct LightweightUpdateResult
     {

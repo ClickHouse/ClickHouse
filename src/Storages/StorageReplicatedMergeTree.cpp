@@ -621,7 +621,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
         }
     }
 
-    loadDataParts(skip_sanity_checks, expected_parts_on_this_replica);
+    loadDataParts(skip_sanity_checks, expected_parts_on_this_replica, create_query_zookeeper_retries_info_.query_status);
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 
     if (expectsExistingState(mode))
