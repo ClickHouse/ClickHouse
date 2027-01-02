@@ -72,6 +72,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_json_lazy_type_hints;
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
     extern const SettingsBool allow_default_expressions_that_always_fail;
@@ -199,7 +200,10 @@ bool isSameSetting(const String & left, const String & right)
 }
 
 /// Removes the settings with the given names from the `SETTINGS` clause of a table definition.
-void resetSettings(SettingsChanges & settings_from_storage, const std::set<String> & settings_resets)
+/// With `settings_defaults` (a `MergeTree` engine), a reset immutable setting stays stated with its default,
+/// as every `MergeTree` definition states it.
+void resetSettings(
+    SettingsChanges & settings_from_storage, const std::set<String> & settings_resets, const MergeTreeSettings * settings_defaults)
 {
     for (const auto & setting_name : settings_resets)
     {
@@ -216,6 +220,9 @@ void resetSettings(SettingsChanges & settings_from_storage, const std::set<Strin
             LOG_TEST(getLogger("AlterCommands"), "No such setting name {}, will ignore", setting_name);
         }
     }
+
+    if (settings_defaults)
+        settings_defaults->addImmutableSettingsIfAbsent(settings_from_storage);
 }
 
 /// Splits a parsed `SETTINGS` clause into changes and resets.
@@ -1500,7 +1507,7 @@ void AlterCommand::apply(
         }
 
         auto & settings_from_storage = settings_changes_ast->as<ASTSetQuery &>().changes;
-        resetSettings(settings_from_storage, settings_resets);
+        resetSettings(settings_from_storage, settings_resets, settings_defaults);
 
         for (const auto & change : settings_changes)
         {
@@ -1531,7 +1538,7 @@ void AlterCommand::apply(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot reset settings, because table does not have settings changes");
 
         auto settings_changes_ast = metadata.getSettingsChanges();
-        resetSettings(settings_changes_ast->as<ASTSetQuery &>().changes, settings_resets);
+        resetSettings(settings_changes_ast->as<ASTSetQuery &>().changes, settings_resets, settings_defaults);
         metadata.setSettingsChanges(settings_changes_ast);
         refreshSettingsDerivedMetadata(metadata, settings_defaults, context);
     }
@@ -1707,10 +1714,7 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
     if (from_json->getMaxDynamicTypes() != to_json->getMaxDynamicTypes())
         return false;
 
-    if (from_json->getPathsToSkip() != to_json->getPathsToSkip())
-        return false;
-
-    if (from_json->getPathRegexpsToSkip() != to_json->getPathRegexpsToSkip())
+    if (*from_json->getPathsToSkip() != *to_json->getPathsToSkip())
         return false;
 
     return true;
@@ -3013,6 +3017,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto execution_context = Context::createCopy(context);
                         /// Column defaults are stored SQL: read table names in them as written.
                         execution_context->setAllowCompoundTableIdentifierQualification(false);
+                        if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                            execution_context->setSetting("enable_case_insensitive_syntax", false);
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);

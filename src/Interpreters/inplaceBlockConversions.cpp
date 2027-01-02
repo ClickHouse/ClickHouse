@@ -66,6 +66,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool prefer_column_name_to_alias;
 }
 
@@ -1460,6 +1461,8 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
@@ -2001,7 +2004,8 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns,
     bool share_nested_offsets,
-    const NameSet & additional_available_columns)
+    const NameSet & additional_available_columns,
+    const NameSet & columns_without_sizes)
 {
     size_t num_columns = requested_columns.size();
     if (num_columns != res_columns.size())
@@ -2042,7 +2046,7 @@ void fillMissingColumns(
         size_t num_dimensions = 0;
 
         const auto * array_type = typeid_cast<const DataTypeArray *>(requested_column->type.get());
-        if (array_type && !offsets_columns.empty())
+        if (array_type && !offsets_columns.empty() && !columns_without_sizes.contains(requested_column->name))
         {
             num_dimensions = array_type->getNumberOfDimensions();
             current_offsets.resize(num_dimensions);

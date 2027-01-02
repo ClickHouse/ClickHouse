@@ -1,0 +1,22 @@
+--- the formatted query is parseable, and the format is stable
+CREATE DICTIONARY d (`k` UInt64) PRIMARY KEY k SOURCE(NULL()) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT()) SETTINGS(x = {'a':'b'})	1
+CREATE DICTIONARY d (`k` UInt64) PRIMARY KEY k SOURCE(NULL()) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT()) SETTINGS(max_threads = 2, x = {'a':'b', 'c':'it\'s'}, y = {}, format_csv_delimiter = ';')	1
+CREATE NAMED COLLECTION c AS a = {'k':'v'}, b = 'x', n = 1 NOT OVERRIDABLE	1
+ALTER NAMED COLLECTION c SET a = {'k':'v', 'k2':'v2'}, b = 2 DELETE d	1
+--- the definition of the dictionary
+CREATE DICTIONARY db.dict_map_setting
+(
+    `k` UInt64,
+    `v` String
+)
+PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'dsrc'))
+LIFETIME(MIN 0 MAX 0)
+LAYOUT(FLAT())
+SETTINGS(additional_table_filters = {'db.dsrc':'k = 1'})
+--- the setting is applied when the dictionary is loaded: the row with the key 2 is filtered out
+one	0
+--- the stored definition is read again
+one	0
+--- a named collection
+CREATE NAMED COLLECTION nc AS a = \'[HIDDEN]\', c = \'[HIDDEN]\'
