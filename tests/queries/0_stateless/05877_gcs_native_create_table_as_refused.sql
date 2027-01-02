@@ -9,10 +9,10 @@ SET use_native_gcs = 1;
 CREATE TABLE t_native AS gcs('http://localhost:11111/test/05877.tsv', NOSIGN, 'TSV', 'x UInt8'); -- { serverError BAD_ARGUMENTS, SUPPORT_IS_DISABLED }
 
 SET use_native_gcs = 0;
-CREATE TABLE t_compat AS gcs('http://localhost:11111/test/05877.tsv', NOSIGN, 'TSV', 'x UInt8');
+CREATE TABLE t_compat (x UInt8) AS gcs('http://localhost:11111/test/05877.tsv', NOSIGN, 'TSV', 'x UInt8');
 -- HMAC keys are accepted only by the S3-compatibility backend, which a stored definition keeps whatever the setting of
 -- the session that attaches it.
-CREATE TABLE t_hmac AS gcs('http://localhost:11111/test/05877.tsv', 'hmac-key', 'hmac-secret', 'TSV', 'x UInt8');
+CREATE TABLE t_hmac (x UInt8) AS gcs('http://localhost:11111/test/05877.tsv', 'hmac-key', 'hmac-secret', 'TSV', 'x UInt8');
 DETACH TABLE t_compat;
 DETACH TABLE t_hmac;
 SET use_native_gcs = 1;

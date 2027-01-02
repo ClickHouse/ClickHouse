@@ -100,8 +100,8 @@ CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://12
 CREATE TABLE t_tf_allowed AS url(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV, 'x UInt8');
 SET allow_nondeterministic_engine_arguments = 0;
 
--- A table copied from it inherits the table function and is a new definition.
-CREATE TABLE t_tf_copy AS t_tf_allowed; -- { serverError BAD_ARGUMENTS }
+-- A table copied from it inherits the table function, whose arguments were stored as their values.
+CREATE TABLE t_tf_copy AS t_tf_allowed;
 
 -- A stored definition keeps loading.
 DETACH TABLE t_kv_allowed;
@@ -129,7 +129,8 @@ DROP TABLE t_merge, t_distributed, t_remote, t_remote_quoted, t_remote_nc_key, t
     t_join, t_summing, t_remote_nc_user, t_lambda, t_lambda_body, t_in_lambda, t_in_lambda_member, t_alias_in_member,
     t_alias, t_alias_in, t_alias_in_root, t_alias_in_chain, t_alias_in_lambda, t_alias_chain, t_alias_lambda_argument,
     t_alias_lambda, t_alias_outer, t_composition_alias, t_composition_deterministic, t_tf_view, t_tf_remote,
-    t_tf_remote_view, t_tf_executable_input, t_deprecated_syntax, t_compatibility, t_kv_allowed, t_tf_allowed, t_local, t_set;
+    t_tf_remote_view, t_tf_executable_input, t_deprecated_syntax, t_compatibility, t_kv_allowed, t_tf_allowed, t_tf_copy, t_local,
+    t_set;
 DROP DICTIONARY d_06134;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
