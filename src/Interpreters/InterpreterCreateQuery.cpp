@@ -61,6 +61,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/formatSettingValue.h>
 
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
@@ -153,6 +154,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool allow_default_expressions_that_always_fail;
@@ -1709,7 +1711,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
             /// CREATE TABLE AS should copy PRIMARY KEY, ORDER BY, and similar clauses.
             /// Note: only supports the source table engine is using the new syntax.
-            if (const auto * merge_tree_data = castStorage<MergeTreeData>(as_storage, DeferredTable::Load).get())
+            if (const auto merge_tree_data = castStorage<const MergeTreeData>(as_storage, DeferredTable::Load))
             {
                 if (merge_tree_data->format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 {
@@ -1765,7 +1767,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             }
             std::vector<CompressionCodecPtr> source_default_codecs{nullptr};
             bool source_may_be_sparse = false;
-            if (const auto * merge_tree_data = source_storage ? castStorage<MergeTreeData>(source_storage, DeferredTable::Load).get() : nullptr)
+            if (const auto merge_tree_data = source_storage ? castStorage<const MergeTreeData>(source_storage, DeferredTable::Load) : nullptr)
             {
                 const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
                 source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
@@ -1950,6 +1952,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             auto view_context = Context::createCopy(select_context);
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             select_context = view_context;
         }
 
@@ -2161,6 +2165,8 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     auto context = Context::createCopy(getContext());
     context->setQueryKindInitial();
     context->setAllowCompoundTableIdentifierQualification(false);
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        context->setSetting("enable_case_insensitive_syntax", false);
 
     /// For refreshable materialized views, use the MV's database as context.
     /// This ensures unqualified references resolve in the MV's database, not session's database.
@@ -3359,9 +3365,9 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.refresh_strategy && !create.refresh_strategy->isAppend() && isFreshDefinition(mode))
     {
-        if (database && database->getEngineName() != "Atomic" && database->getEngineName() != "Replicated")
+        if (database && !database->supportsAtomicTableReplacement())
             throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Refreshable materialized views (except with APPEND) only support Atomic and Replicated database engines, but database {} has engine {}", create.getDatabase(), database->getEngineName());
+                "Refreshable materialized views (except with APPEND) require atomic table replacement, but database {} with engine {} does not support it", create.getDatabase(), database->getEngineName());
 
         std::string message;
         if (!supportsAtomicRename(&message))
@@ -4022,7 +4028,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// `res` is the storage this query just built, and for a table function it is a proxy that
     /// resolving would run during CREATE.
-    auto * replicated_storage = castStorage<StorageReplicatedMergeTree>(res, DeferredTable::Skip).get();
+    auto replicated_storage = castStorage<StorageReplicatedMergeTree>(res, DeferredTable::Skip);
     if (replicated_storage)
     {
         const auto probability = getContext()->getSettingsRef()[Setting::create_replicated_merge_tree_fault_injection_probability];
@@ -4624,7 +4630,11 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             local_context->setSetting("enable_parallel_replicas", Field{0});
             removeSettingsFromQuery(insert->select, settings_sending_population_to_other_servers);
             if (create.is_materialized_view)
+            {
                 local_context->setAllowCompoundTableIdentifierQualification(false);
+                if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                    local_context->setSetting("enable_case_insensitive_syntax", false);
+            }
             insert_context = local_context;
         }
         else if (create.is_materialized_view)
@@ -4632,6 +4642,8 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             /// The `POPULATE` query is the stored definition of the view.
             insert_context = Context::createCopy(getContext());
             insert_context->setAllowCompoundTableIdentifierQualification(false);
+            if (insert_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                insert_context->setSetting("enable_case_insensitive_syntax", false);
         }
 
         InterpreterInsertQuery interpreter(
@@ -4965,6 +4977,8 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     populate_context->setSetting("make_distributed_plan", false);
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
+    if (populate_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        populate_context->setSetting("enable_case_insensitive_syntax", false);
 
     StorageSnapshotPtr snapshot;
     {
@@ -5132,6 +5146,17 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+    }
+
+    /// A JSON AST can have a value that would make the stored definition impossible to parse. It is rejected here, before the
+    /// query is sent to other hosts, and not in `readJSON`, where the query would be logged with its passwords.
+    if (create.is_dictionary && create.dictionary && create.dictionary->dict_settings)
+    {
+        for (const auto & change : create.dictionary->dict_settings->changes)
+            if (!isSettingValueParseable(change.value))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The value of the setting {} of a dictionary must be a literal or a map from strings to strings",
+                    backQuote(change.name));
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

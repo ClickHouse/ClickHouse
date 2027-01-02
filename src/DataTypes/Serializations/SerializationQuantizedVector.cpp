@@ -144,9 +144,8 @@ public:
         auto * state_pq = typeid_cast<DeserializedStateProductQuantization *>(state.get());
         if (!state_pq)
         {
-            auto new_state = std::make_shared<DeserializedStateProductQuantization>();
-            state_pq = new_state.get();
-            state = std::move(new_state);
+            state = std::make_shared<DeserializedStateProductQuantization>();
+            state_pq = typeid_cast<DeserializedStateProductQuantization *>(state.get());
         }
 
         auto & const_column = assert_cast<ColumnConst &>(column);

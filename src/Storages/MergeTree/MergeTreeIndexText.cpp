@@ -870,8 +870,8 @@ PatternScanBudget getPatternScanBudget(
 /// Unique identifier of the text index of a data part in the text index caches.
 String makeIndexIdForCaches(const IMergeTreeDataPartInfoForReader & part_info, const IMergeTreeIndex & index)
 {
-    const auto & part_storage = *part_info.getDataPartStorage();
-    return fmt::format("{}:{}:{}", part_storage.getDiskName(), part_storage.getFullPath(), index.getFileName());
+    const auto part_storage = part_info.getDataPartStorage();
+    return fmt::format("{}:{}:{}", part_storage->getDiskName(), part_storage->getFullPath(), index.getFileName());
 }
 
 std::shared_ptr<TextIndexHeader> loadHeader(
@@ -1133,6 +1133,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
         return;
 
     const size_t max_postings_to_read = condition_text.getContext()->getSettingsRef()[Setting::text_index_like_max_postings_to_read];
+    /// A phrase word only skips granules, so every token it matches is charged, not only the large postings.
+    const bool charge_every_token = condition_text.searchesPhraseWords();
     const bool use_pattern_bypass_cache
         = condition_text.getContext()->getSettingsRef()[Setting::use_text_index_pattern_bypass_cache];
     auto tokens_cache = condition_text.tokensCache();
@@ -1223,6 +1225,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             matched_indices.clear();
 
+            /// The analyzer keeps every match, so a phrase word stops at the first one above the budget: the scan is given up then.
+            const size_t max_matches = charge_every_token ? max_postings_to_read - postings_to_read : num_tokens;
+
             if (intersect_dictionary)
             {
                 auto lower_bound = [&](size_t begin, std::string_view key)
@@ -1239,7 +1244,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                     return begin;
                 };
                 size_t token_idx = lower_bound(0, seek_token);
-                while (token_idx < num_tokens)
+                while (token_idx < num_tokens && matched_indices.size() <= max_matches)
                 {
                     auto token = block_tokens.getDataAt(token_idx);
                     auto result = analyzer->nextPatternToken(token, next_token);
@@ -1265,11 +1270,11 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             }
             else if (filter_tokens_by_literals)
             {
-                analyzer->matchTokensByLiterals(block_tokens, candidate_marks, matched_indices);
+                analyzer->matchTokensByLiterals(block_tokens, max_matches, candidate_marks, matched_indices);
             }
             else
             {
-                for (size_t token_idx = 0; token_idx < num_tokens; ++token_idx)
+                for (size_t token_idx = 0; token_idx < num_tokens && matched_indices.size() <= max_matches; ++token_idx)
                 {
                     const auto & token = block_tokens.getDataAt(token_idx);
                     if (analyzer->addTokenToPatterns(token))
@@ -1284,16 +1289,22 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                 continue;
             }
 
-            /// Deserialize only the token infos for matched tokens.
-            auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
+            if (charge_every_token)
+                postings_to_read += matched_indices.size();
 
-            for (size_t i = 0; i < matched_indices.size(); ++i)
+            if (postings_to_read <= max_postings_to_read)
             {
-                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+                /// Deserialize only the token infos for matched tokens.
+                auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
 
-                String token(block_tokens.getDataAt(matched_indices[i]));
-                postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
-                analyzer->addTokenInfo(token, infos[i]);
+                for (size_t i = 0; i < matched_indices.size(); ++i)
+                {
+                    checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
+                    String token(block_tokens.getDataAt(matched_indices[i]));
+                    postings_to_read += !charge_every_token && !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
+                    analyzer->addTokenInfo(token, infos[i]);
+                }
             }
 
             if (postings_to_read > max_postings_to_read)
@@ -1460,7 +1471,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
         return readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches);
 
     const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
-    const auto postings_cache = condition_text.postingsCache();
+    const auto & postings_cache = condition_text.postingsCache();
     const UInt64 segment_offset = token_info.offsets[0];
     const auto bitmap_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
 

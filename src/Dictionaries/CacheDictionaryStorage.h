@@ -158,19 +158,20 @@ public:
             });
         }
 
-        return arena.allocatedBytes() + sizeof(Cell) * configuration.max_size_in_cells + attributes_size_in_bytes;
+        return arena.allocatedBytes() + nullable_strings_bytes + sizeof(Cell) * configuration.max_size_in_cells + attributes_size_in_bytes;
     }
 
 private:
 
     struct FetchedKey
     {
-        FetchedKey(size_t element_index_, bool is_default_)
-            : element_index(element_index_)
+        FetchedKey(size_t value_index_, bool is_default_)
+            : value_index(value_index_)
             , is_default(is_default_)
         {}
 
-        size_t element_index;
+        /// Index into the request defaults for a cached miss, or into the attribute storage for a hit.
+        size_t value_index;
         bool is_default;
     };
 
@@ -210,7 +211,7 @@ private:
             result.expired_keys_size += static_cast<size_t>(key_state == KeyState::expired);
 
             result.key_index_to_state[key_index] = {key_state, fetched_columns_index};
-            fetched_keys[fetched_columns_index] = FetchedKey(cell.element_index, cell.is_default);
+            fetched_keys[fetched_columns_index] = FetchedKey(cell.is_default ? key_index : cell.element_index, cell.is_default);
             ++fetched_columns_index;
 
             result.key_index_to_state[key_index].setDefaultValue(cell.is_default);
@@ -423,7 +424,7 @@ private:
 
                         if constexpr (std::is_same_v<ElementType, Field>)
                         {
-                            container.back() = column_value;
+                            replaceField(container.back(), column_value);
                         }
                         else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
@@ -472,7 +473,7 @@ private:
 
                         if constexpr (std::is_same_v<ElementType, Field>)
                         {
-                            container[index_to_use] = column_value;
+                            replaceField(container[index_to_use], column_value);
                         }
                         else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
@@ -522,6 +523,8 @@ private:
                         using ElementType = std::decay_t<decltype(container[0])>;
                         if constexpr (std::is_same_v<ElementType, std::string_view>)
                             resetStringInArena(container.back());
+                        else if constexpr (std::is_same_v<ElementType, Field>)
+                            replaceField(container.back(), Field());
                     });
                 }
 
@@ -544,6 +547,8 @@ private:
 
                         if constexpr (std::is_same_v<ElementType, std::string_view>)
                             resetStringInArena(container[cell.element_index]);
+                        else if constexpr (std::is_same_v<ElementType, Field>)
+                            replaceField(container[cell.element_index], Field());
                     });
                 }
 
@@ -593,6 +598,25 @@ private:
         if (place.data())
             arena.free(const_cast<char *>(place.data()), place.size());
         place = {};
+    }
+
+    /// Short strings are stored inside the `Field`.
+    static size_t getStringHeapBytes(const Field & value)
+    {
+        if (value.getType() != Field::Types::String)
+            return 0;
+
+        const size_t capacity = value.safeGet<String>().capacity();
+        return capacity > String().capacity() ? capacity + 1 : 0;
+    }
+
+    /// A string in a `Field` is allocated outside of `arena`.
+    void replaceField(Field & place, const Field & value)
+    {
+        const size_t old_bytes = getStringHeapBytes(place);
+        place = value;
+        nullable_strings_bytes -= old_bytes;
+        nullable_strings_bytes += getStringHeapBytes(place);
     }
 
     template <typename GetContainerFunc>
@@ -688,7 +712,7 @@ private:
 
             if (unlikely(fetched_key.is_default))
             {
-                auto default_value = default_value_provider.getDefaultValue(fetched_key_index);
+                Field default_value = default_value_provider.getDefaultValue(fetched_key.value_index);
 
                 if constexpr (std::is_same_v<ValueType, Field>)
                 {
@@ -706,7 +730,7 @@ private:
             }
             else
             {
-                value_setter(container[fetched_key.element_index]);
+                value_setter(container[fetched_key.value_index]);
             }
         }
     }
@@ -735,7 +759,7 @@ private:
             else
             {
                 default_mask[fetched_key_index] = 0;
-                value_setter(container[fetched_key.element_index]);
+                value_setter(container[fetched_key.value_index]);
             }
         }
     }
@@ -793,6 +817,8 @@ private:
     PaddedPODArray<Cell> cells;
 
     ArenaWithFreeLists arena;
+
+    size_t nullable_strings_bytes = 0;
 
     VectorWithMemoryTracking<Attribute> attributes;
 

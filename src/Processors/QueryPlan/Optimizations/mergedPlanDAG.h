@@ -105,7 +105,7 @@ struct MergedPlanDAG
     /// each crosses the `LIMIT` as its join outputs it, and is never read lazily or computed again above it.
     NodeSet name_clash_outputs;
 
-    [[nodiscard]] const ActionsDAG & getDAG() const { return *expression_actions.getActionsDAG(); }
+    [[nodiscard]] const ActionsDAG & getDAG() const [[clang::lifetimebound]] { return expression_actions.getActionsDAGReference(); }
 
     /// Nodes for the columns of the subtree's output header, in order.
     [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getOutputs() const { return getDAG().getOutputs(); }

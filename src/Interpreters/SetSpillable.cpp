@@ -56,7 +56,8 @@ void SetSpillables::add(const IColumn & column)
         add(constant->getDataColumn());
     else if (const auto * column_set = typeid_cast<const ColumnSet *>(&column))
     {
-        if (const auto * future = typeid_cast<const FutureSetFromSubquery *>(column_set->getData().get()))
+        const auto future_set = column_set->getData();
+        if (const auto * future = typeid_cast<const FutureSetFromSubquery *>(future_set.get()))
             add(future->getSetAndKey()->spill_state);
     }
     else if (const auto * function = typeid_cast<const ColumnFunction *>(&column))

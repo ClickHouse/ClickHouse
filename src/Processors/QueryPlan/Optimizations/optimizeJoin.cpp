@@ -547,7 +547,8 @@ static void checkGraphOutputsMatchHeader(std::span<const ActionsDAG::Node * cons
 /// step: the outputs of the expression, then the columns of the join that the expression does not read.
 static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & expression_step)
 {
-    auto & dag = *graph.expression_actions.getActionsDAG();
+    const auto dag_ptr = graph.expression_actions.getActionsDAG();
+    auto & dag = *dag_ptr;
     const auto & join_outputs = dag.getOutputs();
     const auto & input_header = *expression_step.getInputHeaders().front();
     checkGraphOutputsMatchHeader(join_outputs, input_header);
@@ -729,6 +730,9 @@ static BitSet strictOnRelations(const ActionsDAG::Node * node, const JoinExpress
     BitSet result;
     visitReachableNodes({node}, [&](const ActionsDAG::Node * cur)
     {
+        if (cur->isArrayJoin())
+            return VisitResult::SkipChildren;
+
         switch (cur->type)
         {
             case ActionsDAG::ActionType::INPUT:
@@ -919,7 +923,8 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
 
     auto detached = expression_actions.detach();
 
-    auto & graph_dag = *query_graph.expression_actions.getActionsDAG();
+    const auto graph_dag_ptr = query_graph.expression_actions.getActionsDAG();
+    auto & graph_dag = *graph_dag_ptr;
     auto existing_outputs = std::ranges::to<std::unordered_set>(graph_dag.getOutputs());
 
     /// A flattened side has one output in the graph for each column of its header, in the order of the header.

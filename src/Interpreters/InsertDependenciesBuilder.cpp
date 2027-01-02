@@ -110,6 +110,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
@@ -831,7 +832,7 @@ bool InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(const StorageP
     /// MergeTree-family engines deduplicate inserted blocks when their (synchronous) deduplication
     /// window is enabled. This mirrors how `MergeTreeSink` / `ReplicatedMergeTreeSink` compute their
     /// own `deduplicate` flag.
-    if (const auto * merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load).get())
+    if (const auto merge_tree = castStorage<const MergeTreeData>(storage, DeferredTable::Load))
     {
         const auto merge_tree_settings = merge_tree->getSettings();
         if (storage->supportsReplication())
@@ -1636,6 +1637,8 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
+    if (select_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        select_context->setSetting("enable_case_insensitive_syntax", false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
     {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());

@@ -369,7 +369,8 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
         auto is_own_trailing_clause = [&](const ASTPtr & arm)
         {
             const auto * select = arm->as<ASTSelectQuery>();
-            const auto * select_settings = select && select->settings() ? select->settings()->as<ASTSetQuery>() : nullptr;
+            const auto settings = select ? select->settings() : nullptr;
+            const auto * select_settings = settings ? settings->as<ASTSetQuery>() : nullptr;
             return select_settings
                 && select_settings->changes == settings_changes
                 && select_settings->default_settings == default_settings

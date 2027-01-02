@@ -14,7 +14,7 @@ namespace
 
 void flattenTupleTypeImpl(const DataTypePtr & type, const String & current_path, std::vector<String> & flattened_paths, DataTypes & flattened_types)
 {
-    if (const auto * type_tuple = typeid_cast<const DataTypeTuple *>(removeNullable(type).get()))
+    if (const auto * type_tuple = typeid_cast<const DataTypeTuple *>(&removeNullable(*type)))
     {
         const auto & tuple_names = type_tuple->getElementNames();
         const auto & tuple_types = type_tuple->getElements();

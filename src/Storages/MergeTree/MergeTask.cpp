@@ -135,6 +135,7 @@ namespace FailPoints
     extern const char merge_task_pause_after_reserving_tmp_dir[];
     extern const char merge_mutate_task_pause_after_part_handoff[];
     extern const char merge_task_throw_while_preparing_next_column[];
+    extern const char merge_task_cancel_before_finalize_part[];
 }
 
 namespace Setting
@@ -1471,9 +1472,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                     {
                         /// The part keeps its indexes in the merge tree arena.
                         ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-                        auto & minmax_index = *global_ctx->new_data_part->getMinMaxIndex();
-                        minmax_index.initialized = true;
-                        minmax_index.hyperrectangle = *state.minmax_index;
+                        const auto minmax_index = global_ctx->new_data_part->getMinMaxIndex();
+                        minmax_index->initialized = true;
+                        minmax_index->hyperrectangle = *state.minmax_index;
                     }
 
                     /// As the horizontal stage that wrote `rows_sources`.
@@ -3038,8 +3039,8 @@ void MergeTask::VerticalMergeStage::saveCheckpoint() const
     for (auto it = global_ctx->gathering_columns.cbegin(); it != ctx->it_name_and_type; ++it)
         save_statistics(it->name);
     /// Otherwise the resumed merge computes the index again from the source parts.
-    if (const auto & minmax_index = *global_ctx->new_data_part->getMinMaxIndex(); global_ctx->rows_reduction != RowsReduction::None && minmax_index.initialized)
-        state.minmax_index = minmax_index.hyperrectangle;
+    if (const auto minmax_index = global_ctx->new_data_part->getMinMaxIndex(); global_ctx->rows_reduction != RowsReduction::None && minmax_index->initialized)
+        state.minmax_index = minmax_index->hyperrectangle;
     global_ctx->checkpoint->save(global_ctx->new_data_part->getDataPartStorage(), state);
     ctx->since_checkpoint.restart();
     LOG_INFO(
@@ -3248,6 +3249,12 @@ bool MergeTask::MergeProjectionsStage::finalizeProjectionsAndWholeMerge() const
             global_ctx->gathered_data.checksums,
             ctx->need_sync);
     }
+
+    /// Simulates a cancellation, e.g. by `MergeList::cancelAll` on shutdown, that arrives after the last block-level check.
+    fiu_do_on(FailPoints::merge_task_cancel_before_finalize_part,
+    {
+        global_ctx->merge_list_element_ptr->is_cancelled.store(true, std::memory_order_relaxed);
+    });
 
     if (global_ctx->chosen_merge_algorithm != MergeAlgorithm::Vertical)
         global_ctx->to->finalizePart(global_ctx->new_data_part, global_ctx->gathered_data, ctx->need_sync, nullptr);

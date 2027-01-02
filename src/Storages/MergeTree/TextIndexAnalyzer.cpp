@@ -514,7 +514,7 @@ void TextIndexAnalyzer::markPatternCandidateTokens(
 }
 
 void TextIndexAnalyzer::matchTokensByLiterals(
-    const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices)
+    const ColumnString & tokens, size_t max_matches, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices)
 {
     const size_t num_tokens = tokens.size();
     candidate_marks.assign(num_tokens, static_cast<UInt8>(0));
@@ -522,7 +522,7 @@ void TextIndexAnalyzer::matchTokensByLiterals(
     for (const auto & [pattern, _] : queries_by_pattern)
         markPatternCandidateTokens(*pattern, tokens, candidate_marks);
 
-    for (size_t token_idx = 0; token_idx < num_tokens; ++token_idx)
+    for (size_t token_idx = 0; token_idx < num_tokens && matched_indices.size() <= max_matches; ++token_idx)
     {
         if (candidate_marks[token_idx] && addTokenToPatterns(tokens.getDataAt(token_idx)))
             matched_indices.push_back(token_idx);

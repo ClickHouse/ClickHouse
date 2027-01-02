@@ -34,6 +34,7 @@ public:
         bool secure_required_,
         Int32 connection_id_,
         std::optional<String> default_session_user_,
+        const String & forwarded_for_,
         VectorWithMemoryTracking<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> & auth_methods_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end());
@@ -68,6 +69,9 @@ private:
     /// If set, overrides the `default_session_user` server setting for this listener.
     std::optional<String> default_session_user;
 
+    /// The client address from the PROXY protocol header, if the endpoint is behind a `proxy1` layer.
+    String forwarded_for;
+
     /// Discard extended-query messages through the next `Sync`.
     bool ignore_until_sync = false;
 
@@ -91,6 +95,9 @@ private:
     void changeIO(Poco::Net::StreamSocket & socket);
 
     bool startup();
+
+    /// The address to authenticate the client with: the forwarded one under `auth_use_forwarded_address`, as in `TCPHandler`.
+    Poco::Net::SocketAddress getClientAddress();
 
     void establishSecureConnection(Int32 & payload_size, Int32 & info);
 

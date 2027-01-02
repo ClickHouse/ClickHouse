@@ -356,7 +356,7 @@ private:
 
     [[nodiscard]] ColumnPtr executeQBitSlice(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
-        const auto & qbit_type = assert_cast<const DataTypeQBit &>(*removeNullable(arguments[0].type));
+        const auto & qbit_type = assert_cast<const DataTypeQBit &>(removeNullable(*arguments[0].type));
         const QBitSliceBounds bounds = getQBitSliceBounds(qbit_type, arguments, /*require_constants=*/false);
 
         const size_t dimension = qbit_type.getDimension();

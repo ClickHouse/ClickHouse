@@ -310,7 +310,7 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
     }
 
     table = resolveStorageProxyLoading(table);
-    const auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get();
+    const auto merge_tree = castStorage<const MergeTreeData>(table, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,

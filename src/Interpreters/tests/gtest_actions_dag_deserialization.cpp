@@ -286,7 +286,8 @@ TEST(ActionsDAGDeserialization, SetUnusedByFilterStep)
             used_node = &node;
     ASSERT_NE(used_node, nullptr);
     const auto & column_set = assert_cast<const ColumnSet &>(assert_cast<const ColumnConst &>(*used_node->column).getDataColumn());
-    const auto * future_set = typeid_cast<const FutureSetFromTuple *>(column_set.getData().get());
+    const auto future_set_ptr = column_set.getData();
+    const auto * future_set = typeid_cast<const FutureSetFromTuple *>(future_set_ptr.get());
     ASSERT_NE(future_set, nullptr);
     const auto key_columns = future_set->getKeyColumns();
     ASSERT_EQ(key_columns.size(), 1);

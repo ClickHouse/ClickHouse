@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
@@ -458,7 +459,8 @@ VectorWithMemoryTracking<size_t> JoinStepLogical::getOutputPositionsWithNameClas
 JoinStepLogical::UnneededColumnsPlan
 JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
-    const auto & actions_dag = *expression_actions.getActionsDAG();
+    const auto actions_dag_ptr = expression_actions.getActionsDAG();
+    const auto & actions_dag = *actions_dag_ptr;
 
     UnneededColumnsPlan plan;
 
@@ -544,7 +546,7 @@ JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> &
     auto roots = kept_output_nodes;
     roots.insert(roots.end(), plan.extra_pruning_roots.begin(), plan.extra_pruning_roots.end());
     for (const auto & node : actions_dag.getNodes())
-        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
     auto surviving_nodes = findReachableNodes(roots, is_folded_constant);
@@ -591,7 +593,8 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
 {
     const auto plan = analyzeUnneededColumns(unneeded_output_positions);
 
-    auto & actions_dag = *expression_actions.getActionsDAG();
+    const auto actions_dag_ptr = expression_actions.getActionsDAG();
+    auto & actions_dag = *actions_dag_ptr;
     auto & dag_outputs = actions_dag.getOutputs();
 
     /// A dropped output goes away, and is erased from `actions_after_join` as well, unless an output that stays is the
@@ -826,7 +829,10 @@ void JoinStepLogicalLookup::optimize(const QueryPlanOptimizationSettings & optim
     if (optimized)
         return;
     optimized = true;
-    child_plan.optimize(optimization_settings);
+    auto child_optimization_settings = optimization_settings;
+    /// It builds a plan of the whole query, while the child plan is only a part of it.
+    child_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
+    child_plan.optimize(child_optimization_settings);
 }
 
 /// Splitting `a AND b` into separate conditions loses the boolean conversion `AND` applied to each
@@ -2437,8 +2443,8 @@ static void constructBlockNestedLoopJoinStep(
         residual_filter_condition, nodes);
 }
 
-/// `INTERSECT` compares all columns, so a joined row has the same values on both sides. Outputs the probe side columns
-/// under the names of the build side ones, so nothing after the join changes.
+/// `INTERSECT` compares all columns, so a joined row has the same values on both sides, except for the sign of a float zero.
+/// Outputs the probe side columns, except for floats, under the names of the build side ones, so nothing after the join changes.
 static void outputFromProbe(
     const JoinOperator & join_operator, JoinExpressionActions & expression_actions, ActionsDAG::NodeRawConstPtrs & actions_after_join)
 {
@@ -2471,6 +2477,10 @@ static void outputFromProbe(
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "The output {} of the join that executes `INTERSECT` has no key with a probe side column of the same type",
                 output->result_name);
+
+        /// `-0.` matches `0.`, so only the build side row has the right sign of zero.
+        if (hasTypeThatCanContainFloat(output->result_type))
+            continue;
 
         const auto * from_probe = &dag->addAlias(*it->second, output->result_name);
         std::ranges::replace(dag->getOutputs(), output, from_probe);
@@ -4194,6 +4204,8 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     if (actions_dag.getInputs().size() != left_header->columns() + right_header->columns())
         throw Exception(ErrorCodes::INCORRECT_DATA, "A join has {} inputs for the {} columns of its input headers [{}] and [{}]",
             actions_dag.getInputs().size(), left_header->columns() + right_header->columns(), left_header->dumpNames(), right_header->dumpNames());
+    if (actions_dag.getOutputs().empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "A join has no output columns");
 
     JoinExpressionActions expression_actions;
     if (ctx.step_version >= 4)
@@ -4226,8 +4238,14 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         }
         expression_actions = JoinExpressionActions(std::move(actions_dag), std::move(input_slots));
     }
-    else if (ctx.step_version >= 2)
+    else
     {
+        if (ctx.step_version < 2 && headersShareColumnName(*left_header, *right_header))
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
+
         const auto & inputs = actions_dag.getInputs();
         VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
 
@@ -4240,8 +4258,10 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
         for (size_t i = 0; i < inputs.size(); ++i)
         {
-            UInt8 value = 0;
-            readIntBinary(value, ctx.in);
+            /// Before version 2 the side is not written: the headers share no name, so the name gives it.
+            UInt8 value = unread_columns[0].contains(inputs[i]->result_name) ? 0 : 1;
+            if (ctx.step_version >= 2)
+                readIntBinary(value, ctx.in);
             if (value > 1)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(value));
             input_sides[i] = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
@@ -4251,17 +4271,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                                 inputs[i]->result_name, toString(input_sides[i]));
             --unread->second;
         }
-        expression_actions = JoinExpressionActions(
-            *left_header, *right_header, std::move(actions_dag), input_sides, ctx.header_mismatch_error_code);
-    }
-    else
-    {
-        if (headersShareColumnName(*left_header, *right_header))
-            throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
-                "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ctx.header_mismatch_error_code);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
     }
 
     if (ctx.step_version >= 3 && (flags & JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS))
@@ -4278,10 +4288,6 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
-
-    /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    if (expression_actions.getActionsDAG()->getOutputs().empty())
-        throw Exception(ctx.header_mismatch_error_code, "Deserialized JoinStepLogical has no output columns");
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);
@@ -4379,7 +4385,8 @@ QueryPlanStepPtr JoinStepLogical::clone() const
 void JoinStepLogical::addConditions(ActionsDAG actions_dag)
 {
     ActionsDAG::NodeRawConstPtrs conditions;
-    auto & dag = *expression_actions.getActionsDAG();
+    const auto dag_ptr = expression_actions.getActionsDAG();
+    auto & dag = *dag_ptr;
     const size_t inputs_before = dag.getInputs().size();
     dag.mergeNodes(std::move(actions_dag), &conditions);
     /// `mergeNodes` imports an input that matches no node of the join by name. Such an input reads no column.

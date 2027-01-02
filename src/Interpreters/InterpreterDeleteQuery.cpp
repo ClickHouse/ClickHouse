@@ -194,6 +194,7 @@ BlockIO InterpreterDeleteQuery::execute()
 
         mutation_commands.emplace_back(mut_command);
 
+        MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(mutation_commands);
         table->checkMutationIsPossible(mutation_commands, getContext()->getSettingsRef());
         /// Checked ahead of the full validation below, which repeats it, so that a
         /// nondeterministic mutation is reported as such even when the predicate also fails
@@ -217,7 +218,7 @@ BlockIO InterpreterDeleteQuery::execute()
         if (metadata_snapshot->hasProjections())
         {
             /// `MutateTask` treats THROW like DROP, so missing this check drops the projections.
-            if (const auto * merge_tree_data = castStorage<MergeTreeData>(resolved_table, DeferredTable::Load).get())
+            if (const auto merge_tree_data = castStorage<const MergeTreeData>(resolved_table, DeferredTable::Load))
                 if ((*merge_tree_data->getSettings())[MergeTreeSetting::lightweight_mutation_projection_mode] == LightweightMutationProjectionMode::THROW)
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                         "DELETE query is not allowed for table {} because it has projections and its table-level "

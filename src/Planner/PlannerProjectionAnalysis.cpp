@@ -37,6 +37,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_positional_arguments_for_projections;
     extern const SettingsBool prefer_column_name_to_alias;
 }
@@ -282,6 +283,8 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     query_context->setSetting("implicit_merge_of_aggregate_function_states", false);
     /// A projection is stored SQL: read table names in it as written.
     query_context->setAllowCompoundTableIdentifierQualification(false);
+    if (query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        query_context->setSetting("enable_case_insensitive_syntax", false);
     query_context->resetSettingsToDefaultValue(kept_settings | std::ranges::to<Strings>());
     /// `*` in a projection never has `MATERIALIZED` and `ALIAS` columns
     query_context->setSetting("asterisk_include_materialized_columns", false);
@@ -346,7 +349,8 @@ QueryTreeNodePtr resolveProjectionQuery(const ASTPtr & query_ast, const StorageP
 void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
-    auto & stored_settings = query_ast->as<ASTSelectQuery &>().settings()->as<ASTSetQuery &>().changes;
+    const auto settings_ast = query_ast->as<ASTSelectQuery &>().settings();
+    auto & stored_settings = settings_ast->as<ASTSetQuery &>().changes;
     if (settings[Setting::enable_positional_arguments_for_projections])
         stored_settings.setSetting("enable_positional_arguments", true);
     for (const auto * setting : kept_settings)

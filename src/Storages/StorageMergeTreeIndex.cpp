@@ -141,7 +141,8 @@ protected:
                 FieldRef max_value(Null{});
 
                 size_t minmax_pos = minmax_header->getPositionByName(column_name);
-                const auto & hyperrectangle = part->getMinMaxIndex()->hyperrectangle;
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & hyperrectangle = minmax_index->hyperrectangle;
                 if (minmax_pos < hyperrectangle.size())
                 {
                     min_value = hyperrectangle[minmax_pos].left;
@@ -309,7 +310,7 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
     , with_minmax(with_minmax_)
     , source_metadata_snapshot(source_metadata_snapshot_)
 {
-    const auto * merge_tree = castStorage<MergeTreeData>(source_table, DeferredTable::Load).get();
+    const auto merge_tree = castStorage<const MergeTreeData>(source_table, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeIndex expected MergeTree table, got: {}", source_table->getName());
 

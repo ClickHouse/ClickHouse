@@ -71,6 +71,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
 }
@@ -146,6 +147,15 @@ namespace
         auto referenced_tables = getDependenciesFromCreateQuery(
             context, /*table_name=*/{}, select_copy, /*current_database=*/"").dependencies;
         return referenced_tables.contains(view_id.getQualifiedName());
+    }
+
+    bool selectReadsStream(const IAST & ast)
+    {
+        const auto * table_expression = ast.as<ASTTableExpression>();
+        if (table_expression && table_expression->stream_settings)
+            return true;
+
+        return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return selectReadsStream(*child); });
     }
 
     /// Returns nullptr instead of throwing when `can_throw` is false.
@@ -232,7 +242,7 @@ namespace
         /// The refresh resumes from the cursor that the read gives in the snapshot of the query, and only
         /// a `MergeTree` read gives it. A source of another engine that supports STREAM (e.g. a queue) would be
         /// read from the beginning on every refresh, appending the same rows again.
-        const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
+        const auto merge_tree = castStorage<const MergeTreeData>(source, DeferredTable::Load);
         if (!merge_tree)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Incremental refresh source table {} has engine {}; only MergeTree tables are supported",
@@ -333,6 +343,8 @@ StorageMaterializedView::StorageMaterializedView(
     auto select = SelectQueryDescription::getSelectQueryFromASTForMatView(query.select->clone(), query.refresh_strategy != nullptr, mv_db_context);
     if (isFreshDefinition(mode) && !query.refresh_strategy && selectReadsView(table_id_, select.select_query, mv_db_context))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id_.getFullTableName());
+    if (isFreshDefinition(mode) && !query.refresh_strategy && selectReadsStream(*select.select_query))
+        throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "STREAM is not supported in the query of a materialized view that is filled by inserts");
     if (select.select_table_id)
     {
         auto select_table_dependent_views = DatabaseCatalog::instance().getDependentViews(select.select_table_id);
@@ -869,6 +881,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     auto refresh_context = view_metadata->getSQLSecurityOverriddenContext(table_context, &client_info);
     /// The view query is stored SQL: read table names in it as written.
     refresh_context->setAllowCompoundTableIdentifierQualification(false);
+    if (refresh_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        refresh_context->setSetting("enable_case_insensitive_syntax", false);
     /// For `SQL SECURITY DEFINER`, `getSQLSecurityOverriddenContext` fills the empty user names in
     /// the context's `ClientInfo` with the definer. Do not assign the local `client_info` copy to
     /// the context: `setClientInfo` replaces the whole struct and would wipe that identity out.
@@ -1109,6 +1123,8 @@ void StorageMaterializedView::alter(
     {
         if (selectReadsView(table_id, new_select.select_query, mv_db_context))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id.getFullTableName());
+        if (selectReadsStream(*new_select.select_query))
+            throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "STREAM is not supported in the query of a materialized view that is filled by inserts");
     }
     new_metadata.setSelectQuery(new_select);
 

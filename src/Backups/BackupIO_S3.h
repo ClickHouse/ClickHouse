@@ -13,6 +13,9 @@
 #include <IO/S3/S3Capabilities.h>
 
 #include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -37,6 +40,8 @@ private:
     /// Disk name to client entry;
     std::unordered_map<std::string, Entry> clients TSA_GUARDED_BY(clients_mutex);
 };
+
+class GCSBackupCopy;
 
 /// Represents a backup stored to AWS S3.
 class BackupReaderS3 : public BackupReaderDefault
@@ -82,6 +87,9 @@ private:
     S3Settings s3_settings;
     std::shared_ptr<S3::Client> client;
     S3BackupDiskClientFactory disk_client_factory;
+#if USE_GOOGLE_CLOUD
+    std::unique_ptr<GCSBackupCopy> gcs_copy;
+#endif
 };
 
 
@@ -147,6 +155,9 @@ private:
     std::shared_ptr<S3::Client> client;
     S3Capabilities s3_capabilities;
     S3BackupDiskClientFactory disk_client_factory;
+#if USE_GOOGLE_CLOUD
+    std::unique_ptr<GCSBackupCopy> gcs_copy;
+#endif
     BlobStorageLogWriterPtr blob_storage_log;
 };
 

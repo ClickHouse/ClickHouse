@@ -31,10 +31,10 @@
     </fill_query>
 
     <!-- 8641 steps; the output has 1 to 10 series. -->
-    <query>SELECT * FROM prometheusQueryRange('promql_step_invariant_ts', 'sum(rate(load[5m] @ end()))', 0, 86400, 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_step_invariant_ts', 'sum by (dc) (rate(load[5m] @ end()))', 0, 86400, 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_step_invariant_ts', 'topk(5, rate(load[5m] @ end()))', 0, 86400, 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_step_invariant_ts', 'histogram_quantile(0.9, sum by (le) (rate(load_bucket[5m] @ end())))', 0, 86400, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_step_invariant_ts', 'sum(rate(load[5m] @ end()))', start_time = 0, end_time = 86400, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_step_invariant_ts', 'sum by (dc) (rate(load[5m] @ end()))', start_time = 0, end_time = 86400, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_step_invariant_ts', 'topk(5, rate(load[5m] @ end()))', start_time = 0, end_time = 86400, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_step_invariant_ts', 'histogram_quantile(0.9, sum by (le) (rate(load_bucket[5m] @ end())))', start_time = 0, end_time = 86400, step = 10) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_step_invariant_ts</drop_query>
 </test>

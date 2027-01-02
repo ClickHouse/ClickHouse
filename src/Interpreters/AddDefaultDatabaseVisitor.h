@@ -266,7 +266,8 @@ private:
     template <typename Visit>
     void visitWithList(ASTSelectQuery & select, Visit && visit_child) const
     {
-        for (auto & child : select.with()->children)
+        const auto with = select.with();
+        for (auto & child : with->children)
         {
             if (auto * with_element = typeid_cast<ASTWithElement *>(child.get()))
                 visitWithElementBody(with_element->name, with_element->subquery, child, visit_child);

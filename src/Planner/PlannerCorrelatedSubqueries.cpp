@@ -656,10 +656,9 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context,
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
         if (!is_correlated || !aggregating_step)
             continue;
-        const auto & params = aggregating_step->getAggregatorParameters();
-        if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
+        if (aggregating_step->getDescription().keys.empty() && !aggregating_step->getSettings().empty_result_for_aggregation_by_empty_set
             && ((node != filled_after_result_join && !restore_reads_buffer)
-                || !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput)))
+                || !std::ranges::all_of(aggregating_step->getAggregateDescriptions(), countsToDefaultOverEmptyInput)))
             return false;
     }
     return true;
@@ -707,10 +706,9 @@ const QueryPlan::Node * findCountingAggregateOfScalarSubqueryResult(Decorrelatio
     const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
     if (!aggregating_step || !context.correlated_plan_steps[node] || aggregating_step->isGroupingSets())
         return nullptr;
-    const auto & params = aggregating_step->getAggregatorParameters();
-    if (!params.keys.empty() || params.empty_result_for_aggregation_by_empty_set)
+    if (!aggregating_step->getDescription().keys.empty() || aggregating_step->getSettings().empty_result_for_aggregation_by_empty_set)
         return nullptr;
-    for (const auto & aggregate : params.aggregates)
+    for (const auto & aggregate : aggregating_step->getAggregateDescriptions())
         if (aggregate.column_name == column_name)
             return countsToDefaultOverEmptyInput(aggregate) ? node : nullptr;
     return nullptr;
@@ -1230,11 +1228,12 @@ QueryPlan decorrelateQueryPlan(
         /// afterwards. A correlated identifier among the user's keys or aggregate arguments is a
         /// use outside the recorded equalities.
         {
-            const auto & user_params = aggeregating_step->getAggregatorParameters();
+            const Names user_keys = aggeregating_step->getKeyNames();
+            const AggregateDescriptions user_aggregates = aggeregating_step->getAggregateDescriptions();
             for (const auto & correlated_column_identifier : context.correlated_subquery.correlated_column_identifiers)
             {
-                bool used = std::ranges::contains(user_params.keys, correlated_column_identifier);
-                for (const auto & aggregate : user_params.aggregates)
+                bool used = std::ranges::contains(user_keys, correlated_column_identifier);
+                for (const auto & aggregate : user_aggregates)
                     used = used || std::ranges::contains(aggregate.argument_names, correlated_column_identifier);
                 if (used)
                     context.scope_stack.back().identifiers_used_outside_equalities.insert(correlated_column_identifier);
@@ -1247,23 +1246,23 @@ QueryPlan decorrelateQueryPlan(
         if (aggeregating_step->isGroupingSets())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Decorrelation of GROUP BY GROUPING SETS is not supported yet");
 
-        const auto & original_aggregator_params = aggeregating_step->getAggregatorParameters();
+        const bool has_user_keys = !aggeregating_step->getDescription().keys.empty();
 
-        Names new_keys = original_aggregator_params.keys;
+        Names new_keys = aggeregating_step->getKeyNames();
         for (const auto & correlated_column_identifier : context.correlated_subquery.correlated_column_identifiers)
         {
             new_keys.push_back(correlated_column_identifier);
         }
 
-        AggregateDescriptions new_aggregates = original_aggregator_params.aggregates;
+        AggregateDescriptions new_aggregates = aggeregating_step->getAggregateDescriptions();
 
         /// An aggregate without user keys yields one row per outer row even over an empty input (see
         /// addMissingCorrelatedGroupsToAggregateInput). With `empty_result_for_aggregation_by_empty_set` the
         /// user asked for no row over an empty input, which is what the plain `GROUP BY correlated_columns`
         /// already produces. A scalar subquery restores them only when all its aggregates count; otherwise the missing
         /// group stays NULL, like it stays false for `EXISTS`.
-        bool yields_row_over_empty_input = original_aggregator_params.keys.empty()
-            && !original_aggregator_params.empty_result_for_aggregation_by_empty_set;
+        bool yields_row_over_empty_input = !has_user_keys
+            && !aggeregating_step->getSettings().empty_result_for_aggregation_by_empty_set;
         bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
             && yields_row_over_empty_input;
         bool restore_empty_groups_after_aggregation = context.restores_empty_groups_of_scalar_subquery && yields_row_over_empty_input
@@ -1350,8 +1349,9 @@ QueryPlan decorrelateQueryPlan(
             }
         }
 
-        auto new_aggregator_params = original_aggregator_params.cloneWithKeysAndAggregates(
-            new_keys, new_aggregates, original_aggregator_params.only_merge);
+        AggregationDescription new_description = aggeregating_step->getDescription();
+        new_description.rebind(input_header, new_keys, new_aggregates);
+        AggregationSettings new_settings = aggeregating_step->getSettings();
 
         /// The correlated columns are hidden keys: the user's `max_rows_to_group_by` would count groups over all
         /// outer rows at once instead of within one evaluation of the subquery.
@@ -1361,13 +1361,13 @@ QueryPlan decorrelateQueryPlan(
         /// total number of groups of all evaluations, which can only throw earlier than a per-evaluation limit and
         /// never changes the result. `any` / `break` would silently drop groups of unrelated outer rows, so they are
         /// rejected.
-        if (original_aggregator_params.keys.empty())
+        if (!has_user_keys)
         {
-            new_aggregator_params.max_rows_to_group_by = 0;
-            new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
+            new_settings.max_rows_to_group_by = 0;
+            new_settings.group_by_overflow_mode = OverflowMode::THROW;
         }
-        else if (original_aggregator_params.max_rows_to_group_by != 0
-            && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
+        else if (new_settings.max_rows_to_group_by != 0
+            && new_settings.group_by_overflow_mode != OverflowMode::THROW)
         {
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
@@ -1377,22 +1377,18 @@ QueryPlan decorrelateQueryPlan(
         }
 
         auto result_step = std::make_unique<AggregatingStep>(
-            std::move(input_header),
-            std::move(new_aggregator_params),
-            aggeregating_step->getGroupingSetsParamsList(),
-            aggeregating_step->getFinal(),
-            aggeregating_step->getMaxBlockSize(),
+            std::move(new_description),
+            std::move(new_settings),
             aggeregating_step->getMaxBlockSizeForAggregationInOrder(),
             aggeregating_step->getMergeThreads(),
             aggeregating_step->getTemporaryDataMergeThreads(),
             false /*storage_has_evenly_distributed_read_*/,
-            aggeregating_step->isGroupByUseNulls(),
             SortDescription{} /*sort_description_for_merging_*/,
             SortDescription{} /*group_by_sort_description_*/,
             aggeregating_step->shouldProduceResultsInBucketOrder(),
             aggeregating_step->usingMemoryBoundMerging(),
-            aggeregating_step->explicitSortingRequired()
-        );
+            aggeregating_step->explicitSortingRequired(),
+            aggeregating_step->getHints().forAnotherInput());
         result_step->setStepDescription(*aggeregating_step);
 
         decorrelated_query_plan.addStep(std::move(result_step));

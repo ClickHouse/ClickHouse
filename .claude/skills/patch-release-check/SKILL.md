@@ -1,6 +1,6 @@
 ---
 name: patch-release-check
-description: Check whether ClickHouse's supported versions (last 3 majors + latest LTS) have recent stable patch releases, diagnose why the scheduled AutoReleases pipeline failed, and identify which releases must be created manually. Use when asked "are the patch releases up to date", "why did autorelease fail", "which releases are missing", "did a release get skipped", during the bi-weekly release-health check, or when investigating create_release.yml / auto_releases.yml failures. Reproduces the full investigation: supported versions from SECURITY.md, per-version staleness, classification of the last N days of AutoReleases/CreateRelease failures (version-bump-PR guard vs missing release-maker runner vs other), the Slack cross-check that reveals the blocking PR, and gated remediation (close a stale robot bump PR, dispatch CreateRelease for a missing version).
+description: Check whether ClickHouse's supported versions (last 3 majors + latest LTS) have recent stable patch releases, diagnose why the scheduled AutoReleases pipeline failed, and identify which releases must be created manually. Use when asked "are the patch releases up to date", "why did autorelease fail", "which releases are missing", "did a release get skipped", during the bi-weekly release-health check, or when investigating create_release.yml / auto_releases.yml failures. Reproduces the full investigation: supported versions from SECURITY.md, per-version staleness, classification of the last N days of AutoReleases/CreateRelease failures (version-bump-PR guard vs missing driver runner vs other), the Slack cross-check that reveals the blocking PR, and gated remediation (close a stale robot bump PR, dispatch CreateRelease for a missing version).
 argument-hint: "[lookback-days, default 14]"
 disable-model-invocation: false
 allowed-tools: Bash, Read, Grep, Glob, Agent, WebFetch, AskUserQuestion
@@ -18,8 +18,10 @@ modes, and they need different fixes:
 
 - **Guard failure** — `AutoReleaseInfo` aborts before releasing anything because an
   open "version bump" PR trips a guard in `ci/jobs/auto_release_job.py`. Repo/PR side.
-- **Runner failure** — runs can't start at all because no `[self-hosted, release-maker]`
-  runner is available. Infra side, not a repo change.
+- **Runner failure** — a job waits for a runner. The `AutoReleases` driver uses
+  `[self-hosted, arm-tiny]` for `Config Workflow` and `[self-hosted, arm-small]` for
+  `AutoReleaseInfo`. The `Create Release` job in each dispatched `CreateRelease`
+  workflow uses `[self-hosted, amd-release-maker]`.
 
 ## Arguments
 
@@ -122,20 +124,23 @@ result is non-empty. The guard runs before any per-branch dispatch, so a guard f
 > that recurs in the alert **every day** — typically an orphaned `robot-clickhouse`
 > `auto/v*` bump PR whose release is already superseded.
 
-**`RUNNER`** — a **completed**, `cancelled` run whose first job never got a runner
-(no `runner_name`, zero `steps`); it sat queued ~24h and was cancelled the instant the
-next day's cron fired. Means no `[self-hosted, release-maker]` runner picked it up.
-This is **infra, not a repo change** — escalate in `#core-ci-info` and check the
-org/repo Actions runner settings. Note: clearing a `GUARD` blocker does nothing if
-`RUNNER` is also failing, and vice versa — both must be healthy for a release to
-happen. A run that is still `queued`/`in_progress` (empty conclusion) is **not**
-`RUNNER` — the script prints its live status instead, since a queued daily run has no
-runner/steps yet but is not an outage.
+**`RUNNER`** — a completed, cancelled `AutoReleases` run in which a driver job was
+cancelled with no `runner_name` and zero `steps`. The script prints the job name
+beside the run ID. Check `arm-tiny` for `Config Workflow` (`config_workflow` in
+`.github/workflows/auto_releases.yml`) or `arm-small` for `AutoReleaseInfo`, which
+can stall even after `Config Workflow` succeeds. Skipped jobs do not count. Runs
+still `queued` or `in_progress` show their live status.
+
+Check how long the job waited and whether someone cancelled it manually. A job
+that waited until the next scheduled run suggests a runner shortage. Check the
+pool's Actions runner settings and escalate in `#core-ci-info`. Clearing a `GUARD`
+blocker will not restore runner capacity. Investigate `amd-release-maker` only
+when the `Create Release` job in a dispatched `CreateRelease` run stalls.
 
 **`OTHER`** — the run failed for some reason other than the guard or a missing runner.
 Any unexpected conclusion (`startup_failure`, `timed_out`, `action_required`, …) also
 counts here, so the tally never reads all-zeros while a run actually failed;
-`startup_failure`/`timed_out` usually point at the `release-maker` runner or a timeout.
+`startup_failure`/`timed_out` usually point at a driver-pool runner or a timeout.
 Read the failed step directly:
 
 ```bash
