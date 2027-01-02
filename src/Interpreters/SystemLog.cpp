@@ -907,14 +907,6 @@ SystemLogImpl::SystemLogImpl(
     , flush_memory_tracker_description("System log flush of " + table_id.getFullTableName())
     , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRefSlow())))
 {
-    /// The columns are taken once, not in every iteration of the loop: with `-fstrict-vtable-pointers`, clang deletes
-    /// the second iteration of a loop that creates an object with a vtable in every iteration,
-    /// see https://github.com/llvm/llvm-project/issues/247718
-    const ColumnsDescription columns = log_element.getColumnsDescription();
-    for (const auto * column : {"clickhouse_version", "system_processor"})
-        if (!columns.has(column))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "System log {} does not declare the common column {}", table_id.getNameForLogs(), column);
-
     create_query = getCreateTableQuery()->formatWithSecretsOneLine();
     if (union_table_merge_rotated_tables || !union_table_cluster.empty())
         union_create_query = getCreateUnionTableQuery()->formatWithSecretsOneLine();
@@ -1487,27 +1479,35 @@ void SystemLogImpl::addSettingsForQuery(ContextMutablePtr & mutable_context, IAS
 }
 
 /// Replace references to ALIAS columns with their expressions.
-static void replaceAliasColumns(ASTPtr & ast, const std::unordered_map<String, ASTPtr> & alias_expressions)
+static void replaceAliasColumns(ASTPtr & ast, const ColumnsDescription & columns)
 {
+    auto get_alias = [&](const String & name) -> const IAST *
+    {
+        const auto * column = columns.tryGet(name);
+        if (column && column->default_desc.kind == ColumnDefaultKind::Alias)
+            return column->default_desc.expression.get();
+        return nullptr;
+    };
+
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (auto it = alias_expressions.find(identifier->name()); it != alias_expressions.end())
-            ast = it->second->clone();
+        if (const auto * expression = get_alias(identifier->name()))
+            ast = expression->clone();
         return;
     }
 
     /// The assigned column is a name, not an expression, so only an alias to a renamed column can be mapped.
     if (auto * assignment = ast->as<ASTAssignment>())
     {
-        if (auto it = alias_expressions.find(assignment->column_name); it != alias_expressions.end())
-            if (const auto * target = it->second->as<ASTIdentifier>())
+        if (const auto * expression = get_alias(assignment->column_name))
+            if (const auto * target = expression->as<ASTIdentifier>())
                 assignment->column_name = target->name();
     }
 
     for (auto & child : ast->children)
     {
         const IAST * old_ptr = child.get();
-        replaceAliasColumns(child, alias_expressions);
+        replaceAliasColumns(child, columns);
 
         /// Some AST classes have pointers to children elements as members (e.g. the keys of `TTL ... GROUP BY`).
         if (child.get() != old_ptr)
@@ -1524,26 +1524,32 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
 
     auto new_columns_list = make_intrusive<ASTColumns>();
     auto ordinary_columns = log_element.getColumnsDescription();
-    auto alias_columns = log_element.getNamesAndAliases();
+    for (const auto * column : {"clickhouse_version", "system_processor"})
+        if (!ordinary_columns.has(column))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "System log {} does not declare the common column {}", table_id.getNameForLogs(), column);
+
     /// S3-backed engines do not support alias columns; `shouldSkipAliasColumns` returns
     /// `true` for `SharedSystemLogFlushPolicy` and for `DefaultSystemLogFlushPolicy` when
     /// `system_tables.skip_alias_columns` is set to `true` in config.
-    if (flush_policy->shouldSkipAliasColumns())
+    const bool skip_aliases = flush_policy->shouldSkipAliasColumns();
+    if (skip_aliases && log_element.alias_columns_are_required)
     {
         /// Some logs keep their user-facing interface only in the alias columns
         /// (the `bucketed` schema of `system.metric_log` stores everything in a single Map
         /// column and exposes every metric as an alias). Silently dropping the aliases would
         /// silently break every query against such a table, so reject the combination instead.
-        if (log_element.alias_columns_are_required)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The table {} cannot be created without alias columns, but they are disabled "
-                "(the storage does not support them, or "
-                "`system_tables.skip_alias_columns` is set in the configuration). "
-                "Use another schema of this table",
-                table_id.getFullTableName());
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The table {} cannot be created without alias columns, but they are disabled "
+            "(the storage does not support them, or "
+            "`system_tables.skip_alias_columns` is set in the configuration). "
+            "Use another schema of this table",
+            table_id.getFullTableName());
     }
-    else
-        ordinary_columns.setAliases(alias_columns);
+
+    /// Even if aliases are omitted from the table, they can occur in the configured keys and TTL.
+    ColumnsDescription skipped_aliases;
+    auto & columns_with_aliases = skip_aliases ? skipped_aliases : ordinary_columns;
+    log_element.addAliases(columns_with_aliases);
 
     ParserStorageWithComment storage_parser;
 
@@ -1563,30 +1569,20 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
         /// still reference renamed columns that are kept as aliases for compatibility
         /// (e.g. `finish_date` in `system.opentelemetry_span_log`), so replace them with
         /// the aliased expressions.
-        if (!alias_columns.empty())
+        auto replace_aliases = [&](IAST *& key)
         {
-            std::unordered_map<String, ASTPtr> alias_expressions;
-            ParserExpression expression_parser;
-            for (const auto & alias : alias_columns)
-                alias_expressions[alias.name] = parseQuery(expression_parser, alias.expression,
-                    "expression for alias column " + backQuote(alias.name),
-                    0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-
-            auto replace_aliases = [&](IAST *& key)
-            {
-                if (!key)
-                    return;
-                ASTPtr new_key = key->ptr();
-                replaceAliasColumns(new_key, alias_expressions);
-                if (new_key.get() != key)
-                    storage->replace(key, new_key);
-            };
-            replace_aliases(storage->partition_by);
-            replace_aliases(storage->order_by);
-            replace_aliases(storage->primary_key);
-            replace_aliases(storage->sample_by);
-            replace_aliases(storage->ttl_table);
-        }
+            if (!key)
+                return;
+            ASTPtr new_key = key->ptr();
+            replaceAliasColumns(new_key, columns_with_aliases);
+            if (new_key.get() != key)
+                storage->replace(key, new_key);
+        };
+        replace_aliases(storage->partition_by);
+        replace_aliases(storage->order_by);
+        replace_aliases(storage->primary_key);
+        replace_aliases(storage->sample_by);
+        replace_aliases(storage->ttl_table);
 
         if (storage->partition_by)
             storage->partition_by->setParenthesized(false);
@@ -1669,7 +1665,6 @@ ASTPtr SystemLogImpl::getCreateUnionTableQuery()
     /// tables created over a table function.
     auto new_columns_list = make_intrusive<ASTColumns>();
     auto ordinary_columns = log_element.getColumnsDescription();
-    auto alias_columns = log_element.getNamesAndAliases();
     if (log_element.is_bucketed_metric_log)
     {
         /// The `Enum16` keys of `metrics` are numbered by the position of a metric, which changes between versions,
@@ -1689,18 +1684,10 @@ ASTPtr SystemLogImpl::getCreateUnionTableQuery()
         /// They are `MATERIALIZED` rather than ordinary, so that, like the `ALIAS` columns of the log table,
         /// they are not expanded by an asterisk: `SELECT *` would otherwise compute a thousand of them.
         if (!flush_policy->shouldSkipAliasColumns())
-        {
-            ColumnsDescription materialized_columns;
-            materialized_columns.setAliases(std::move(alias_columns));
-            for (auto column : materialized_columns)
-            {
-                column.default_desc.kind = ColumnDefaultKind::Materialized;
-                ordinary_columns.add(std::move(column));
-            }
-        }
+            BucketedMetricLogElement::addMetricColumns(ordinary_columns, ColumnDefaultKind::Materialized);
     }
     else if (!flush_policy->shouldSkipAliasColumns())
-        ordinary_columns.setAliases(alias_columns);
+        log_element.addAliases(ordinary_columns);
     new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
     create->set(create->columns_list, new_columns_list);
 
@@ -1770,7 +1757,13 @@ static SystemLogElementInfo getSystemLogElementInfo()
     SystemLogElementInfo info;
     info.name = []() -> String { return LogElement::name(); };
     info.getColumnsDescription = []() -> ColumnsDescription { return LogElement::getColumnsDescription(); };
-    info.getNamesAndAliases = []() -> NamesAndAliases { return LogElement::getNamesAndAliases(); };
+    info.addAliases = [](ColumnsDescription & columns)
+    {
+        if constexpr (std::is_same_v<LogElement, BucketedMetricLogElement>)
+            BucketedMetricLogElement::addMetricColumns(columns, ColumnDefaultKind::Alias);
+        else
+            columns.setAliases(LogElement::getNamesAndAliases());
+    };
     if constexpr (requires { LogElement::alias_columns_are_required; })
         info.alias_columns_are_required = LogElement::alias_columns_are_required;
     info.is_bucketed_metric_log = std::is_same_v<LogElement, BucketedMetricLogElement>;
