@@ -10,6 +10,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -62,8 +63,9 @@ UInt32 hashString(std::string_view key)
         first = static_cast<UInt8>(data[0]) | (UInt64{static_cast<UInt8>(data[size / 2])} << 8) | (UInt64{static_cast<UInt8>(data[size - 1])} << 16);
     }
 
-    const UInt64 hash = fold(first ^ 0x9E3779B97F4A7C15ULL, second ^ 0xC2B2AE3D27D4EB4FULL)
-        + fold(third ^ 0x165667B19E3779F9ULL, last ^ (0x27D4EB2F165667C5ULL + size));
+    const UInt64 hash = common::addIgnoreOverflow(
+        fold(first ^ 0x9E3779B97F4A7C15ULL, second ^ 0xC2B2AE3D27D4EB4FULL),
+        fold(third ^ 0x165667B19E3779F9ULL, last ^ (0x27D4EB2F165667C5ULL + size)));
     return static_cast<UInt32>(fold(hash, 0x9FB21C651E98DF25ULL));
 }
 
