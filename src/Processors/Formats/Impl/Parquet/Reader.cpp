@@ -2259,6 +2259,18 @@ std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::collectSortedMet
 
 void Reader::initializePrefetches()
 {
+    /// Let the reads fetch ahead over the data ranges when the scan reads each of them in full. Not when something can still
+    /// skip a registered range, because the read ahead would fetch it anyway:
+    ///  * row groups ruled out by a bloom filter, a dictionary filter or the TopN threshold;
+    ///  * pages pruned by the column index, by the JOIN runtime filter, or by `rows_to_read`;
+    ///  * with PREWHERE or a row-level filter, the column chunks read after the filter, which a selective filter skips.
+    ///    A filter over the only column that is read has nothing to skip.
+    /// Row groups that `key_condition` rules out by statistics are not registered at all, so a plain WHERE keeps it.
+    const bool read_ahead = !format_filter_info->rows_to_read && !format_filter_info->top_k_filter
+        && !format_filter_info->join_runtime_filter_predicate
+        && ((!format_filter_info->prewhere_info && !format_filter_info->row_level_filter) || primitive_columns.size() == 1)
+        && std::ranges::none_of(primitive_columns, &PrimitiveColumnInfo::use_bloom_filter)
+        && !columnIndexCanPruneRows();
     bool use_offset_index = options.format.parquet.use_offset_index || format_filter_info->prewhere_info || format_filter_info->row_level_filter
         || format_filter_info->rows_to_read
         || (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows && top_k_column_is_read)
@@ -2309,7 +2321,7 @@ void Reader::initializePrefetches()
                 /// `min_bytes_for_seek` can still be read incidentally, which costs less than a seek.
                 if (!data_not_read || column.use_dictionary_filter)
                     column.dictionary_page_prefetch = prefetcher.registerRange(
-                        start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter);
+                        start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter, read_ahead);
                 if (column.top_k_bound_from_dictionary)
                     column.top_k_dictionary_page_prefetch = prefetcher.registerRange(start, dict_page_length, /*likely_to_be_used=*/ false);
             }
@@ -2465,7 +2477,7 @@ void Reader::initializePrefetches()
             column.data_pages_prefetch = prefetcher.registerRange(
                 size_t(column.meta->meta_data.data_page_offset),
                 column.data_pages_bytes + data_pages_extra_bytes,
-                /*likely_to_be_used=*/ !read_selected_pages);
+                /*likely_to_be_used=*/ !read_selected_pages, read_ahead && data_pages_extra_bytes == 0);
         }
     }
 

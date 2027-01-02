@@ -231,6 +231,13 @@ ReturnType deserializeImpl(
     return ReturnType(false);
 }
 
+/// Only the first character of a custom delimiter is compared, the format checks the whole delimiter after the value.
+bool checkEndOfCSVValue(ReadBuffer & buf, const FormatSettings::CSV & settings)
+{
+    return buf.eof() || *buf.position() == settings.delimiter || settings.custom_delimiter.starts_with(*buf.position())
+        || *buf.position() == '\n' || *buf.position() == '\r';
+}
+
 }
 
 void SerializationBool::deserializeBinary(DB::Field & field, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -361,7 +368,7 @@ void SerializationBool::deserializeTextCSV(IColumn & column, ReadBuffer & istr, 
     if (istr.eof())
         throw Exception(ErrorCodes::CANNOT_PARSE_BOOL, "Expected boolean value but get EOF.");
 
-    deserializeImpl(column, istr, settings, [&](ReadBuffer & buf){ return buf.eof() || *buf.position() == settings.csv.delimiter || *buf.position() == '\n' || *buf.position() == '\r'; });
+    deserializeImpl(column, istr, settings, [&](ReadBuffer & buf){ return checkEndOfCSVValue(buf, settings.csv); });
 }
 
 bool SerializationBool::tryDeserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -369,7 +376,7 @@ bool SerializationBool::tryDeserializeTextCSV(IColumn & column, ReadBuffer & ist
     if (istr.eof())
         return false;
 
-    return deserializeImpl<bool>(column, istr, settings, [&](ReadBuffer & buf){ return buf.eof() || *buf.position() == settings.csv.delimiter || *buf.position() == '\n' || *buf.position() == '\r'; });
+    return deserializeImpl<bool>(column, istr, settings, [&](ReadBuffer & buf){ return checkEndOfCSVValue(buf, settings.csv); });
 }
 
 void SerializationBool::serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
