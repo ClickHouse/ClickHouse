@@ -223,6 +223,7 @@ static NO_INLINE void deserializeBinaryImpl(ColumnString::Chars & data, ColumnSt
 try
 {
     size_t offset = data.size();
+    size_t next_probe = 0;
     /// Avoiding calling resize in a loop improves the performance.
     data.resize(std::max(data.capacity(), static_cast<size_t>(4096)));
 
@@ -230,6 +231,89 @@ try
     {
         if (istr.eof())
             break;
+
+        if (i >= next_probe && istr.available() >= 17 && data.size() - offset >= 16)
+        {
+            char * pos = istr.position();
+            auto * chars = data.data();
+            const auto old_count = offsets.size();
+
+            /// Each iteration reads one length and copies 16 bytes, but advances by at most 16.
+            size_t cap = std::min({(istr.available() - 1) / 16, (data.size() - offset) / 16, limit - i, size_t{4096}});
+            /// `deserializeBinaryBulk` reserved space for all rows. Make the batch writable before
+            /// filling it, then shrink to the actual count before reading the next long string.
+            offsets.resize_assume_reserved(old_count + cap);
+            auto * ends = offsets.data() + old_count;
+            size_t n = 0;
+            size_t previous = 16;
+            size_t changes = 0;
+
+            enum class Mode
+            {
+                Probe,
+                Predict,
+                Direct
+            };
+            auto decode = [&]<Mode mode>(size_t end)
+            {
+                while (n < end)
+                {
+                    const auto tag = static_cast<UInt8>(*pos);
+                    if (tag >= 16)
+                        break;
+
+                    size_t step = tag;
+                    if constexpr (mode == Mode::Probe)
+                    {
+                        changes += previous != tag;
+                        previous = tag;
+                    }
+                    else if constexpr (mode == Mode::Predict)
+                    {
+                        if (previous != tag)
+                        {
+                            previous = tag;
+                            /// Prevent LLVM from folding the check back into a dependent load.
+                            asm volatile("" : "+r"(previous));
+                        }
+                        step = previous;
+                    }
+
+                    __builtin_memcpy(chars + offset, pos + 1, 16);
+                    pos += 1 + step;
+                    offset += step;
+                    ends[n++] = offset;
+                }
+            };
+
+            /// Count changes while decoding, without revisiting input. The initial sentinel counts as
+            /// one change. Allow up to three actual changes among the first 32 lengths.
+            /// Re-evaluate sooner when predicting: a wrong prediction on irregular data is expensive.
+            const size_t probe = std::min<size_t>(cap, 32);
+            decode.template operator()<Mode::Probe>(probe);
+            if (n == probe && n < cap)
+            {
+                if (changes <= 4)
+                {
+                    cap = std::min<size_t>(cap, 1024);
+                    decode.template operator()<Mode::Predict>(cap);
+                }
+                else
+                    decode.template operator()<Mode::Direct>(cap);
+            }
+
+            /// Give the ordinary reader a run when the first row is outside the predictor's domain.
+            if (n == 0)
+                next_probe = i + 128;
+            istr.position() = pos;
+            offsets.resize_assume_reserved(old_count + n);
+            i += n;
+            if (n == cap)
+            {
+                --i;
+                continue;
+            }
+        }
 
         UInt64 size = 0;
         readVarUInt(size, istr);
