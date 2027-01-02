@@ -2378,7 +2378,8 @@ inline bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, c
 
 /// Skip data until start of the next row or eof (the end of row is determined by two delimiters:
 /// row_after_delimiter and row_between_delimiter).
-void skipToNextRowOrEof(PeekableReadBuffer & buf, const String & row_after_delimiter, const String & row_between_delimiter, bool skip_spaces);
+/// Leave the separator in the buffer for formats that consume it before reading each row.
+void skipToNextRowOrEof(PeekableReadBuffer & buf, const String & row_after_delimiter, const String & row_between_delimiter, bool skip_spaces, bool consume_row_between_delimiter = true);
 
 void readParsedValueIntoString(String & s, ReadBuffer & buf, std::function<void(ReadBuffer &)> parse_func);
 
