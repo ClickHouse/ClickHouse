@@ -2102,6 +2102,7 @@ def test_server_credentials_on_reload(cluster):
     key = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 
     node.query("DROP TABLE IF EXISTS test_server_credentials_reload SYNC")
+    node.query("DROP TABLE IF EXISTS test_server_credentials_function_reload SYNC")
     node.query("DROP TABLE IF EXISTS test_server_credentials_disk_reload SYNC")
     node.query("DROP TABLE IF EXISTS test_server_credentials_include_disk_reload SYNC")
     node.query("DROP TABLE IF EXISTS system.test_server_credentials_system_disk_reload SYNC")
@@ -2117,6 +2118,14 @@ def test_server_credentials_on_reload(cluster):
     )
     azure_query(node, "INSERT INTO test_server_credentials_reload VALUES (7)")
     assert azure_query(node, "SELECT * FROM test_server_credentials_reload").strip() == "7"
+
+    # The same as a table function. Its load must not check or create the container, which is private.
+    azure_query(
+        node,
+        "CREATE TABLE test_server_credentials_function_reload (x UInt8)"
+        " AS azureBlobStorage(azure_server_credentials_reload, format = 'CSV', structure = 'x UInt8')",
+    )
+    assert azure_query(node, "SELECT * FROM test_server_credentials_function_reload").strip() == "7"
 
     # Without the account key the stored definition resolves to the server's own identity.
     node.query("ALTER NAMED COLLECTION azure_server_credentials_reload DELETE account_name, account_key")
@@ -2165,6 +2174,12 @@ def test_server_credentials_on_reload(cluster):
     node.query_and_get_error(
         "SELECT * FROM test_server_credentials_reload", settings={"azure_sdk_max_retries": 0}
     )
+
+    error = node.query_and_get_error(
+        "SELECT * FROM test_server_credentials_function_reload", settings={"azure_sdk_max_retries": 0}
+    )
+    assert "ACCESS_DENIED" not in error and "ASYNC_LOAD_WAIT_FAILED" not in error, error
+    node.query("DROP TABLE test_server_credentials_function_reload SYNC")
 
     assert node.query("EXISTS TABLE test_server_credentials_disk_reload").strip() == "1"
     assert node.query("EXISTS TABLE test_server_credentials_include_disk_reload").strip() == "1"

@@ -304,7 +304,8 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
 
     /// The arguments of the delegate come from the same definition. A stored one must load as with the delegate itself:
     /// e.g. an S3 URL with user information from an older version is ignored, not rejected.
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context, arguments_from_stored_definition, creates_table);
+    delegate = TableFunctionFactory::instance().get(
+        delegate_ast, context, arguments_from_stored_definition, creates_table, loading_mode);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
