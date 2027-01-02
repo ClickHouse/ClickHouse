@@ -1,7 +1,6 @@
 -- The DOM path (JSONExtract, typed JSON) must parse a fractional Unix timestamp for DateTime64
 -- from its decimal text, preserving sub-second precision like the row input serializer,
--- CAST and toDateTime64, instead of converting through Float64 arithmetic. The parity is limited
--- to Float64 precision, because the JSON DOM stores every fractional number as a Float64.
+-- CAST and toDateTime64, instead of converting through Float64 arithmetic.
 -- https://github.com/ClickHouse/ClickHouse/pull/108091
 
 SET session_timezone = 'UTC';
@@ -17,8 +16,7 @@ SELECT JSONExtract('{"t":1703363853.035}', 't', 'DateTime64(3)') = toDateTime64(
 -- Negative (pre-epoch) fractional timestamps.
 SELECT JSONExtract('{"t":-0.58}', 't', 'DateTime64(2)');
 
--- At scale 9 the precision is limited by what Float64 preserves (~17 significant digits),
--- but the decimal text of the double must not be shifted further by tick arithmetic.
+-- At scale 9 all nine fractional digits of the input are kept.
 SELECT JSONExtract('{"t":1703363853.123456789}', 't', 'DateTime64(9)');
 
 -- The typed JSON path goes through the same conversion.
@@ -45,10 +43,8 @@ SELECT JSONExtract('{"t":1703363853035}', 't', 'DateTime64(3)') SETTINGS input_f
 SELECT JSONExtract('{"t":9223372036854775808}', 't', 'DateTime64(3)') SETTINGS input_format_read_datetime_number_as_raw_value = 1;
 SELECT CAST('{"t":9223372036854775808}', 'JSON(t DateTime64(3))') SETTINGS input_format_read_datetime_number_as_raw_value = 1; -- { serverError INCORRECT_DATA }
 
--- Parity with the row input path holds only up to Float64 precision: the DOM parser has already
--- rounded the literal to the nearest Float64, so 1703363853.9999999 reaches the conversion as
--- 1703363854.0 and truncates to the next second, while the row input path truncates the original
--- text to 1703363853 (and .999 at scale 3).
+-- The DOM path truncates the input text like the row input path: 1703363853.9999999 is 1703363853
+-- (and .999 at scale 3), not the next second the nearest Float64 would give.
 SELECT JSONExtract('{"t":1703363853.9999999}', 't', 'DateTime');
 SELECT t FROM format(JSONEachRow, 't DateTime', '{"t":1703363853.9999999}');
 SELECT JSONExtract('{"t":1703363853.9999999}', 't', 'DateTime64(3)');

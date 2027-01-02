@@ -16,6 +16,7 @@
 #include <Common/StringUtils.h>
 
 #include <limits>
+#include <optional>
 
 namespace DB
 {
@@ -24,7 +25,7 @@ namespace DB
 /// It provides ability to parse JSONs using rapidjson library.
 struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - value_pool_buffer is arena storage, written before read
 {
-    RapidJSONParser() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    explicit RapidJSONParser(bool keep_number_text_ = false) : keep_number_text(keep_number_text_) {} /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
     /// `document` points to `value_pool`, whose bookkeeping lives inside `value_pool_buffer`, so a
     /// copy or a move would leave one of the three aiming into the other object.
     RapidJSONParser(const RapidJSONParser &) = delete;
@@ -76,6 +77,12 @@ struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-m
         [[nodiscard]] ALWAYS_INLINE Int64 getInt64() const { return ptr->GetInt64(); }
         [[nodiscard]] ALWAYS_INLINE UInt64 getUInt64() const { return ptr->GetUint64(); }
         [[nodiscard]] ALWAYS_INLINE double getDouble() const { return ptr->GetDouble(); }
+        [[nodiscard]] ALWAYS_INLINE std::optional<std::string_view> getNumberText() const
+        {
+            if (!ptr->HasNumberText())
+                return std::nullopt;
+            return std::string_view{ptr->GetNumberText(), ptr->GetNumberTextLength()};
+        }
         [[nodiscard]] ALWAYS_INLINE bool getBool() const { return ptr->GetBool(); }
         [[nodiscard]] ALWAYS_INLINE std::string_view getString() const { return {ptr->GetString(), ptr->GetStringLength()}; }
         [[nodiscard]] Array getArray() const;
@@ -198,7 +205,10 @@ struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-m
         /// Realigns this frame, so the reader in `ParseStream` has the same offset in a cache line for every caller.
         alignas(CH_CACHE_LINE_SIZE) rapidjson::MemoryStream ms(json.data(), json.size());
         rapidjson::EncodedInputStream<rapidjson::UTF8<>, rapidjson::MemoryStream> is(ms);
-        document.ParseStream(is);
+        if (keep_number_text)
+            document.ParseStream<rapidjson::kParseDefaultFlags | rapidjson::kParseNumberTextFlag>(is);
+        else
+            document.ParseStream(is);
         if (document.HasParseError() || (ms.Tell() != json.size()))
             return false;
         result = document;
@@ -219,6 +229,7 @@ private:
     alignas(8) char value_pool_buffer[value_pool_buffer_size];
     PoolAllocator value_pool{value_pool_buffer, value_pool_buffer_size};
     Document document{&value_pool};
+    bool keep_number_text = false;
 };
 
 inline ALWAYS_INLINE RapidJSONParser::Array RapidJSONParser::Element::getArray() const
