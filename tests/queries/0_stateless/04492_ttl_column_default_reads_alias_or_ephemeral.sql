@@ -153,3 +153,23 @@ INSERT INTO t_materialize (d, k, q, w, t, arr, w2) SELECT if(number % 2 = 0, '20
 ALTER TABLE t_materialize MATERIALIZE TTL SETTINGS mutations_sync = 2;
 SELECT 'materialize ttl', countIf(w = concat(q, 'x') AND w2 = 'fieldy'), countIf(w = 'stored' AND w2 = 'stored') FROM t_materialize;
 DROP TABLE t_materialize;
+
+-- Defaults that read a column only through an EPHEMERAL expression, subcolumns or a chain of aliases, and a column named `_dummy`.
+DROP TABLE IF EXISTS t_narrow;
+CREATE TABLE t_narrow (d Date, k UInt32, q String,
+    e String EPHEMERAL concat(q, 'e'),
+    w String DEFAULT concat(e, '!') TTL d + INTERVAL 1 DAY,
+    t Tuple(b String), arr Array(UInt8),
+    w2 String DEFAULT concat(t.b, toString(arr.size0)) TTL d + INTERVAL 1 DAY,
+    a1 String ALIAS a2, a2 String ALIAS concat(q, '2'),
+    w3 String DEFAULT a1 TTL d + INTERVAL 1 DAY,
+    `_dummy` String DEFAULT 'D' TTL d + INTERVAL 1 DAY)
+    ENGINE = MergeTree ORDER BY k SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_narrow (d, k, q, e, w, t, arr, w2, w3, `_dummy`) SELECT if(number % 2 = 0, '2000-01-01', '2100-01-01'), number, toString(number),
+    'given', 'stored', tuple(concat('t', toString(number))), range(number % 3), 'stored', 'stored', 'stored' FROM numbers(100);
+OPTIMIZE TABLE t_narrow FINAL;
+SELECT 'narrow', d < '2050-01-01' AS expired, countIf(w = concat(q, 'e!')), countIf(w2 = concat(t.b, toString(length(arr)))),
+    countIf(w3 = concat(q, '2')), countIf(`_dummy` = 'D'),
+    countIf(w = 'stored' AND w2 = 'stored' AND w3 = 'stored' AND `_dummy` = 'stored'), count()
+    FROM t_narrow GROUP BY expired ORDER BY expired;
+DROP TABLE t_narrow;
