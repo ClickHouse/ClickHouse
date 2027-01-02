@@ -1,0 +1,20 @@
+SETTINGS best_effort overrides URL basic
+2026-02-03 21:03:24
+SETTINGS basic overrides URL best_effort
+BAD_QUERY_PARAMETER
+URL setting without SETTINGS clause
+2026-02-03 21:03:24
+SETTINGS binds the parameter and the format setting, no URL parameters
+2026-02-03 21:03:24
+parameterized setting bound by SETTINGS, with an unrelated URL parameter
+2
+parameterized query setting next to an engine setting in CREATE DATABASE
+1
+SETTINGS of the SELECT in CREATE TABLE ... AS SELECT
+2026-02-03 21:03:24
+query setting mixed into the engine SETTINGS of CREATE TABLE
+1	2026-02-03 21:03:24
+settings profile in SETTINGS
+2026-02-03 21:03:24
+native client: parameterized destination of INSERT SELECT with an external table
+2026-02-03 21:03:24

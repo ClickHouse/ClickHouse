@@ -106,7 +106,7 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             for (const auto & [name, value] : settings->query_parameters)
                 scoped_parameters.insert_or_assign(name, value);
 
-        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters);
+        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters, format_settings);
         scoped_visitor.visitChildren(ast);
         num_replaced_parameters += scoped_visitor.getNumberOfReplacedParameters();
     }
@@ -243,7 +243,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 
 }
 
-Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name)
+Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name, bool is_setting_value)
 {
     const auto data_type = DataTypeFactory::instance().get(type_name);
 
@@ -263,7 +263,6 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     auto temp_column_ptr = data_type->createColumn();
     IColumn & temp_column = *temp_column_ptr;
     ReadBufferFromString read_buffer{value};
-    FormatSettings format_settings;
 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
     try
@@ -292,8 +291,21 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     /// because CAST from field may not work correctly (for example for type IPv6, JSON, Dynamic, etc).
     if (needCastFromString(data_type))
     {
+        /// This is an internal round-trip: the value is parsed back by `_CAST` from `String`.
+        /// Use the default settings so that output format settings (e.g. `output_format_float_precision`
+        /// or `output_format_json_quote_64bit_integers`) cannot change the value. The exception is the
+        /// boolean representations: `_CAST` parses with the settings of the query, which recognize only
+        /// the custom spellings of `Bool` inside e.g. `Variant(Bool, String)`, so write the same spellings.
+        /// A setting value is not parsed by `_CAST` but by the settings machinery, which accepts only the
+        /// canonical spellings of booleans, so it keeps the default representations.
+        FormatSettings round_trip_settings;
+        if (!is_setting_value)
+        {
+            round_trip_settings.bool_true_representation = format_settings.bool_true_representation;
+            round_trip_settings.bool_false_representation = format_settings.bool_false_representation;
+        }
         WriteBufferFromOwnString value_buf;
-        serialization->serializeText(temp_column, 0, value_buf, format_settings);
+        serialization->serializeText(temp_column, 0, value_buf, round_trip_settings);
         literal = value_buf.str();
     }
     else
@@ -312,7 +324,7 @@ void ReplaceQueryParameterVisitor::visitQueryParameter(ASTPtr & ast)
     String alias = ast_param.alias;
 
     const auto data_type = DataTypeFactory::instance().get(type_name);
-    Field literal = resolveParameterValueAsField(ast_param.name, type_name);
+    Field literal = resolveParameterValueAsField(ast_param.name, type_name, /* is_setting_value = */ false);
 
     ast = makeASTForQueryParameter(literal, type_name, data_type);
 
@@ -337,7 +349,7 @@ void ReplaceQueryParameterVisitor::visitSettingsChanges(SettingsChanges & change
         if (!param)
             continue; /// Some other AST-valued setting, e.g. `disk = disk(...)`; leave it untouched.
 
-        change.value = resolveParameterValueAsField(param->name, param->type);
+        change.value = resolveParameterValueAsField(param->name, param->type, /* is_setting_value = */ true);
     }
 }
 
@@ -346,9 +358,9 @@ void ReplaceQueryParameterVisitor::visitSetQuery(ASTSetQuery & set_query)
     visitSettingsChanges(set_query.changes);
 }
 
-void replaceQueryParametersInSettingsChanges(SettingsChanges & changes, const NameToNameMap & parameters)
+void replaceQueryParametersInSettingsChanges(SettingsChanges & changes, const NameToNameMap & parameters, const FormatSettings & format_settings)
 {
-    ReplaceQueryParameterVisitor(parameters).visitSettingsChanges(changes);
+    ReplaceQueryParameterVisitor(parameters, format_settings).visitSettingsChanges(changes);
 }
 
 void ReplaceQueryParameterVisitor::visitIdentifier(ASTPtr & ast)

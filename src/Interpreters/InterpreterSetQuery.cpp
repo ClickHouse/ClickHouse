@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/IDatabase.h>
+#include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -81,7 +82,7 @@ BlockIO InterpreterSetQuery::execute()
     /// Work on a copy so the original AST keeps the placeholders: they are still needed by the
     /// old-server compatibility rewrite in ClientBase::processOrdinaryQuery.
     SettingsChanges changes = ast.changes;
-    replaceQueryParametersInSettingsChanges(changes, getContext()->getQueryParameters());
+    replaceQueryParametersInSettingsChanges(changes, getContext()->getQueryParameters(), getFormatSettings(getContext()));
     /// A session-wide value would also detach the `SET` that turns it back off,
     /// which is likely to cause confusion.
     if (changes.tryGet("run_query_in_background"))
@@ -124,7 +125,7 @@ void InterpreterSetQuery::executeForCurrentContext(bool ignore_setting_constrain
     /// Resolve query parameters used as setting values, e.g. `SELECT ... SETTINGS max_threads = {threads:UInt64}`.
     /// Work on a copy so the original AST keeps the placeholders (see the note in execute()).
     SettingsChanges changes = ast.changes;
-    replaceQueryParametersInSettingsChanges(changes, getContext()->getQueryParameters());
+    replaceQueryParametersInSettingsChanges(changes, getContext()->getQueryParameters(), getFormatSettings(getContext()));
     /// const on purpose - see the note in execute().
     if (!ignore_setting_constraints)
     {
@@ -270,6 +271,28 @@ std::optional<EngineSettingsSupport> getEngineSettingsSupport(const ASTCreateQue
 }
 }
 
+
+void InterpreterSetQuery::getQuerySettingsFromEngineSettings(
+    const ASTCreateQuery & create, ContextMutablePtr context_, SettingsChanges & changes, std::vector<String> & default_settings)
+{
+    /// The same conditions as in `applySettingsFromQuery`.
+    if (create.select || create.settings_ast || !create.storage || !create.storage->settings
+        || context_->getApplicationType() == Context::ApplicationType::CLIENT)
+        return;
+
+    auto engine_settings_support = getEngineSettingsSupport(create, context_);
+    if (!engine_settings_support)
+        return;
+
+    const Settings & context_settings = context_->getSettingsRef();
+    const ASTSetQuery & engine_settings = *create.storage->settings;
+    for (const auto & change : engine_settings.changes)
+        if (!engine_settings_support->isEngineSetting(change.name) && context_settings.has(change.name))
+            changes.push_back(change);
+    for (const auto & name : engine_settings.default_settings)
+        if (!engine_settings_support->isEngineSetting(name) && context_settings.has(name))
+            default_settings.push_back(name);
+}
 
 bool InterpreterSetQuery::queryAddsQueryParameters(const ASTPtr & ast)
 {
@@ -420,7 +443,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
             CoreSettingsFromQuery core = (backup_query->kind == ASTBackupQuery::Kind::BACKUP)
                 ? BackupSettings::extractCoreSettingsFromQuery(*backup_query)
                 : RestoreSettings::extractCoreSettingsFromQuery(*backup_query);
-            replaceQueryParametersInSettingsChanges(core.changes, context_->getQueryParameters());
+            replaceQueryParametersInSettingsChanges(core.changes, context_->getQueryParameters(), getFormatSettings(context_));
 
             /// Both carriers are checked before either is applied, so a violation leaves the statement without
             /// effect.
