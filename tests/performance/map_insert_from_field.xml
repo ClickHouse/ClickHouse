@@ -1,0 +1,26 @@
+<test>
+    <!-- The result of these aggregate functions is a `Map` `Field` per group, inserted into the result column. Many groups make the insertion a large part of the query. -->
+    <create_query>
+        CREATE TABLE map_insert_from_field (series UInt32, time DateTime, attributes Map(LowCardinality(String), String))
+        ENGINE = MergeTree ORDER BY (series, time)
+    </create_query>
+    <fill_query>
+        INSERT INTO map_insert_from_field
+        SELECT
+            intDiv(number, 240) AS series,
+            toDateTime('2026-01-01 10:00:00', 'UTC') + number % 240 * 15,
+            map('service.name', 'service-' || toString(series % 20), 'service.version', '1.' || toString(series % 3) || '.0',
+                'service.instance.id', hex(sipHash128(series % 200)), 'k8s.pod.name', 'service-' || toString(series % 20) || '-' || hex(cityHash64(series % 200)),
+                'k8s.namespace.name', 'namespace-' || toString(series % 5), 'k8s.node.name', 'node-' || toString(series % 40) || '.internal.example',
+                'k8s.container.name', 'main', 'host.name', 'node-' || toString(series % 40), 'cloud.region', 'region-' || toString(series % 3),
+                'telemetry.sdk.language', 'go')
+        FROM numbers(1200000)
+        SETTINGS max_insert_threads = 1
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE map_insert_from_field FINAL</fill_query>
+
+    <query>SELECT series, toStartOfMinute(time) AS minute, argMax(attributes, time) FROM map_insert_from_field GROUP BY series, minute FORMAT Null</query>
+    <query>SELECT series, toStartOfMinute(time) AS minute, any(attributes) FROM map_insert_from_field GROUP BY series, minute FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS map_insert_from_field</drop_query>
+</test>

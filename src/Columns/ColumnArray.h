@@ -114,6 +114,9 @@ public:
         IColumn::FilterView condition) override;
     void insert(const Field & x) override;
     bool tryInsert(const Field & x) override;
+    /// Append one array with these elements. An `Array` and a `Map` keep them in the same container.
+    void insertElements(const VectorWithMemoryTracking<Field> & elements);
+    bool tryInsertElements(const VectorWithMemoryTracking<Field> & elements);
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     void insertFrom(const IColumn & src_, size_t n) override;
     void insertManyFrom(const IColumn & src, size_t position, size_t length) override;

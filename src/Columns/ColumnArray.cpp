@@ -678,10 +678,14 @@ void ColumnArray::updateHashFast(SipHash & hash) const
 
 void ColumnArray::insert(const Field & x)
 {
-    const Array & array = x.safeGet<Array>();
-    size_t size = array.size();
+    insertElements(x.safeGet<Array>());
+}
+
+void ColumnArray::insertElements(const VectorWithMemoryTracking<Field> & elements)
+{
+    size_t size = elements.size();
     for (size_t i = 0; i < size; ++i)
-        getData().insert(array[i]);
+        getData().insert(elements[i]);
     getOffsets().push_back(getOffsets().back() + size);
 }
 
@@ -690,11 +694,15 @@ bool ColumnArray::tryInsert(const Field & x)
     if (x.getType() != Field::Types::Which::Array)
         return false;
 
-    const Array & array = x.safeGet<Array>();
-    size_t size = array.size();
+    return tryInsertElements(x.safeGet<Array>());
+}
+
+bool ColumnArray::tryInsertElements(const VectorWithMemoryTracking<Field> & elements)
+{
+    size_t size = elements.size();
     for (size_t i = 0; i < size; ++i)
     {
-        if (!getData().tryInsert(array[i]))
+        if (!getData().tryInsert(elements[i]))
         {
             getData().popBack(i);
             return false;

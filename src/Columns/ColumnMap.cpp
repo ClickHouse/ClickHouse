@@ -141,8 +141,7 @@ void ColumnMap::insertData(const char *, size_t)
 
 void ColumnMap::insert(const Field & x)
 {
-    const auto & map = x.safeGet<Map>();
-    nested->insert(Array(map.begin(), map.end()));
+    getNestedColumn().insertElements(x.safeGet<Map>());
 }
 
 bool ColumnMap::tryInsert(const Field & x)
@@ -150,8 +149,7 @@ bool ColumnMap::tryInsert(const Field & x)
     if (x.getType() != Field::Types::Which::Map)
         return false;
 
-    const auto & map = x.safeGet<Map>();
-    return nested->tryInsert(Array(map.begin(), map.end()));
+    return getNestedColumn().tryInsertElements(x.safeGet<Map>());
 }
 
 void ColumnMap::insertDefault()
