@@ -1,0 +1,52 @@
+a column plus or minus a constant
+5005000	5015000	5025000	4955000	-15000	655345000	500.5	-1.5
+5005000	5015000	5025000	4955000	-15000	655345000	500.5	-1.5
+a filter, groups and conditions
+-50	4600	460	3040	\N
+-49	4610	461	3555	\N
+-48	4620	462	3560	\N
+-50	4600	460	3040	\N
+-49	4610	461	3555	\N
+-48	4620	462	3560	\N
+no rows
+\N	\N	0
+a limit before the math pipe
+55	5.5	10
+55	5.5	10
+the columns of other types and other expressions are calculated as before
+5000	250000	50	660355000	5000000	9990000	5025000	5000000
+5000	250000	50	660355000	5000000	9990000	5025000	5000000
+the field replaces the column it is calculated from
+5005000	500.5
+5005000	500.5
+a field calculated from another field of the same pipe
+5005000	5015000
+5005000	5015000
+the name of the column is a key of the stats pipe
+0	1252500	250.5
+500	3752500	750.5
+0	1252500	250.5
+500	3752500	750.5
+the name of the column or of the field is a result of the stats pipe
+5005000	10000
+10000	5005000
+5005000
+5005000	10000
+the field is a key of the stats pipe
+-49	-4900	45000
+-48	-4800	45100
+-47	-4700	45200
+-49	-4900	45000
+-48	-4800	45100
+-47	-4700	45200
+a pipe between the math pipe and the stats pipe
+55
+55
+5005000	5015000
+55	5005000	5015000
+a stats pipe inside a filter of a stats pipe
+-44	7	7	1
+-44	7	7	1
+from the statistics
+5005000	5015000	-35000	500.5	10000
+1

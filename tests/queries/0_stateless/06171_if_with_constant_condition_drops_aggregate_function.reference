@@ -1,0 +1,25 @@
+Only the chosen aggregate function is calculated
+4500	2997
+0	1
+The aggregate function is chosen by the type of a column
+4500	Float64
+1	1
+With keys, in HAVING and in ORDER BY
+0	297
+1	299
+9
+6
+2
+On several shards
+9000
+A column of a subquery that only the dropped argument used
+0	0
+1	2
+The aggregate function remains if the chosen argument has no aggregate function: the query has one row
+5	5
+1
+45
+1
+arrayJoin remains
+2000	9000
+9000
