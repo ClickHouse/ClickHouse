@@ -1,0 +1,31 @@
+-- plan: plain keys, OFF keeps single-node memory-efficient merges
+2	2	3	0	2
+-- plan: plain keys, ON shuffles partial states (including with default max_bytes_ratio_before_external_group_by)
+2	0	1	2	0
+-- plan: aliased key subset with asymmetric buckets (M = 4, N = 3)
+2	1	2	0
+-- plan: cross-type join keys (hash_cast_types)
+2	1	2	0
+-- plan: WINDOW PARTITION BY over partial aggregation
+1	1	1	0
+-- plan negative: stateful intermediate expression stays single-node on left side
+2	2	1	1
+-- plan negative: Float64 key and Float64 hash_cast_type stay single-node on both sides
+2	3	0	2
+-- plan negative: computed scatter key stays single-node on left side
+2	2	1	1
+-- plan negative: GROUPING SETS stays single-node on left side
+2	2	1	1
+-- result: plain keys (local, OFF, ON)
+100	4827185690077179211
+100	4827185690077179211
+100	4827185690077179211
+-- result: aliased key subset, forced two-level, M = 4, N = 3 (local, ON)
+700	8322384503375088481
+700	8322384503375088481
+-- result: cross-type join keys (local, ON)
+100	4827185690077179211
+100	4827185690077179211
+-- result: WINDOW PARTITION BY over partial aggregation (local, ON)
+700	4235594070889319674
+700	4235594070889319674
