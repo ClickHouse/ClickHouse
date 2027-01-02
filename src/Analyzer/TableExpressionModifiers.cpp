@@ -26,6 +26,9 @@ void TableExpressionModifiers::dump(WriteBuffer & buffer) const
 
     if (stream_settings)
         buffer << ", stream";
+
+    if (!filter_selected_by_alias.empty())
+        buffer << ", filter_selected_by_alias: " << filter_selected_by_alias;
 }
 
 void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
@@ -81,6 +84,13 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
             hash_state.update(stream_settings->window->slide_kind.toBinary());
             hash_state.update(stream_settings->window->slide);
         }
+    }
+
+    /// The hash is a part of names in the blocks that servers exchange, so it changes only if there is a filter.
+    if (!filter_selected_by_alias.empty())
+    {
+        hash_state.update(filter_selected_by_alias.size());
+        hash_state.update(filter_selected_by_alias);
     }
 }
 

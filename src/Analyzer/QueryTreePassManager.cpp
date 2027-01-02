@@ -307,7 +307,8 @@ void addQueryTreeResolvePasses(
         positional_arguments_already_resolved,
         std::move(replaced_storage),
         view_source_in_subqueries,
-        allow_compound_table_identifier_qualification));
+        allow_compound_table_identifier_qualification,
+        /*record_filters_selected_by_alias=*/ !header_must_not_change));
     manager.addPass(std::make_unique<GroupingFunctionsResolvePass>());
     manager.addPass(std::make_unique<AutoFinalOnQueryPass>());
     /// This pass should be run for the secondary queries

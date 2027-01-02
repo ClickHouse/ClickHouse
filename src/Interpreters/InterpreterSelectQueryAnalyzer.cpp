@@ -430,6 +430,8 @@ void replaceStorageInQueryTree(QueryTreeNodePtr & query_tree, const ContextPtr &
             continue;
 
         auto replacement_table_expression = std::make_shared<TableNode>(storage, context);
+        /// `setAlias` keeps the alias it replaces as the original one, by which `additional_table_filters` find the table.
+        replacement_table_expression->setAlias(node->getOriginalAlias());
         replacement_table_expression->setAlias(node->getAlias());
 
         if (auto table_expression_modifiers = table_node.getTableExpressionModifiers())
@@ -475,9 +477,16 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 
     /// We should not apply any query tree level optimizations on shards
     /// because it can lead to a changed header.
+    const bool is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     const bool only_resolve = select_query_options.ignore_ast_optimizations
         || select_query_options.is_create_view
-        || context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+        || is_secondary_query;
+
+    /// The query of a materialized view on an `INSERT` that another server sent: only this server reads its result.
+    const bool replaces_view_source = storage && storage == context->getViewSource();
+    const bool header_must_not_change = select_query_options.ignore_ast_optimizations
+        || select_query_options.is_create_view
+        || (is_secondary_query && !replaces_view_source);
 
     QueryTreePassManager query_tree_pass_manager(context);
     /// Only this analysis swaps the view source in, so only it may analyze the view source table without data.
@@ -485,10 +494,10 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         query_tree_pass_manager,
         select_query_options.only_analyze,
         select_query_options.positional_arguments_already_resolved,
-        storage && storage == context->getViewSource() ? storage : nullptr,
+        replaces_view_source ? storage : nullptr,
         select_query_options.view_source_in_subqueries,
         /*allow_compound_table_identifier_qualification=*/ true,
-        /*header_must_not_change=*/ only_resolve);
+        header_must_not_change);
 
     /// Collect origins before optimization. A rewrite can turn an expression with no origin into a column.
     query_tree_pass_manager.runOnlyResolve(query_tree);
