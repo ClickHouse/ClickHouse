@@ -57,6 +57,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
@@ -99,6 +100,7 @@ namespace ErrorCodes
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
@@ -164,6 +166,27 @@ void parseSettingsChangesAndResets(const ASTSetQuery & set_query, SettingsChange
     }
 }
 
+/// Rebuilds the effective `MergeTree` settings from `settings_defaults` overlaid with `metadata.getSettingsChanges()`.
+MergeTreeSettings getEffectiveMergeTreeSettings(
+    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings_defaults)
+{
+    MergeTreeSettings effective_settings = settings_defaults;
+    if (metadata.hasSettingsChanges())
+    {
+        SettingsChanges builtin_changes;
+        const auto settings_changes_ast = metadata.getSettingsChanges();
+        for (const auto & change : settings_changes_ast->as<ASTSetQuery &>().changes)
+        {
+            if (MergeTreeSettings::hasBuiltin(change.name))
+                builtin_changes.push_back(change);
+        }
+        /// Only settings-derived metadata is read here, and this runs before the statement is
+        /// known to be allowed, so the `disk` setting is left unresolved rather than creating the disk.
+        effective_settings.applyChangesLeavingDiskUnresolved(builtin_changes);
+    }
+    return effective_settings;
+}
+
 /// Rebuilds the implicit minmax indices from the `SETTINGS` clause. A setting dropped from it falls
 /// back to `settings_defaults`, the engine's config defaults. Engines without implicit indices pass none.
 void refreshSettingsDerivedMetadata(
@@ -172,17 +195,7 @@ void refreshSettingsDerivedMetadata(
     if (!settings_defaults)
         return;
 
-    MergeTreeSettings effective_settings = *settings_defaults;
-    SettingsChanges builtin_changes;
-    const auto settings_changes_ast = metadata.getSettingsChanges();
-    for (const auto & change : settings_changes_ast->as<ASTSetQuery &>().changes)
-    {
-        if (MergeTreeSettings::hasBuiltin(change.name))
-            builtin_changes.push_back(change);
-    }
-    /// Only the implicit-index settings below are read here, and this runs before the statement is
-    /// known to be allowed, so the `disk` setting is left unresolved rather than creating the disk.
-    effective_settings.applyChangesLeavingDiskUnresolved(builtin_changes);
+    const MergeTreeSettings effective_settings = getEffectiveMergeTreeSettings(metadata, *settings_defaults);
 
     metadata.add_minmax_index_for_numeric_columns = effective_settings[MergeTreeSetting::add_minmax_index_for_numeric_columns];
     metadata.add_minmax_index_for_string_columns = effective_settings[MergeTreeSetting::add_minmax_index_for_string_columns];
@@ -501,7 +514,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         const auto & ast_stat_decl = command_ast->statistics_decl->as<ASTStatisticsDeclaration &>();
 
         command.statistics_columns = ast_stat_decl.getColumnNames();
-        command.statistics_types = ast_stat_decl.getTypeNames();
+        if (ast_stat_decl.types)
+            command.statistics_types = ast_stat_decl.getTypeNames();
         command.if_not_exists = command_ast->if_not_exists;
 
         return command;
@@ -1177,11 +1191,62 @@ void AlterCommand::apply(
             }
         }
 
-        auto stats_vec = ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
-        for (const auto & [stats_column_name, stats] : stats_vec)
+        const auto & ast_stat_decl = statistics_decl->as<const ASTStatisticsDeclaration &>();
+        if (ast_stat_decl.types)
         {
-            metadata.columns.modify(stats_column_name,
-                [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
+            auto stats_vec = ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
+            for (const auto & [stats_column_name, stats] : stats_vec)
+            {
+                metadata.columns.modify(stats_column_name,
+                    [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
+            }
+        }
+        else
+        {
+            if (!settings_defaults)
+                return;
+
+            for (const auto & stats_column_name : statistics_columns)
+            {
+                if (!metadata.columns.hasPhysical(stats_column_name))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY, "Incorrect column name {}", stats_column_name);
+            }
+
+            const MergeTreeSettings effective_settings = getEffectiveMergeTreeSettings(metadata, *settings_defaults);
+            const String auto_stats_str = effective_settings[MergeTreeSetting::auto_statistics_types];
+            if (auto_stats_str.find_first_not_of(" \t\r\n") == String::npos)
+                throw Exception(
+                    ErrorCodes::ILLEGAL_STATISTICS,
+                    "Cannot add statistics without TYPE because effective `auto_statistics_types` is empty");
+
+            auto stats_ast_map = parseColumnStatisticsFromString(auto_stats_str, /*is_implicit=*/ false);
+            const auto & factory = MergeTreeStatisticsFactory::instance();
+
+            VectorWithMemoryTracking<std::pair<String, ColumnStatisticsDescription>> stats_vec;
+            stats_vec.reserve(statistics_columns.size());
+
+            for (const auto & stats_column_name : statistics_columns)
+            {
+                const auto & column = metadata.columns.getPhysical(stats_column_name);
+                ColumnStatisticsDescription candidate;
+                candidate.data_type = column.type;
+                candidate.types_to_desc = stats_ast_map;
+
+                auto filtered = factory.cloneWithSupportedStatistics(candidate, column.type);
+                if (filtered.empty())
+                    throw Exception(
+                        ErrorCodes::ILLEGAL_STATISTICS,
+                        "Cannot add statistics for column {} of type {}: none of the table's `auto_statistics_types` ('{}') support this data type",
+                        backQuoteIfNeed(stats_column_name), column.type->getName(), auto_stats_str);
+
+                stats_vec.emplace_back(stats_column_name, std::move(filtered));
+            }
+
+            for (const auto & [stats_column_name, stats] : stats_vec)
+            {
+                metadata.columns.modify(stats_column_name,
+                    [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
+            }
         }
     }
     else if (type == DROP_STATISTICS)

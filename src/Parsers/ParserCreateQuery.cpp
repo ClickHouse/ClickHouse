@@ -221,15 +221,20 @@ bool ParserStatisticsDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected &
     if (!columns_p.parse(pos, columns, expected))
         return false;
 
-    if (!s_type.ignore(pos, expected))
+    if (s_type.ignore(pos, expected))
+    {
+        if (!types_p.parse(pos, types, expected))
+            return false;
+    }
+    else if (require_types)
+    {
         return false;
-
-    if (!types_p.parse(pos, types, expected))
-        return false;
+    }
 
     auto stat = make_intrusive<ASTStatisticsDeclaration>();
     stat->set(stat->columns, columns);
-    stat->set(stat->types, types);
+    if (types)
+        stat->set(stat->types, types);
     node = stat;
 
     return true;

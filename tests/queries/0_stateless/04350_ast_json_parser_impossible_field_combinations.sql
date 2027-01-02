@@ -34,6 +34,7 @@ SELECT formatQueryFromJSON(parseQueryToJSON('SELECT * FROM a CROSS JOIN b'));
 SELECT formatQueryFromJSON(parseQueryToJSON('SELECT * FROM a NATURAL LEFT JOIN b'));
 SELECT formatQueryFromJSON(parseQueryToJSON('SELECT * FROM a LEFT SEMI JOIN b ON a.x = b.y'));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t ADD STATISTICS a TYPE tdigest'));
+SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t ADD STATISTICS a'));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t DROP STATISTICS a'));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t CLEAR STATISTICS a IN PARTITION 1'));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t CLEAR COLUMN x IN PARTITION 1'));
@@ -193,12 +194,13 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT * FROM a LEFT SEMI J
 SELECT formatQueryFromJSON('{"type":"WithElement","name":"x","subquery":{"type":"Identifier","name":"y"}}'); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
--- ALTER ... STATISTICS: `ParserAlterCommand` produces a `TYPE` list only for `ADD`/`MODIFY STATISTICS`,
--- and never for `DROP`/`CLEAR`/`MATERIALIZE STATISTICS` (which carry only column names). `formatImpl`
--- prints the `TYPE` list for the add/modify forms and omits it otherwise, so an `ADD` without `types`
--- (formats `ADD STATISTICS a` with no `TYPE`) or a `DROP` carrying `types` is parser-impossible.
+-- ALTER ... STATISTICS: `ParserAlterCommand` requires a `TYPE` list for `MODIFY STATISTICS`, allows
+-- an optional `TYPE` list for `ADD STATISTICS`, and never allows `TYPE` for
+-- `DROP`/`CLEAR`/`MATERIALIZE STATISTICS` (which carry only column names). `formatImpl` prints the
+-- `TYPE` list when present and omits it otherwise, so a `MODIFY` without `types` or a `DROP` carrying
+-- `types` is parser-impossible.
 -- ---------------------------------------------------------------------------
-SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t ADD STATISTICS a TYPE tdigest'), '"types":{"type":"ExpressionList"', '"renamed":{"type":"ExpressionList"')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t MODIFY STATISTICS a TYPE tdigest'), '"types":{"type":"ExpressionList"', '"renamed":{"type":"ExpressionList"')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP STATISTICS a'), '"statistics_decl":{"type":"StatisticsDeclaration","columns":', '"statistics_decl":{"type":"StatisticsDeclaration","types":{"type":"ExpressionList","children":[{"type":"Function","name":"tdigest","no_empty_args":true}]},"columns":')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------

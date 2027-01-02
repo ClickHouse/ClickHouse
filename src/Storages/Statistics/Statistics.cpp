@@ -1185,7 +1185,7 @@ StatisticsPtr MergeTreeStatisticsFactory::tryCreateSingle(StatisticsType type, c
     return cit->second(desc, data_type);
 }
 
-static ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsFromString(const String & str)
+ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsFromString(const String & str, bool is_implicit)
 {
     ParserStatisticsType stat_type_parser;
     auto stats_ast = parseQuery(stat_type_parser, "(" + str + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
@@ -1199,7 +1199,7 @@ static ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsF
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a function for statistic type, got: {}", arg->formatForLogging());
 
         auto stat_type = stringToStatisticsType(arg_func->name);
-        result.emplace(stat_type, SingleStatisticsDescription(stat_type, arg, true));
+        result.emplace(stat_type, SingleStatisticsDescription(stat_type, arg, is_implicit));
     }
 
     return result;

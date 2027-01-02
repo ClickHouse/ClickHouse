@@ -512,14 +512,16 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
             require(index, "index");
             break;
         case ASTAlterCommand::ADD_STATISTICS:
+            require(statistics_decl, "statistics_decl");
+            break;
         case ASTAlterCommand::MODIFY_STATISTICS:
             require(statistics_decl, "statistics_decl");
-            /// `ADD`/`MODIFY STATISTICS` are parsed with `ParserStatisticsDeclaration` (a `TYPE` list);
+            /// `MODIFY STATISTICS` is parsed with `ParserStatisticsDeclaration` (a `TYPE` list);
             /// `AlterCommand::parse` unconditionally calls `ASTStatisticsDeclaration::getTypeNames`, which
             /// asserts `types != nullptr`. Reject the no-types declaration shape here.
             if (!statistics_decl->as<ASTStatisticsDeclaration &>().types)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "ADD/MODIFY STATISTICS requires a TYPE list ('statistics_decl' must have 'types') during AST JSON deserialization");
+                    "MODIFY STATISTICS requires a TYPE list ('statistics_decl' must have 'types') during AST JSON deserialization");
             break;
         case ASTAlterCommand::MATERIALIZE_STATISTICS:
             /// `MATERIALIZE STATISTICS ALL` is parser-produced with a null declaration (`writeJSON` omits

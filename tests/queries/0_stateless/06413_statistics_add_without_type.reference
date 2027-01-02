@@ -1,0 +1,24 @@
+--- 1. Default auto_statistics_types & per-column filtering ---
+alias_col	
+id	basic(auto),uniq_v2(auto)
+tags	basic
+type	basic,uniq_v2
+untouched	basic(auto),uniq_v2(auto)
+user_id	basic,uniq_v2
+1
+alias_col	
+id	
+tags	basic
+type	basic,uniq_v2
+untouched	
+user_id	basic,uniq_v2
+ALTER TABLE t_stats_default (ADD STATISTICS  user_id, type)
+--- 2. Custom auto_statistics_types, IF NOT EXISTS, and multi-command ALTER ---
+arr	basic
+f64	TDigest,basic,uniq_v2
+id	TDigest(auto),basic(auto),uniq_v2(auto)
+s	basic,uniq_v2
+id	TDigest
+new_col	TDigest
+--- 3. Error cases ---
+1
