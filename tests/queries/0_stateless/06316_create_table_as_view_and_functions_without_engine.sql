@@ -38,6 +38,25 @@ SELECT * FROM v_plain ORDER BY ALL;
 SELECT toTypeName(x) FROM v_cols LIMIT 1;
 SELECT * FROM v_replace;
 
+-- The view reads what the table function reads: a common table expression that a subquery does not see because of
+-- `enable_global_with_statement` does not hide the table of the same name there.
+CREATE TABLE cte_hidden_in_subquery AS view(
+    WITH src AS (SELECT 3 AS x) SELECT x FROM (SELECT x FROM src SETTINGS enable_global_with_statement = 0));
+SET enable_global_with_statement = 0;
+CREATE TABLE cte_hidden_in_session AS view(WITH src AS (SELECT 3 AS x) SELECT x FROM (SELECT x FROM src));
+SET enable_global_with_statement = 1;
+CREATE TABLE cte_visible AS view(WITH src AS (SELECT 3 AS x) SELECT x FROM (SELECT x FROM src));
+
+DETACH TABLE cte_hidden_in_subquery;
+ATTACH TABLE cte_hidden_in_subquery;
+SELECT 'cte_hidden_in_subquery', * FROM cte_hidden_in_subquery ORDER BY ALL;
+SELECT 'cte_hidden_in_session', * FROM cte_hidden_in_session ORDER BY ALL;
+SELECT 'cte_visible', * FROM cte_visible ORDER BY ALL;
+
+DROP TABLE cte_hidden_in_subquery;
+DROP TABLE cte_hidden_in_session;
+DROP TABLE cte_visible;
+
 -- Functions without a table engine.
 CREATE TABLE r_1 AS numbers(3); -- { serverError SUPPORT_IS_DISABLED }
 CREATE TABLE r_2 AS numbers_mt(3); -- { serverError SUPPORT_IS_DISABLED }

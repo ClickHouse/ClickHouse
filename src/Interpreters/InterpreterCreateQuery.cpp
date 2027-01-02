@@ -132,6 +132,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/ExpandedASTBudget.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/TableFunctionRemote.h>
@@ -2943,6 +2944,12 @@ void InterpreterCreateQuery::rewriteTableFunctionWithoutTableEngine(ASTCreateQue
 
         /// `parseArguments` has checked that the query argument is there.
         ASTPtr select = function.tryGetQueryArgument()->clone();
+        /// The table function reads the table that a subquery with `enable_global_with_statement = 0` names, and a view
+        /// reads the common table expression of the same name. The name of the table is qualified here to keep the table.
+        ExpandedASTBudget budget(getContext()->getSettingsRef()[Setting::max_expanded_ast_elements], *select);
+        ApplyWithSubqueryVisitor::visit(select, getContext(), budget);
+        AddDefaultDatabaseVisitor(getContext(), getContext()->getCurrentDatabase()).visit(select);
+
         create.reset(create.as_table_function);
         create.set(create.select, select);
         create.is_ordinary_view = true;

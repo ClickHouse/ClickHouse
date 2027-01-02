@@ -9,6 +9,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/SelectQueryOptions.h>
@@ -287,7 +288,9 @@ void TableFunctionRemote::qualifyTablesOfTarget(
                     {
                         /// The query of `view`. A reference to a common table expression is not a table, so the common
                         /// table expressions are expanded first, as for the query of a view (see `InterpreterCreateQuery`).
-                        ApplyWithSubqueryVisitor::visit(argument, context->getSettingsRef()[Setting::max_expanded_ast_elements].value);
+                        /// A name that a subquery does not see because of `enable_global_with_statement` is a table there.
+                        ExpandedASTBudget budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], *argument);
+                        ApplyWithSubqueryVisitor::visit(argument, context, budget);
                         AddDefaultDatabaseVisitor visitor(context, current_database);
                         visitor.visit(argument);
                         /// The visitor does not qualify `loop(t)`.
