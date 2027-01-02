@@ -2053,6 +2053,14 @@ If true escape ' with '', otherwise quoted with \\'
 )", 0, \
         {"24.2", false, false, "If true escape ' with '', otherwise quoted with \\'"}) \
     \
+    DECLARE(Bool, input_format_bson_uuid_legacy_byte_order, false, R"(
+Read BSON binary subtype `0x04` using the legacy ClickHouse `UUID` layout with the bytes reversed in each 8-byte half.
+)", 0, \
+        {"27.1", true, false, "Read BSON subtype 4 `UUID` values in RFC 4122 byte order by default."}) \
+    DECLARE(Bool, output_format_bson_uuid_legacy_byte_order, false, R"(
+Write BSON binary subtype `0x04` using the legacy ClickHouse `UUID` layout with the bytes reversed in each 8-byte half.
+)", 0, \
+        {"27.1", true, false, "Write BSON subtype 4 `UUID` values in RFC 4122 byte order by default."}) \
     DECLARE(Bool, output_format_bson_string_as_string, false, R"(
 Use BSON String type instead of Binary for String columns.
 )", 0) \

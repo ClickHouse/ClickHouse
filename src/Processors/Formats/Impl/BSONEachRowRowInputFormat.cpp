@@ -3,6 +3,7 @@
 #include <Common/checkStackSize.h>
 #include <Core/CaseAwareBlockNameMap.h>
 
+#include <Core/UUID.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/BSONTypes.h>
@@ -439,7 +440,7 @@ static void readAndInsertIPv6(ReadBuffer & in, IColumn & column, BSONType bson_t
 }
 
 
-static void readAndInsertUUID(ReadBuffer & in, IColumn & column, BSONType bson_type)
+static void readAndInsertUUID(ReadBuffer & in, IColumn & column, BSONType bson_type, bool use_legacy_byte_order)
 {
     if (bson_type != BSONType::BINARY)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert BSON {} into UUID column", getBSONTypeName(bson_type));
@@ -460,7 +461,13 @@ static void readAndInsertUUID(ReadBuffer & in, IColumn & column, BSONType bson_t
             sizeof(UUID));
 
     UUID value;
-    readBinaryLittleEndian(value, in);
+    if (subtype == BSONBinarySubtype::UUID && !use_legacy_byte_order)
+    {
+        readBinaryBigEndian(UUIDHelpers::getHighBytes(value), in);
+        readBinaryBigEndian(UUIDHelpers::getLowBytes(value), in);
+    }
+    else
+        readBinaryLittleEndian(value, in);
     assert_cast<ColumnUUID &>(column).insertValue(value);
 }
 
@@ -834,7 +841,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
         }
         case TypeIndex::UUID:
         {
-            readAndInsertUUID(*in, column, bson_type);
+            readAndInsertUUID(*in, column, bson_type, format_settings.bson.input_uuid_legacy_byte_order);
             return true;
         }
         case TypeIndex::Array:
@@ -1324,6 +1331,11 @@ Each row is formatted as a single document and each column is formatted as a sin
 
 ## Data types matching {#data-types-matching}
 
+By default, ClickHouse reads and writes `UUID` values in BSON binary subtype `0x04` in RFC 4122 byte order.
+Older ClickHouse writers reversed the bytes in each 8-byte half. Both layouts use the same subtype, so ClickHouse cannot distinguish them automatically.
+To convert older files, set `input_format_bson_uuid_legacy_byte_order = 1` and leave `output_format_bson_uuid_legacy_byte_order = 0`.
+Reading subtype `0x03` is unchanged.
+
 For output it uses the following correspondence between ClickHouse types and BSON types:
 
 | ClickHouse type                                                                                                       | BSON Type                                                                                                     |
@@ -1443,6 +1455,8 @@ BSON is a binary format that does not display in a human-readable form on the te
 
 | Setting                                                                                                                                                                                               | Description                                                                                  | Default  |
 |-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------|----------|
+| [`input_format_bson_uuid_legacy_byte_order`](/reference/settings/formats/input-format#input_format_bson_uuid_legacy_byte_order) | Read subtype `0x04` using the legacy ClickHouse `UUID` byte order. | `false` |
+| [`output_format_bson_uuid_legacy_byte_order`](/reference/settings/formats/output-format#output_format_bson_uuid_legacy_byte_order) | Write subtype `0x04` using the legacy ClickHouse `UUID` byte order. | `false` |
 | [`output_format_bson_string_as_string`](/reference/settings/formats/output-format#output_format_bson_string_as_string)                                                                           | Use BSON String type instead of Binary for String columns.                                   | `false`  |
 | [`input_format_bson_skip_fields_with_unsupported_types_in_schema_inference`](/reference/settings/formats/input-format#input_format_bson_skip_fields_with_unsupported_types_in_schema_inference) | Allow skipping columns with unsupported types while schema inference for format BSONEachRow. | `false`  |
 )DOCS_MD"});

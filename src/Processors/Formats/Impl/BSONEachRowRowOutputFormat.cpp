@@ -1,5 +1,6 @@
 #include <Processors/Formats/Impl/BSONEachRowRowOutputFormat.h>
 
+#include <Core/UUID.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/BSONTypes.h>
 
@@ -514,7 +515,14 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             writeBSONTypeAndKeyName(BSONType::BINARY, name, out);
             writeBSONSize(sizeof(UUID), out);
             writeBSONType(BSONBinarySubtype::UUID, out);
-            writeBinaryLittleEndian(assert_cast<const ColumnUUID &>(column).getElement(row_num), out);
+            const auto & value = assert_cast<const ColumnUUID &>(column).getElement(row_num);
+            if (settings.bson.output_uuid_legacy_byte_order)
+                writeBinaryLittleEndian(value, out);
+            else
+            {
+                writeBinaryBigEndian(UUIDHelpers::getHighBytes(value), out);
+                writeBinaryBigEndian(UUIDHelpers::getLowBytes(value), out);
+            }
             break;
         }
         case TypeIndex::LowCardinality:

@@ -683,6 +683,8 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        bool input_uuid_legacy_byte_order;
+        bool output_uuid_legacy_byte_order;
         bool output_string_as_string;
         bool skip_fields_with_unsupported_types_in_schema_inference;
     } bson{};
