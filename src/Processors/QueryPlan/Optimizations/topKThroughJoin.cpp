@@ -265,7 +265,7 @@ bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 /// the preserved side based on match/non-match against the other side, so truncating
 /// to top-n by K may drop rows that actually survive the join.
 ///
-/// a prefix of K is also enough when it is unique in L, same for LIMIT WITH TIES
+/// a prefix of K is enough too: with ties, or a plain limit when it is unique in L
 ///
 /// Pattern matched: `LimitStep -> SortingStep -> [ExpressionStep] -> JoinStep`.
 /// The optional ExpressionStep is allowed only when every sort key column passes
@@ -312,6 +312,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     size_t depth = 2;
     bool requires_unique_prefix = false;
     auto input = findPreservedInput(sort_node->children.front(), description, depth);
+    const auto first_input = std::tuple(input, description, depth);
     while (input)
     {
         /// a cut between rows with equal prefixes could drop one that the result needs
@@ -324,6 +325,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         /// not unique here, but maybe below the next join of the chain
         input = findPreservedInput(preserved, description, depth);
     }
+    /// no input proves the prefix unique, so the limit below the first join keeps its ties
+    const bool with_ties = !input && settings.top_k_through_join_with_ties;
+    if (with_ties)
+        std::tie(input, description, depth) = first_input;
     if (!input)
         return 0;
 
@@ -508,8 +513,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     auto new_sort_step = std::make_unique<SortingStep>(
         preserved_input_header,
         description,
-        n,
+        with_ties ? 0 : n,
         sort_step->getSettings());
+    if (with_ties)
+        new_sort_step->setLimitWithTies(n);
 
     auto & new_sort_node = nodes.emplace_back();
     new_sort_node.children.push_back(preserved_input_node);
@@ -518,7 +525,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     auto new_limit_step = std::make_unique<LimitStep>(
         new_sort_node.step->getOutputHeader(),
         n,
-        /*offset_=*/ 0);
+        /*offset_=*/ 0,
+        /*always_read_till_end_=*/ false,
+        with_ties,
+        with_ties ? description : SortDescription{});
 
     auto & new_limit_node = nodes.emplace_back();
     new_limit_node.children.push_back(&new_sort_node);

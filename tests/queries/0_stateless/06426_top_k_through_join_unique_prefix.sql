@@ -2,6 +2,7 @@
 
 SET explain_query_plan_default = 'legacy', enable_parallel_replicas = 0, query_plan_optimize_lazy_materialization = 0;
 SET query_plan_join_swap_table = false, query_plan_optimize_join_order_randomize = 0, query_plan_max_limit_for_top_k_optimization = 0;
+SET query_plan_top_k_through_join_with_ties = 0;
 
 CREATE TABLE items (id UInt64, name String, f Float64) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE facts (id UInt64, k UInt64) ENGINE = MergeTree ORDER BY tuple();

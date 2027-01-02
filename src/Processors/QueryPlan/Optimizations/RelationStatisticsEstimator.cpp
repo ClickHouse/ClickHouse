@@ -312,6 +312,15 @@ NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & req
         return NameSet(keys.begin(), keys.end());
     }
 
+    /// the rows of a limit with ties depend on the distinct counts of its tie columns
+    if (const auto * limit_step = typeid_cast<const LimitStep *>(&step); limit_step && limit_step->withTies())
+    {
+        NameSet required_inputs = required_outputs;
+        for (const auto & column : limit_step->getTiesDescription())
+            required_inputs.insert(column.column_name);
+        return required_inputs;
+    }
+
     /// The other steps keep the statistics of their input under the same names.
     return required_outputs;
 }
@@ -362,8 +371,22 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         case UnaryStepStatsKind::Limit:
         {
             const auto & limit_step = static_cast<const LimitStep &>(step);
+            const auto input_rows = input_stats.estimated_rows;
+            UInt64 distinct_keys = 0;
+            for (const auto & column : limit_step.getTiesDescription())
+                if (const auto it = input_stats.column_stats.find(column.column_name); it != input_stats.column_stats.end())
+                    distinct_keys = std::max(distinct_keys, it->second.distinctCount(DistinctCountGuarantee::UpperBound).value_or(0));
+
             if (applyRowLimit(input_stats, limit_step.getLimit(), limit_step.getOffset(), limit_step.withTies()))
                 input_stats.addTransformation(RowSubset);
+
+            /// with ties the limit also keeps the rows of its last key, rows / distinct keys on average
+            if (limit_step.withTies() && limit_step.getLimit() && distinct_keys && input_rows && input_stats.estimated_rows)
+            {
+                const auto rest = *input_rows - std::min<UInt64>(*input_rows, limit_step.getOffset());
+                const auto rows = std::min(rest, *input_stats.estimated_rows);
+                input_stats.estimated_rows = rows + std::min(rest - rows, *input_rows / distinct_keys);
+            }
             /// A limit used to erase the value ranges, also when it cannot drop a row. It keeps only enclosing ones.
             keepOnlyEnclosingValueRanges(input_stats.column_stats);
             return input_stats;
