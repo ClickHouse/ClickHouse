@@ -107,6 +107,9 @@ struct SplitObjectReadState
 
     const size_t num_buckets;
 
+    /// Read by every source, see `IInputFormat::setRowBlocksToRead`. `nullptr` to read all row blocks.
+    std::shared_ptr<const VectorWithMemoryTracking<bool>> row_blocks_to_read;
+
     /// The buckets that the sources are done with: read to the end, or skipped without reading.
     /// The object counts as finished with the last of them, see `StorageObjectStorageSource::addFinishedObjectBytes`.
     std::atomic<size_t> buckets_finished{0};
@@ -116,6 +119,8 @@ struct SplitObjectReadState
     bool can_write_query_condition_cache TSA_GUARDED_BY(mutex) = true;
     size_t total_row_groups TSA_GUARDED_BY(mutex) = 0;
     std::unordered_set<size_t> matched_row_groups TSA_GUARDED_BY(mutex);
+    bool can_write_row_blocks TSA_GUARDED_BY(mutex) = true;
+    VectorWithMemoryTracking<bool> matched_row_blocks TSA_GUARDED_BY(mutex);
     size_t buckets_read TSA_GUARDED_BY(mutex) = 0;
 };
 
