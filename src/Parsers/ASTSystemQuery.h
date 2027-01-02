@@ -196,6 +196,7 @@ public:
 
     void setDatabase(const String & name);
     void setTable(const String & name);
+    void setReplicaZKPath(String path);
 
     String target_function;
     String replica;

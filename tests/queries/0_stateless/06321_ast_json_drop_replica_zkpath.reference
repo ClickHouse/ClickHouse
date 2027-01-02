@@ -1,0 +1,3 @@
+SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'/tables/01//\'
+SYSTEM DROP DATABASE REPLICA \'r\' FROM ZKPATH \'/databases/db//\'
+SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'aux:/tables/01///\'	/tables/01/
