@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <optional>
 #include <utility>
 #include <Processors/Transforms/JoiningTransform.h>
@@ -349,6 +350,22 @@ std::optional<Chunk> JoiningTransform::readExecute(Chunk & chunk)
     return part;
 }
 
+namespace
+{
+
+/// The join is ready to be probed when it returns.
+void finishBuildPhase(IJoin & join)
+{
+    join.onBuildPhaseFinish();
+    if (join.hasPostBuildPhase())
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
+        join.runPostBuildPhase();
+    }
+}
+
+}
+
 FillingRightJoinSideTransform::FillingRightJoinSideTransform(
     SharedHeader input_header, JoinPtr join_, FinishCounterPtr finish_counter_, JoinBuildContext build_context_)
     : IProcessor({std::move(input_header)}, {Block()})
@@ -360,10 +377,20 @@ FillingRightJoinSideTransform::FillingRightJoinSideTransform(
 
 InputPort * FillingRightJoinSideTransform::addTotalsPort()
 {
-    if (inputs.size() > 1)
+    if (totals_input)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Totals port was already added to FillingRightJoinSideTransform");
 
-    return &inputs.emplace_back(inputs.front().getHeader(), this);
+    totals_input = &inputs.emplace_back(inputs.front().getHeader(), this);
+    return totals_input;
+}
+
+InputPort * FillingRightJoinSideTransform::addBuildStepPort()
+{
+    if (build_step_input)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Build step port was already added to FillingRightJoinSideTransform");
+
+    build_step_input = &inputs.emplace_back(Block(), this);
+    return build_step_input;
 }
 
 OutputPort * FillingRightJoinSideTransform::addSealPort(SealPayloadGetter seal_payload_getter_)
@@ -382,7 +409,7 @@ void FillingRightJoinSideTransform::finishSealPort(bool emit)
         return;
     seal_done = true;
 
-    if (emit && completed_the_build)
+    if (emit)
     {
         /// One row with no columns: the seal port header is empty, and a chunk with no rows
         /// at all would be indistinguishable from no data.
@@ -401,9 +428,9 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
 {
     auto & output = outputs.front();
 
-    if (post_build_phase)
+    if (phase == Phase::Finish)
     {
-        /// The post-build phase has been executed in work(): the join is ready to be probed.
+        /// `work` has finished the build: the join is ready to be probed.
         finishSealPort(/*emit=*/ true);
         output.finish();
         return Status::Finished;
@@ -443,67 +470,148 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         return Status::Ready;
     }
 
-    if (inputs.size() > 1)
+    if (totals_input)
     {
-        auto & totals_input = inputs.back();
-        if (!totals_input.isFinished())
+        if (!totals_input->isFinished())
         {
-            totals_input.setNeeded();
+            totals_input->setNeeded();
 
-            if (!totals_input.hasData())
+            if (!totals_input->hasData())
                 return Status::NeedData;
 
-            chunk = totals_input.pull(true);
-            for_totals = true;
+            chunk = totals_input->pull(true);
+            phase = Phase::Totals;
             return Status::Ready;
         }
     }
-    else if (!set_totals)
+    else if (build_context.getStream() == 0 && phase == Phase::Input)
     {
         chunk.setColumns(inputs.front().getHeader().cloneEmpty().getColumns(), 0);
-        for_totals = true;
+        phase = Phase::Totals;
         return Status::Ready;
+    }
+
+    if (build_step_input)
+    {
+        phase = Phase::Step;
+        return prepareBuildStep();
     }
 
     if (finish_counter->isLast())
     {
-        completed_the_build = true;
-        join->onBuildPhaseFinish();
-        if (join->hasPostBuildPhase())
-        {
-            post_build_phase = true;
-            return Status::Ready;
-        }
+        phase = Phase::Finish;
+        return Status::Ready;
     }
 
-    /// Either this transform completed the whole build (and the join is ready to be probed,
-    /// there is no post-build phase), or another one will: its seal port just finishes.
-    finishSealPort(/*emit=*/ true);
+    /// Another transform completes the build and emits the seal.
+    finishSealPort(/*emit=*/ false);
     output.finish();
+    return Status::Finished;
+}
+
+IProcessor::Status FillingRightJoinSideTransform::prepareBuildStep()
+{
+    if (build_step_input->hasData())
+    {
+        /// Not needed until `runBuildStep` returns: the coordinator begins the next build step only when every port is needed.
+        build_step_input->pull(/*set_not_needed=*/true);
+        return Status::Ready;
+    }
+
+    if (!build_step_input->isFinished())
+    {
+        build_step_input->setNeeded();
+        return Status::NeedData;
+    }
+
+    /// The coordinator has ended the build steps. Every stream has a build step port, so only stream 0 emits the seal.
+    finishSealPort(/*emit=*/ build_context.getStream() == 0);
+    outputs.front().finish();
     return Status::Finished;
 }
 
 void FillingRightJoinSideTransform::work()
 {
-    if (post_build_phase)
+    if (phase == Phase::Step)
     {
-        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
-        join->runPostBuildPhase();
+        join->runBuildStep(build_context.getStream());
+        return;
+    }
+
+    if (phase == Phase::Finish)
+    {
+        /// Not in `prepare`: `onBuildPhaseFinish` can insert every stored right block.
+        finishBuildPhase(*join);
         return;
     }
 
     const size_t num_rows = chunk.getNumRows();
     Chunk right_chunk(chunk.detachColumns(), num_rows);
 
-    if (for_totals)
+    if (phase == Phase::Totals)
         join->setTotals(std::move(right_chunk));
     else
     {
         ProfileEvents::increment(ProfileEvents::JoinBuildTableRowCount, num_rows);
         stop_reading = !join->addChunk(std::move(right_chunk), build_context);
     }
+}
 
-    set_totals = for_totals;
+JoinBuildCoordinatorTransform::JoinBuildCoordinatorTransform(JoinPtr join_, size_t num_streams)
+    : IProcessor(InputPorts{}, OutputPorts(num_streams, Block()))
+    , join(std::move(join_))
+{
+}
+
+IProcessor::Status JoinBuildCoordinatorTransform::prepare()
+{
+    if (all_steps_done)
+    {
+        for (auto & output : outputs)
+            output.finish();
+        return Status::Finished;
+    }
+
+    if (std::ranges::any_of(outputs, &OutputPort::isFinished))
+    {
+        /// `cancelBuildSteps` waits for the build steps that run, so `work` calls it, not `prepare`.
+        cancel_build_steps = true;
+        return Status::Ready;
+    }
+
+    if (!std::ranges::all_of(outputs, &OutputPort::canPush))
+        return Status::PortFull;
+
+    if (pending_workers > 0)
+    {
+        auto output = outputs.begin();
+        for (size_t i = 0; i < pending_workers; ++i, ++output)
+            output->push(Chunk(Columns{}, 1));
+        pending_workers = 0;
+        return Status::PortFull;
+    }
+
+    return Status::Ready;
+}
+
+void JoinBuildCoordinatorTransform::work()
+{
+    if (cancel_build_steps)
+    {
+        join->cancelBuildSteps();
+        all_steps_done = true;
+        return;
+    }
+
+    const size_t workers = join->beginNextBuildStep();
+    if (workers == 0)
+    {
+        finishBuildPhase(*join);
+        all_steps_done = true;
+        return;
+    }
+
+    pending_workers = std::min(workers, outputs.size());
 }
 
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
@@ -659,6 +767,8 @@ DelayedJoinedBlocksTransform::DelayedJoinedBlocksTransform(size_t num_streams, J
 {
     if (const auto & mixed = join->getJoinSpec().mixed)
         set_spillables.add(mixed->actions->getActionsDAG());
+    if (auto * join_spillable = join->getSpillable())
+        set_spillables.add(join_spillable);
 }
 
 void DelayedJoinedBlocksTransform::work()
@@ -667,14 +777,10 @@ void DelayedJoinedBlocksTransform::work()
         return;
 
     /// The build of the next delayed blocks goes to the workers first, when the join has one for them to share.
-    if (!build_done)
-    {
-        build = join->getDelayedBlocksBuild(outputs.size());
-        if (build)
-            return;
-    }
+    build = join->getDelayedBlocksBuild(outputs.size());
+    if (build)
+        return;
 
-    build_done = false;
     delayed_chunks = join->getDelayedChunks();
     finished = finished || delayed_chunks == nullptr;
 }
@@ -724,7 +830,6 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
             output.push(std::move(chunk));
         }
         build = nullptr;
-        build_done = true;
         return Status::PortFull;
     }
 

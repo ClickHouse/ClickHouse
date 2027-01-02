@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergedBlockOutputStream.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
+#include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 
 
 namespace DB
@@ -39,6 +40,9 @@ struct MergeTreeTemporaryPart
     scope_guard temporary_directory_lock;
 
     MergeTreeData::MutableDataPartPtr part;
+
+    /// UNIQUE KEY tables only: the key index until `finalize`. Declared after `part`, as it refers to the part's storage.
+    std::unique_ptr<SSTIndexWriter> unique_key_index_writer;
 
     struct Stream
     {

@@ -73,6 +73,13 @@ public:
 
     std::string getDescription() const override { return objects_location.get()->description; }
 
+    std::string getDataLocation() const override
+    {
+        /// The query can have a SAS token.
+        const String description = getDescription();
+        return description.substr(0, description.find('?'));
+    }
+
     /// The version of a blob that the reads and the metadata requests are made for (the `version_id` argument of
     /// `azureBlobStorage`), or an empty string for the current version. Writes and removals do not use it.
     const String & getBlobVersionId() const { return blob_version_id; }

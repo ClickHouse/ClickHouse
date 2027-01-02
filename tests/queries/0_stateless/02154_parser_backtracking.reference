@@ -12,3 +12,7 @@
 1
 1
 1
+1
+1
+41
+SELECT * FROM f(eval((SELECT * FROM g(eval((SELECT 1))))), eval(eval((SELECT 2))))

@@ -102,10 +102,7 @@ static void restoreElements(size_t num_elems, IColumn & column, size_t old_size)
     {
         auto & element_column = extractElementColumn(column, i);
         if (element_column.size() > old_size)
-        {
-            chassert(element_column.size() - old_size == 1);
-            element_column.popBack(1);
-        }
+            element_column.popBack(element_column.size() - old_size);
     }
 }
 
