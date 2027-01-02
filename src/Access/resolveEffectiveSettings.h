@@ -92,4 +92,9 @@ void checkFeatureTierForPendingAccessEntities(
 /// setting of a disabled tier. A move rewrites no entity, so both users belong to the same snapshot.
 void checkFeatureTierForVisibleUserChange(
     const AccessControl & access_control, const UUID & before_user_id, const UUID & after_user_id);
+
+/// The profile elements a new session of `user_id` applies, before and after removing `ids`, from one snapshot.
+/// Nothing if `ids` is empty or the user cannot be read.
+std::optional<std::pair<SettingsProfileElements, SettingsProfileElements>> resolveElementsOfUserForRemovedAccessEntities(
+    const AccessControl & access_control, const UUID & user_id, const std::vector<UUID> & ids);
 }
