@@ -2007,8 +2007,8 @@ void TCPHandler::processTablesStatusRequest()
         /// A table function is not executed for that: it can take as long as its remote source answers,
         /// and the initiator asks while it connects, before every query to the table.
         const auto * features = StorageFactory::instance().tryGetStorageFeatures(table->getName());
-        if (auto * replicated_table = features && features->supports_replication
-                ? castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get()
+        if (auto replicated_table = features && features->supports_replication
+                ? castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip)
                 : nullptr)
         {
             status.is_replicated = true;
@@ -3148,11 +3148,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
-    /// Other servers send plans as secondary queries, also without a `secret`, so a step header mismatch in them stays
-    /// `LOGICAL_ERROR`. `query_kind` is declared by the client and is used here only to choose the error code.
-    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context),
-        /* skip_data */ false,
-        /* external_data */ !is_interserver_authenticated && query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
     state.at_packet_boundary = true;
     LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 

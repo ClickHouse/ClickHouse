@@ -149,8 +149,8 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderMerge::readPatches(
     {
         auto result = readPatch(ranges.front());
         ranges.pop_front();
-        last_read_patch = result.get();
         results.push_back(std::move(result));
+        last_read_patch = results.back().get();
     }
 
     return results;
@@ -338,12 +338,17 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderMergeOnKey::readPatches(
         ranges.pop_front();
 
         const bool keep = needOldPatch(main_result, *result, main_block);
-        last_read_patch = result.get();
 
         if (keep)
+        {
             results.push_back(std::move(result));
+            last_read_patch = results.back().get();
+        }
         else
+        {
             last_discarded = std::move(result);  // kept alive only to anchor `last_read_patch`
+            last_read_patch = last_discarded.get();
+        }
     }
 
     return results;

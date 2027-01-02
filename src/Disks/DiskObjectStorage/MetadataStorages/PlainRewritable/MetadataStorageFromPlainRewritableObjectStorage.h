@@ -190,12 +190,11 @@ public:
     const std::string & getPath() const override { return storage_path_full; }
     uint32_t getHardlinkCount(const std::string & path) const override;
     bool supportsStat() const override { return false; }
-    bool isReadOnly() const override { return false; }
+    bool isReadOnly() const override { return isReadOnlyDisk(); }
     bool isRemote() const override { return object_storage->isRemote(); }
     bool areBlobPathsRandom() const override { return false; }
     bool isPlain() const override { return true; }
     bool isWriteOnce() const override { return false; }
-    /// Blobs are removed right in the transaction, and there is nothing to replicate.
     bool hasDeadBlobsQueue() const override { return false; }
     bool hasMissingBlobsQueue() const override { return false; }
     bool supportsHardLinks() const override { return hard_links_enabled; }

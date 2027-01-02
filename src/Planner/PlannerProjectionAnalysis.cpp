@@ -349,7 +349,8 @@ QueryTreeNodePtr resolveProjectionQuery(const ASTPtr & query_ast, const StorageP
 void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
-    auto & stored_settings = query_ast->as<ASTSelectQuery &>().settings()->as<ASTSetQuery &>().changes;
+    const auto settings_ast = query_ast->as<ASTSelectQuery &>().settings();
+    auto & stored_settings = settings_ast->as<ASTSetQuery &>().changes;
     if (settings[Setting::enable_positional_arguments_for_projections])
         stored_settings.setSetting("enable_positional_arguments", true);
     for (const auto * setting : kept_settings)

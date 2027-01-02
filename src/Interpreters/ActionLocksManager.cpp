@@ -67,11 +67,6 @@ StoragePtr lockOwner(const StoragePtr & table)
     return storage;
 }
 
-const IStorage * lockKey(const StoragePtr & table)
-{
-    return lockOwner(table).get();
-}
-
 /// Whether the locks held under the key of `owner` are to be released: the table was dropped or destroyed.
 bool isGone(const std::weak_ptr<IStorage> & owner)
 {
@@ -164,18 +159,18 @@ void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockTy
 
 void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType action_type)
 {
-    /// Before `lockKey`: if the table is loaded concurrently, either the pending lock is dropped here,
-    /// or it has been taken on the loaded storage, which `lockKey` returns then.
+    /// Before `lockOwner`: if the table is loaded concurrently, either the pending lock is dropped here,
+    /// or it has been taken on the loaded storage, which `lockOwner` returns then.
     if (auto provider = findUnloadedActionLockProvider(table))
     {
-        const auto * owner_key = lockKey(table);
-        provider->removePendingActionLock(action_type, owner_key == provider.get() ? nullptr : owner_key);
+        const auto pending_owner = lockOwner(table);
+        provider->removePendingActionLock(action_type, pending_owner == provider ? nullptr : pending_owner.get());
     }
 
-    const auto * key = lockKey(table);
+    const auto owner = lockOwner(table);
     std::lock_guard lock(mutex);
 
-    if (auto it = storage_locks.find(key); it != storage_locks.end())
+    if (auto it = storage_locks.find(owner.get()); it != storage_locks.end())
         it->second.locks.erase(action_type);
 }
 
@@ -210,10 +205,10 @@ bool ActionLocksManager::hasAny(const StoragePtr & table) const
     if (auto provider = findUnloadedActionLockProvider(table); provider && !provider->getPendingActionTypes().empty())
         return true;
 
-    const auto * key = lockKey(table);
+    const auto owner = lockOwner(table);
     std::lock_guard lock(mutex);
 
-    auto it = storage_locks.find(key);
+    auto it = storage_locks.find(owner.get());
     if (it == storage_locks.end())
         return false;
 
@@ -230,10 +225,10 @@ VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTy
     if (auto provider = findUnloadedActionLockProvider(table))
         result = provider->getPendingActionTypes();
 
-    const auto * key = lockKey(table);
+    const auto owner = lockOwner(table);
     std::lock_guard lock(mutex);
 
-    auto it = storage_locks.find(key);
+    auto it = storage_locks.find(owner.get());
     if (it == storage_locks.end())
         return result;
 

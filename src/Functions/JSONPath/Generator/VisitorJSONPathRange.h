@@ -10,7 +10,7 @@ template <typename JSONParser>
 class VisitorJSONPathRange : public IVisitor<JSONParser>
 {
 public:
-    explicit VisitorJSONPathRange(ASTPtr range_ptr_) : range_ptr(range_ptr_->as<ASTJSONPathRange>())
+    explicit VisitorJSONPathRange(ASTPtr range_ast_) : range_ast(std::move(range_ast_)), range_ptr(range_ast->as<ASTJSONPathRange>())
     {
         current_range = 0;
         current_index = range_ptr->ranges[current_range].first;
@@ -71,6 +71,7 @@ public:
     }
 
 private:
+    ASTPtr range_ast;
     ASTJSONPathRange * range_ptr;
     size_t current_range;
     UInt32 current_index;

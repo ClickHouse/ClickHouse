@@ -172,8 +172,10 @@ public:
             /// attribute). After rewriting to a single-attribute call only the selected element is
             /// cast, so such exceptions are suppressed. Bail out unless element types match exactly
             /// (names may differ — they don't affect cast semantics).
-            const auto * default_tuple_type = typeid_cast<const DataTypeTuple *>(default_arg->getResultType().get());
-            const auto * result_tuple_type = typeid_cast<const DataTypeTuple *>(dict_get_function->getResultType().get());
+            const auto default_type = default_arg->getResultType();
+            const auto result_type = dict_get_function->getResultType();
+            const auto * default_tuple_type = typeid_cast<const DataTypeTuple *>(default_type.get());
+            const auto * result_tuple_type = typeid_cast<const DataTypeTuple *>(result_type.get());
             if (!default_tuple_type || !result_tuple_type)
                 return;
 

@@ -71,7 +71,8 @@ void ASTCodecDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & 
     s.writeIdentifier(ostr, name, /*ambiguous=*/true);
 
     /// The keyword `CODEC` is printed by the column list, so only the chain in brackets is printed here.
-    const auto & codec = getCodec()->as<const ASTFunction &>();
+    const auto codec_ast = getCodec();
+    const auto & codec = codec_ast->as<const ASTFunction &>();
     frame.allow_operators = false;
     ostr << " (";
     codec.arguments->format(ostr, s, state, frame);

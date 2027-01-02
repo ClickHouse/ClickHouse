@@ -283,7 +283,7 @@ public:
 
     Keeper4LWInfo getKeeper4LWInfo() const;
 
-    const KeeperStateMachine & getStateMachine() const
+    const KeeperStateMachine & getStateMachine() const [[clang::lifetimebound]]
     {
         return *server->getKeeperStateMachine();
     }

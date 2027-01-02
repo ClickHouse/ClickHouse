@@ -889,7 +889,8 @@ InterpreterSelectQuery::InterpreterSelectQuery(
 
         /// Check number of calls of 'analyze' function.
         /// If it is too big, we will not analyze the query again not to have exponential blowup.
-        std::atomic<size_t> & current_query_analyze_count = context->getQueryContext()->kitchen_sink.analyze_counter;
+        const auto query_context = context->getQueryContext();
+        std::atomic<size_t> & current_query_analyze_count = query_context->kitchen_sink.analyze_counter;
         ++current_query_analyze_count;
         can_analyze_again = settings[Setting::max_analyze_depth] == 0 || current_query_analyze_count < settings[Setting::max_analyze_depth];
     }

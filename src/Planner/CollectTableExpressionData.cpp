@@ -266,7 +266,8 @@ public:
 
     static bool isColumnSourceMergeTree(const ColumnNode & node)
     {
-        const auto * source_table = node.getColumnSource()->as<TableNode>();
+        const auto column_source = node.getColumnSource();
+        const auto * source_table = column_source->as<TableNode>();
         return source_table && source_table->getStorage()->isMergeTree();
     }
 

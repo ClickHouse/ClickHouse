@@ -371,8 +371,8 @@ public:
             if (external_saved_hash_snapshot.compare_exchange_strong(
                     expected, hash.get(), std::memory_order_release, std::memory_order_acquire))
             {
-                snapshot = hash.get();
                 external_saved_hash = std::move(hash);
+                snapshot = external_saved_hash.get();
             }
             else
                 snapshot = expected;

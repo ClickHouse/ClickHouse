@@ -889,7 +889,8 @@ public:
     {
         column_indices.resize(sample_block->columns());
 
-        auto & saved_block = join->getJoinedData()->sample_block;
+        const auto joined_data = join->getJoinedData();
+        auto & saved_block = joined_data->sample_block;
         /// The header of the table. A read gives the names of the columns of the table.
         const auto & storage_header = join->right_sample_block;
         /// The output position of a column of the table that is a key.

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <optional>
 
+#include <Columns/ColumnLowCardinality.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
@@ -25,6 +26,7 @@
 
 namespace CurrentMetrics
 {
+    extern const Metric ColumnsCacheDictionaryBytes;
     extern const Metric ColumnsCacheSizeLimit;
 }
 
@@ -129,6 +131,21 @@ size_t chargedBytesOfColumn(const IColumn & column)
 {
     size_t bytes = column.allocatedBytes() + ::Memory::getActualAllocationSize(column.sizeOfObject());
     column.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { bytes += ::Memory::getActualAllocationSize(subcolumn.sizeOfObject()); });
+    return bytes;
+}
+
+/// What `ColumnsCacheWeightFunction` charges for the dictionaries of the `LowCardinality` columns in `column`. All of them,
+/// not only those marked as shared: a part of a column that was cut out shares the dictionary of the whole without the mark.
+size_t dictionaryBytesOfColumn(const IColumn & column)
+{
+    size_t bytes = 0;
+    auto add_dictionary = [&](const IColumn & subcolumn)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(&subcolumn))
+            bytes += low_cardinality->getDictionary().allocatedBytes();
+    };
+    add_dictionary(column);
+    column.forEachSubcolumnRecursively(add_dictionary);
     return bytes;
 }
 
@@ -511,12 +528,17 @@ size_t ColumnsCache::setManyImpl(
     std::vector<bool> resident(keys.size());
     for (size_t i = 0; i < keys.size(); ++i)
     {
-        resident[i] = shardOf(keys[i]).setAndContains(keys[i], to_store[i], [&]
-        {
-            auto & entry = *to_store[i];
-            if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
-                bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
-        });
+        resident[i] = shardOf(keys[i]).setAndContains(
+            keys[i],
+            to_store[i],
+            [](const MappedPtr & replaced) { replaced->dictionary_bytes.changeTo(0); },
+            [&]
+            {
+                auto & entry = *to_store[i];
+                if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
+                    bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
+                entry.dictionary_bytes.changeTo(static_cast<CurrentMetrics::Value>(dictionaryBytesOfColumn(*entry.column)));
+            });
     }
 
     if (on_entries_inserted_for_test)
@@ -580,6 +602,8 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
     if (!mapped)
         return;
 
+    mapped->dictionary_bytes.changeTo(0);
+
     if (!mapped->used.load(std::memory_order_relaxed))
     {
         parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
@@ -615,7 +639,13 @@ void ColumnsCache::forgetStripe(const PartIdentifier & part, const UInt128 & col
 void ColumnsCache::removeFromShards(const std::vector<Key> & keys)
 {
     for (const auto & key : keys)
-        shardOf(key).remove(key);
+    {
+        shardOf(key).removeIfMatches(key, [](const MappedPtr & resident)
+        {
+            resident->dictionary_bytes.changeTo(0);
+            return true;
+        });
+    }
 }
 
 void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::vector<MappedPtr> & entries)
@@ -636,6 +666,8 @@ void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::
         {
             if (resident != entries[i])
                 return false;
+
+            resident->dictionary_bytes.changeTo(0);
 
             std::lock_guard lock(index_mutex);
             forgetStripe(PartIdentifier{entries[i]->table_uuid, entries[i]->part_name}, keys[i].column_identity, keys[i].stripe);
@@ -884,7 +916,13 @@ void ColumnsCache::clearAll()
     /// A write that started before the stamp was advanced cannot land after this point:
     /// `setMany` checks the stamp again once its entries are in and removes them if it changed.
     for (auto & shard : shards)
-        shard->clear();
+    {
+        shard->remove([](const Key &, const MappedPtr & resident)
+        {
+            resident->dictionary_bytes.changeTo(0);
+            return true;
+        });
+    }
 }
 
 void ColumnsCache::setShardsMaxSize(size_t total_max_size_in_bytes)
@@ -925,6 +963,18 @@ size_t ColumnsCache::sizeInBytes() const
     for (const auto & shard : shards)
         sum += shard->sizeInBytes();
     return sum;
+}
+
+size_t ColumnsCache::releasableSizeInBytes() const
+{
+    /// Nothing done under the mutex of a shard may reach `autoResize` from `MemoryTracker`: it takes the same mutex.
+    MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+
+    /// Read on both sides of the size, so that an entry inserted or removed in between is not counted without its dictionaries.
+    const auto dictionary_bytes_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    const size_t size = sizeInBytes();
+    const auto dictionary_bytes_after = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    return size - std::min(size, static_cast<size_t>(std::max<CurrentMetrics::Value>({dictionary_bytes_before, dictionary_bytes_after, 0})));
 }
 
 size_t ColumnsCache::count() const

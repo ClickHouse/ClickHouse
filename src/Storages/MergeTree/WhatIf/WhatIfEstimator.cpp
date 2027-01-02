@@ -656,10 +656,10 @@ WhatIfResult estimateHypotheticalObjects(
     result.baseline_rows = analysis.selected_rows;
     if (projection_read)
     {
-        const auto & projection_analysis = *projection_read->getAnalyzedResult();
-        result.baseline_parts += projection_analysis.selected_parts;
-        result.baseline_marks += projection_analysis.selected_marks;
-        result.baseline_rows += projection_analysis.selected_rows;
+        const auto projection_analysis = projection_read->getAnalyzedResult();
+        result.baseline_parts += projection_analysis->selected_parts;
+        result.baseline_marks += projection_analysis->selected_marks;
+        result.baseline_rows += projection_analysis->selected_rows;
     }
 
     /// The average row size is the parent table's, so it says nothing about rows selected from a

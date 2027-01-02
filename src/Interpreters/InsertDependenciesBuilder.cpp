@@ -832,7 +832,7 @@ bool InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(const StorageP
     /// MergeTree-family engines deduplicate inserted blocks when their (synchronous) deduplication
     /// window is enabled. This mirrors how `MergeTreeSink` / `ReplicatedMergeTreeSink` compute their
     /// own `deduplicate` flag.
-    if (const auto * merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load).get())
+    if (const auto merge_tree = castStorage<const MergeTreeData>(storage, DeferredTable::Load))
     {
         const auto merge_tree_settings = merge_tree->getSettings();
         if (storage->supportsReplication())

@@ -558,8 +558,9 @@ static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const Joi
         return {};
 
     // Skip unknown columns, which don't belong to the table.
-    const auto & table = column->getColumnSource()->as<TableNode>();
-    const auto & table_function = column->getColumnSource()->as<TableFunctionNode>();
+    const auto column_source = column->getColumnSource();
+    const auto & table = column_source->as<TableNode>();
+    const auto & table_function = column_source->as<TableFunctionNode>();
     if (!table && !table_function)
         return {};
 

@@ -103,9 +103,12 @@ std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNode
 {
     const auto * function_node = node->as<FunctionNode>();
     if (function_node && function_node->isOrdinaryCall())
-        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(function_node->getFunction().get()))
+    {
+        const auto function = function_node->getFunction();
+        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(function.get()))
             if (const auto * accessor = typeid_cast<const FunctionStreamColumnAccessor *>(adaptor->getFunction().get()))
                 return accessor->getStreamColumn();
+    }
 
     return std::nullopt;
 }

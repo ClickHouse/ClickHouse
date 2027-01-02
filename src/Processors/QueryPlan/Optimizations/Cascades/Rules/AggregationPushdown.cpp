@@ -670,10 +670,10 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
     /// runs (`ApplyRuleTask` derives them recursively through inputs before applying a rule).
     /// Bail without them, or without every pushed key's NDV, or without a proven guarantee that
     /// the widened key set shrinks the input - never let this rewrite be priced by a guess.
-    const auto & pushed_input_group = *memo.getGroup(match.join_expression->inputs[pushed_input_index].group_id);
-    if (!pushed_input_group.statistics
-        || !pushedKeysHaveReliableCardinality(*pushed_input_group.statistics, keys->pushed_keys)
-        || !pushedKeysGuaranteeReduction(*pushed_input_group.statistics, keys->pushed_keys))
+    const auto pushed_input_group = memo.getGroup(match.join_expression->inputs[pushed_input_index].group_id);
+    if (!pushed_input_group->statistics
+        || !pushedKeysHaveReliableCardinality(*pushed_input_group->statistics, keys->pushed_keys)
+        || !pushedKeysGuaranteeReduction(*pushed_input_group->statistics, keys->pushed_keys))
         return nullptr;
 
     /// Variant B: every `GROUP BY` key is on the pushed side and the join condition reads only

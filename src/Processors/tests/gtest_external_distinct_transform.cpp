@@ -192,9 +192,8 @@ struct ConnectedDistinct
         IProcessor::PipelineUpdate update;
         transform.updatePipeline(update);
         EXPECT_EQ(update.to_add.size(), 1);
-        auto * sink = typeid_cast<BufferingToFileSink *>(update.to_add.front().get());
         processors.splice(processors.end(), update.to_add);
-        return sink;
+        return typeid_cast<BufferingToFileSink *>(processors.back().get());
     }
 
     /// Hands the finished file of the attached run to the transform, which removes its sink.
