@@ -1222,9 +1222,9 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         {
             const auto & aggregation_settings = aggregation->getSettings();
             bool keyless_one_row = aggregation->getDescription().keys.empty() && !aggregation_settings.empty_result_for_aggregation_by_empty_set;
-            /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
-            /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (keyless_one_row || aggregation_settings.max_rows_to_group_by != 0))
+            /// Decorrelation applies `max_rows_to_group_by` to all outer rows at once, so for a correlated subquery the
+            /// steps above such an aggregate are ignored.
+            if (is_correlated && !keyless_one_row && aggregation_settings.max_rows_to_group_by != 0)
             {
                 ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;

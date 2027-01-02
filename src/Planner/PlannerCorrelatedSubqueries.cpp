@@ -26,6 +26,7 @@
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 
 #include <Interpreters/ActionsDAG.h>
@@ -55,6 +56,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
@@ -223,6 +225,8 @@ struct DecorrelationContext
     /// The aggregation whose result is the result of the scalar subquery, whose missing groups are filled after the JOIN
     /// to generate result stream instead of being restored (see findCountingAggregateOfScalarSubqueryResult).
     const QueryPlan::Node * aggregate_filled_after_result_join = nullptr;
+    /// Aggregations of an `EXISTS` whose missing groups the `HAVING` above rejects anyway (see filterRejectsGroupWithoutRows).
+    std::unordered_set<const QueryPlan::Node *> aggregates_with_rejected_empty_groups = {};
 };
 
 /// How to convert an equivalent column to exactly the correlated column type.
@@ -548,6 +552,11 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         std::swap(get_lhs_column_name, get_rhs_column_name);
         join_kind = JoinKind::Left;
     }
+    /// Without a shared buffer the domain is another evaluation of the outer plan, which can produce other values
+    /// (`rand()`), so the input rows whose values it lacks are kept as well.
+    bool keep_all_input_rows = !referencedInputAlwaysUsesInMemoryBuffer(context);
+    if (keep_all_input_rows)
+        join_kind = JoinKind::Full;
 
     auto lhs_plan_header = lhs_plan.getCurrentHeader();
     auto rhs_plan_header = rhs_plan.getCurrentHeader();
@@ -599,6 +608,28 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
     result_plan.unitePlans(std::move(domain_join), {std::move(plans)});
+
+    if (keep_all_input_rows)
+    {
+        /// An input row without a domain row has defaults in the domain columns: it keeps its own correlated values.
+        const auto & query_context = context.planner_context->getQueryContext();
+        ActionsDAG dag(result_plan.getCurrentHeader()->getNamesAndTypesList());
+        const auto & marker = dag.findInOutputs(marker_name);
+        for (auto & output : dag.getOutputs())
+        {
+            if (!std::ranges::contains(correlated_columns, output->result_name))
+                continue;
+
+            const auto & input_value = dag.findInOutputs(get_inner_column_name(output->result_name));
+            const auto * value = &dag.addFunction(FunctionFactory::instance().get("if", query_context), {&marker, &input_value, output}, {});
+            output = &dag.addCast(*value, output->result_type, output->result_name, query_context);
+        }
+
+        auto values_step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
+        values_step->setStepDescription("Take the correlated values of the input rows without a domain row");
+        result_plan.addStep(std::move(values_step));
+    }
+
     return result_plan;
 }
 
@@ -735,6 +766,49 @@ void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubqu
     auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
     step->setStepDescription("Fill the count of the empty correlated group");
     query_plan.addStep(std::move(step));
+}
+
+/// A group without rows has `count() = 0`; other aggregates and correlated values are unknown here.
+bool filterRejectsGroupWithoutRows(const FilterStep & filter_step, const AggregatingStep & aggregating_step)
+{
+    const auto & dag = filter_step.getExpression();
+    if (QueryPlanOptimizations::isSensitiveToEvaluationCount(dag))
+        return false;
+
+    /// A function that depends on more than its argument values (`isConstant`, `dictGet`) is unknown.
+    for (const auto & node : dag.getNodes())
+    {
+        if (!allNodeFunctions(node, [](const IFunctionBase & function) { return function.isDeterministic(); }))
+            return false;
+    }
+
+    ActionsDAG::IntermediateExecutionResult values;
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::PLACEHOLDER)
+            values.emplace(&node, ColumnWithTypeAndName{nullptr, node.result_type, node.result_name});
+    }
+
+    const auto & aggregates = aggregating_step.getDescription().aggregates;
+    for (const auto * input : dag.getInputs())
+    {
+        bool is_count = std::ranges::any_of(aggregates, [&](const PositionalAggregateDescription & aggregate)
+        {
+            return aggregate.column_name == input->result_name && aggregate.function->getName() == "count"
+                && aggregate.function->getResultType()->equals(*input->result_type);
+        });
+        if (!is_count)
+            continue;
+
+        /// A full column, as at runtime: over a constant NULL a function skips computing the value `assumeNotNull` reads.
+        auto column = input->result_type->createColumn();
+        column->insertDefault();
+        values.emplace(input, ColumnWithTypeAndName{std::move(column), input->result_type, input->result_name});
+    }
+
+    return QueryPlanOptimizations::filterResultForInputValues(dag, filter_step.getFilterColumnName(), std::move(values))
+        == QueryPlanOptimizations::FilterResult::FALSE;
 }
 
 QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
@@ -1060,6 +1134,15 @@ QueryPlan decorrelateQueryPlan(
     {
         checkStepReadsByNames(*filter_step);
 
+        auto * child = node->children.front();
+        if (const auto * aggregating = typeid_cast<const AggregatingStep *>(child->step.get()))
+        {
+            /// `LATERAL` always restores: the probe sees the group alone, while the runtime `HAVING` sees a block of groups.
+            if (context.correlated_subquery.kind == CorrelatedSubqueryKind::EXISTS && aggregating->getDescription().keys.empty()
+                && filterRejectsGroupWithoutRows(*filter_step, *aggregating))
+                context.aggregates_with_rejected_empty_groups.insert(child);
+        }
+
         const auto & dag = filter_step->getExpression();
         auto * predicate = const_cast<ActionsDAG::Node *>(&filter_step->getFilterNode());
         auto conjuncts_list = getConjunctsList(predicate);
@@ -1260,11 +1343,11 @@ QueryPlan decorrelateQueryPlan(
         /// addMissingCorrelatedGroupsToAggregateInput). With `empty_result_for_aggregation_by_empty_set` the
         /// user asked for no row over an empty input, which is what the plain `GROUP BY correlated_columns`
         /// already produces. A scalar subquery restores them only when all its aggregates count; otherwise the missing
-        /// group stays NULL, like it stays false for `EXISTS`.
+        /// group stays NULL.
         bool yields_row_over_empty_input = !has_user_keys
             && !aggeregating_step->getSettings().empty_result_for_aggregation_by_empty_set;
-        bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
-            && yields_row_over_empty_input;
+        bool restore_empty_groups = context.correlated_subquery.kind != CorrelatedSubqueryKind::SCALAR
+            && yields_row_over_empty_input && !context.aggregates_with_rejected_empty_groups.contains(node);
         bool restore_empty_groups_after_aggregation = context.restores_empty_groups_of_scalar_subquery && yields_row_over_empty_input
             && node != context.aggregate_filled_after_result_join;
         if (restore_empty_groups)
