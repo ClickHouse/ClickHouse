@@ -86,6 +86,17 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
         positional_args.push_back(arg);
     }
 
+    /// The syntax of the versions before 27.1, to be removed in 27.2: the times are positional, and no argument is given by name.
+    /// A call in the current syntax always has a named time.
+    if (named_args.empty() && (positional_args.size() >= 3) && (positional_args.size() <= 6))
+    {
+        const Strings time_names = (positional_args.size() <= 4) ? Strings{"time"} : Strings{"start_time", "end_time", "step"};
+        const size_t num_other_args = positional_args.size() - time_names.size();
+        for (size_t i = 0; i != time_names.size(); ++i)
+            named_args.emplace(time_names[i], positional_args[num_other_args + i]);
+        positional_args.resize(num_other_args);
+    }
+
     /// The positional arguments are `table, query` or `database, table, query`.
     if ((positional_args.size() != 2) && (positional_args.size() != 3))
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -309,6 +320,10 @@ The positional arguments are `table, query` or `database, table, query`. The oth
 after the positional ones, in any order, e.g. `prometheusQuery(mytable, 'up', time = now() - INTERVAL 1 HOUR, lookback_delta = INTERVAL 1 MINUTE)`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
 (for example in its `WITH` clause). `lookback_delta` must be positive.
+
+Since version 27.1 the times are given by name. The positional syntax of the earlier versions,
+`prometheusQuery([database, ]table, query, time)` and `prometheusQueryRange([database, ]table, query, start_time, end_time, step)`,
+is still accepted. It is deprecated and is planned to be removed in version 27.2.
 
 ## Returned value {#returned-value}
 

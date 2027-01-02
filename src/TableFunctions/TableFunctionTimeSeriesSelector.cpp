@@ -115,6 +115,22 @@ StorageTimeSeriesSelector::ReturnColumns parseReturnColumns(std::string_view str
         if (str == toString(return_columns))
             return return_columns;
     }
+
+    /// The previous names of these values, to be removed in 27.2.
+    using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
+    static constexpr std::array<std::pair<std::string_view, ReturnColumns>, 5> previous_names = {{
+        {"samples", ReturnColumns::IDSamples},
+        {"histograms", ReturnColumns::IDHistograms},
+        {"samples_and_histograms", ReturnColumns::IDSamplesHistograms},
+        {"timestamp_and_value", ReturnColumns::IDTimestampValue},
+        {"tags", ReturnColumns::IDTags},
+    }};
+    for (const auto & [previous_name, return_columns] : previous_names)
+    {
+        if (str == previous_name)
+            return return_columns;
+    }
+
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
         "Table function '{}' requires the argument 'return_columns' to be 'id_samples', 'id_histograms', 'id_samples_histograms', "
         "'id_timestamp_value', 'id_tags', 'tag_name' or 'tag_value', got {}",
@@ -159,6 +175,18 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the positional argument {} after a named argument",
                             name, arg->formatForErrorMessage());
         positional_args.push_back(arg);
+    }
+
+    /// The syntax of 26.11 and 26.12, to be removed in 27.2: `min_time`, `max_time` and `return_columns` are positional and required,
+    /// and no argument is given by name.
+    const bool is_previous_syntax = named_args.empty() && ((positional_args.size() == 5) || (positional_args.size() == 6));
+    if (is_previous_syntax)
+    {
+        const size_t num_other_args = positional_args.size() - 3;
+        named_args.emplace("min_time", positional_args[num_other_args]);
+        named_args.emplace("max_time", positional_args[num_other_args + 1]);
+        named_args.emplace("return_columns", positional_args[num_other_args + 2]);
+        positional_args.resize(num_other_args);
     }
 
     /// The positional arguments are `table, selector` or `database, table, selector`.
@@ -256,8 +284,8 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     }
 
     /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`,
-    /// false by default.
-    bool store_tags_in_context = false;
+    /// false by default. The previous syntax always registers them.
+    bool store_tags_in_context = is_previous_syntax;
     if (auto store_tags_arg = find_named_arg("store_tags_in_context"))
     {
         const auto store_tags_value = evaluateConstantExpressionAsColumn(store_tags_arg, context);
@@ -440,6 +468,10 @@ after the positional ones, in any order,
 e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
 (for example in its `WITH` clause).
+
+The positional syntax of versions 26.11 and 26.12, `timeSeriesSelector([database, ]table, selector, min_time, max_time, return_columns)`,
+is still accepted, as are the previous names of the values of `return_columns`: `'samples'`, `'histograms'`, `'samples_and_histograms'`
+and `'timestamp_and_value'`. Both are deprecated and are planned to be removed in version 27.2.
 
 ## Returned value {#returned-value}
 
