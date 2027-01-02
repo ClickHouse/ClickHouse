@@ -50,6 +50,8 @@ run q6_in_exact "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x'"
 run q7_no_reorder "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0 SETTINGS allow_reorder_prewhere_conditions = 0"
 # The bounds of a column can decide a comparison of an expression of it with a constant, so its statistics are merged.
 run q12_function_of_column "SELECT * FROM t WHERE toFloat64(a) = 1 AND d != 'x'"
+# The default estimate of a `LIKE` reads only the NULL share of the column, so the statistics of `d` are not merged.
+run q14_like_not_nullable "SELECT * FROM t WHERE a = 1 AND d LIKE '%5%'"
 # The set of a subquery is not built when the conditions are ordered, so the estimate of the `IN` reads no statistics.
 $CLICKHOUSE_CLIENT --log_comment="q8_in_subquery_${RUN}" --query "SELECT * FROM t WHERE a IN (SELECT number FROM numbers(3)) AND d != 'x' FORMAT Null"
 

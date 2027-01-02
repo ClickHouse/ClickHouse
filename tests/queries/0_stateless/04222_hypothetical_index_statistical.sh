@@ -74,6 +74,7 @@ $CLICKHOUSE_CLIENT -n -q "
 
     DROP TABLE IF EXISTS t_hypo_tok_all;
     DROP TABLE IF EXISTS t_hypo_tok_none;
+    DROP TABLE IF EXISTS t_hypo_tok_fixed;
     DROP TABLE IF EXISTS t_hypo_tok_null;
     DROP TABLE IF EXISTS t_hypo_tok_null_uniq;
     DROP TABLE IF EXISTS t_hypo_rng;
@@ -82,6 +83,9 @@ $CLICKHOUSE_CLIENT -n -q "
     ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
     CREATE TABLE t_hypo_tok_none AS t_hypo_tok_all;
+    CREATE TABLE t_hypo_tok_fixed (a UInt64, s FixedString(8) STATISTICS(uniq))
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
     CREATE TABLE t_hypo_tok_null (a UInt64, s Nullable(String) STATISTICS(basic, uniq))
     ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
@@ -97,6 +101,7 @@ $CLICKHOUSE_CLIENT -n -q "
 
     INSERT INTO t_hypo_tok_all SELECT number, 'error-1' FROM numbers(100);
     INSERT INTO t_hypo_tok_none SELECT number, 'info-1' FROM numbers(100);
+    INSERT INTO t_hypo_tok_fixed SELECT number, 'error-1' FROM numbers(100);
     INSERT INTO t_hypo_tok_null SELECT number, if(number % 2 = 0, 'error-1', NULL) FROM numbers(100);
     INSERT INTO t_hypo_tok_null_uniq SELECT number, if(number % 2 = 0, 'error-1', NULL) FROM numbers(100);
     INSERT INTO t_hypo_rng SELECT number, number, 'x' FROM numbers(100);
@@ -118,6 +123,8 @@ explain_whatif t_hypo_tok_all "tokenbf_v1(512, 3, 0)" "hasToken(s, 'error')"
 explain_whatif t_hypo_tok_none "tokenbf_v1(512, 3, 0)" "s = 'info-1'"
 explain_whatif t_hypo_tok_none "tokenbf_v1(512, 3, 0)" "hasToken(s, 'error')"
 explain_whatif t_hypo_tok_all "ngrambf_v1(3, 512, 3, 0)" "s LIKE '%error%'"
+explain_whatif t_hypo_tok_all "ngrambf_v1(3, 512, 3, 0)" "s LIKE 'error%'"
+explain_whatif t_hypo_tok_all "ngrambf_v1(3, 512, 3, 0)" "s NOT LIKE '%error%'"
 explain_whatif t_hypo_tok_all "tokenbf_v1(512, 3, 0)" "s = 'error-1' AND hasToken(s, 'error')"
 explain_whatif t_hypo_tok_all "minmax" "s > 'a'"
 explain_whatif t_hypo_tok_null "minmax" "s = 'error-1'"
@@ -139,6 +146,9 @@ explain_whatif t_hypo_rng_null "minmax" "(s != 1 OR s != 2) AND t = 'x'" "s, t"
 explain_whatif t_hypo_tok_null "minmax" "s IS NOT NULL"
 explain_whatif t_hypo_tok_null "minmax" "s > 'a' OR s IS NOT NULL"
 explain_whatif t_hypo_tok_null_uniq "minmax" "s > 'a' OR s IS NOT NULL"
+explain_whatif t_hypo_tok_all "minmax" "s LIKE 'error-1'"
+# `LIKE` compares the padding of a `FixedString(8)`, so a pattern of 7 bytes matches nothing.
+explain_whatif t_hypo_tok_fixed "minmax" "s LIKE 'error-1'"
 
 # `IN` estimated from its size (the setting is below the set size) agrees with `IN` estimated from its elements.
 $CLICKHOUSE_CLIENT -n -q "
@@ -189,6 +199,7 @@ $CLICKHOUSE_CLIENT -n -q "
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_all"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_none"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_fixed"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null_uniq"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng"

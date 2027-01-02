@@ -20,8 +20,12 @@ Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
 --- q12_function_of_column
 Condition group (Condition(exp:equals(toFloat64(a), 1_UInt8) -> 40
 Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
+--- q14_like_not_nullable
+Condition group (Condition(exp:equals(a, 1_UInt8) -> 40
+Condition group (Condition(exp:like(d, '%5%'_String) -> 400
 --- merged columns per loaded part, IN estimates per estimator
 q12_function_of_column	1	2	0	0
+q14_like_not_nullable	1	1	0	0
 q1_equals	1	1	0	0
 q2_in_from_size	1	2	1	0
 q3_is_null	1	2	0	0
