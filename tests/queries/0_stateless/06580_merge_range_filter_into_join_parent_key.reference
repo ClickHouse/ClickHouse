@@ -1,0 +1,6 @@
+A stateful key in the parent join
+[(2,21),(3,22),(4,23)]
+A key that throws on the rows the range rejects
+1
+A plain key in the parent join still lets the joins be reordered together
+1

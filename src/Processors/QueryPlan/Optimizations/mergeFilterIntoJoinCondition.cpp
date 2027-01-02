@@ -311,7 +311,8 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
     const Names & right_stream_available_columns,
     const bool allow_dynamic_type_in_join_keys,
     NameSet join_condition_names,
-    bool allow_range_predicates
+    bool allow_range_predicates,
+    bool & extracted_range_predicates
 )
 {
     auto * predicate = const_cast<ActionsDAG::Node *>(filter_dag.getOutputs().at(filter_output));
@@ -433,6 +434,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
         {
             result.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
             conjuncts_to_replace.insert(conjunct);
+            extracted_range_predicates = true;
             continue;
         }
 
@@ -591,6 +593,7 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     /// The extraction edits the predicate, so it works on a copy until it is known that a condition moves.
     auto filter_dag = filter_step->getExpression().clone();
     const size_t filter_output = filter_step->getFilterOutput();
+    bool extracted_range_predicates = false;
     auto [join_predicates, trivial_filter] = extractActionsForJoinCondition(
         filter_dag,
         filter_output,
@@ -598,7 +601,8 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
         right_stream_available_columns,
         allow_dynamic_type_in_join_keys,
         std::move(join_condition_names),
-        allow_range_predicates);
+        allow_range_predicates,
+        extracted_range_predicates);
 
     if (join_predicates.empty())
         return 0;
@@ -610,6 +614,9 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
 
     if (kind == JoinKind::Cross || kind == JoinKind::Comma)
         join_operator.kind = JoinKind::Inner;
+
+    if (extracted_range_predicates)
+        join_step->setHasMergedRangeConditions();
 
     filter_step->replaceExpressionKeepingInputs(std::move(filter_dag), filter_output);
 
