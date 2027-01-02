@@ -312,6 +312,12 @@
     body.addEventListener('pointermove', release);
     body.addEventListener('pointerleave', release);
     panel.addEventListener('focusin', release);
+    // Focus can leave the panel with Tab while a final snapshot waits; moves
+    // between results keep it waiting. The focused link no longer matches
+    // `:focus` during `focusout`.
+    panel.addEventListener('focusout', event => {
+      if (!panel.contains(event.relatedTarget)) release();
+    });
     panel.addEventListener('keydown', event => {
       if (event.isComposing) return;
       if (modal && event.key === 'Escape') {
