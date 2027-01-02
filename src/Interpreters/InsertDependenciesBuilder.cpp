@@ -2054,6 +2054,9 @@ Chain InsertDependenciesBuilder::createSelect(const StorageIDMaybeEmpty & view_i
         insert_context->getQuota(),
         insert_context->getNormalizedQueryHash());
     counting->setProcessListElement(insert_context->getProcessListElement());
+    /// A view that runs as the user who inserts has the context of the insert. If the quota of that context is accounted
+    /// by its caller (the flush of asynchronous inserts), what the view writes is counted for the caller to charge it.
+    counting->setQuotaAccountedByCaller(insert_context->isQuotaAccountedByCaller());
     counting->setProgressCallback(insert_context->getProgressCallback());
     counting->setRuntimeData(thread_groups.at(view_id));
     result.addSource(std::move(counting));

@@ -81,6 +81,14 @@ MutableColumns StreamingFormatExecutor::getResultColumns()
     return ret_columns;
 }
 
+
+void StreamingFormatExecutor::rollbackLastExecute()
+{
+    /// `execute` moves the checkpoints to the state of the columns before it reads anything.
+    for (size_t i = 0; i < result_columns.size(); ++i)
+        result_columns[i]->rollback(*checkpoints[i]);
+}
+
 void StreamingFormatExecutor::setQueryParameters(const NameToNameMap & parameters)
 {
     if (!format)
@@ -141,6 +149,7 @@ size_t StreamingFormatExecutor::execute(size_t num_bytes)
 
     for (size_t i = 0; i < result_columns.size(); ++i)
         result_columns[i]->updateCheckpoint(*checkpoints[i]);
+    last_execute_bytes = 0;
 
     try
     {
@@ -209,6 +218,10 @@ size_t StreamingFormatExecutor::insertChunk(Chunk chunk, size_t num_bytes)
         adding_defaults_transform->transform(chunk);
 
     preallocateResultColumns(num_bytes, chunk);
+
+    /// The size of the chunk itself rather than the growth of the accumulated columns: e.g. `ColumnLowCardinality`
+    /// shares its dictionary across the inserted chunks, so the growth depends on what was inserted before.
+    last_execute_bytes += chunk.bytes();
 
     auto columns = chunk.detachColumns();
     for (size_t i = 0, s = columns.size(); i < s; ++i)

@@ -1,0 +1,9 @@
+t_default
+batch 1, rows:	2
+batch 2, rows:	2
+t_check
+batch 1, rows:	2
+batch 2, rows:	2
+CTE over the inserted block
+QUOTA_EXCEEDED
+rows:	2

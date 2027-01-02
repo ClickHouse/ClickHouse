@@ -53,6 +53,13 @@ public:
     /// Releases currently accumulated columns.
     MutableColumns getResultColumns();
 
+    /// The size in bytes of the chunks inserted by the last call of `execute`, as they were parsed, before they were
+    /// appended to the accumulated columns.
+    [[nodiscard]] size_t getLastExecuteBytes() const { return last_execute_bytes; }
+
+    /// Removes from the accumulated columns the rows added by the last call of `execute`.
+    void rollbackLastExecute();
+
     /// Sets query parameters for input format if applicable.
     void setQueryParameters(const NameToNameMap & parameters);
 
@@ -82,6 +89,7 @@ private:
     size_t total_bytes;
     size_t total_chunks;
     bool try_preallocate = true;
+    size_t last_execute_bytes = 0;
     size_t last_num_skipped_rows_with_errors = 0;
 };
 

@@ -1,0 +1,11 @@
+scalar subquery reading the source
+batch 1, rows:	4
+batch 1, reads:	1	1
+batch 2, rows:	4
+batch 2, reads:	1	1
+batch 3, rows:	4
+batch 3, reads:	1	1
+LowCardinality written_bytes
+rows:	1
+a	1	0
+b	20	1

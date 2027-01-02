@@ -1,0 +1,6 @@
+a plain insert of more rows than the limit to read does not read anything
+rows:	30
+read_rows:	0
+the scalar subquery of the view exceeds the limit of 10 rows to read of the bucket of both clients
+rows:	0
+read_rows:	1

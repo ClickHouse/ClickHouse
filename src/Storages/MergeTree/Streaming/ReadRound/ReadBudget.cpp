@@ -72,7 +72,7 @@ ReadBudget::ReadBudget(const ContextPtr & context, std::shared_ptr<const Storage
     , has_limits(hasSizeLimits(*limits))
 {
     progress.setProgressCallback(context->getProgressCallback());
-    progress.setQuota(context->getQuota());
+    progress.setQuota(context->getQuota(), context->isQuotaAccountedByCaller());
     progress.setNormalizedQueryHash(context->getNormalizedQueryHash());
     progress.setProcessListElement(context->getProcessListElement());
 }

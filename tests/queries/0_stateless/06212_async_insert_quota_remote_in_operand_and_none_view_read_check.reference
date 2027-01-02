@@ -1,0 +1,7 @@
+remote table in IN
+rows:	2	4
+a	1
+b	1
+exhausted read_rows and a view with SQL SECURITY NONE
+QUOTA_EXCEEDED
+rows:	2

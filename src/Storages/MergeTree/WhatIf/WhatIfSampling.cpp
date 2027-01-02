@@ -157,7 +157,7 @@ QueryPipeline WhatIfScanBudget::makeScanPipeline(Pipe pipe, const ReadFromMergeT
     QueryPipeline pipeline(std::move(pipe));
     pipeline.setProcessListElement(statement_context->getProcessListElement());
     pipeline.setProgressCallback(statement_context->getProgressCallback());
-    pipeline.setQuota(statement_context->getQuota());
+    pipeline.setQuota(statement_context->getQuota(), statement_context->isQuotaAccountedByCaller());
     /// a `KEYED BY normalized_query_hash` quota counts the scans in the bucket of the query, not in the one of hash 0
     pipeline.setNormalizedQueryHash(statement_context->getNormalizedQueryHash());
     return pipeline;

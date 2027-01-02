@@ -114,6 +114,13 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
 
         if (quota)
             quota->usedForQuery(normalized_query_hash, {{QuotaType::READ_ROWS, value.read_rows}, {QuotaType::READ_BYTES, value.read_bytes}});
+        else if (quota_accounted_by_caller)
+            /// E.g. a scalar subquery of a materialized view in the flush of asynchronous inserts. The flag comes from the
+            /// context of the reading pipeline, not from the process list element that it shares with the flush: a view
+            /// with `SQL SECURITY NONE` or `DEFINER` reads in its own context, which is not charged to the inserting user.
+            /// The pipelines that would not be charged with a quota either, like the one that inserts the data of the flush,
+            /// are not charged here.
+            process_list_elem->addReadAccountedByCaller(value.read_rows, value.read_bytes);
     }
 
     if (update_profile_events)
