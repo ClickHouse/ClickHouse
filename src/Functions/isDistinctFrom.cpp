@@ -86,7 +86,7 @@ ColumnPtr FunctionComparison<NotEqualsOp, NameNotEquals, true /* is null safe cm
     /// pairs, so use the null-safe equality probe (`FunctionIsNotDistinctFrom`); the impl inverts
     /// the per-row result for `NotEqualsOp` instantiations.
     FunctionOverloadResolverPtr equals_resolver
-        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIsNotDistinctFrom>(params));
+        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIsNotDistinctFrom>(arrayElementParams()));
 
     return executeArrayLexicographicEqualityImpl(
         equals_resolver,

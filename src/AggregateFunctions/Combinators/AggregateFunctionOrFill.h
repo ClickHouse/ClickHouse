@@ -209,6 +209,22 @@ public:
         }
     }
 
+    /// Delegated to the nested function, which keeps the order of the rows if it depends on it (e.g. `groupConcat`), while
+    /// the inherited implementation adds the non-default values before the default ones.
+    void addBatchSparseSinglePlace(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        Arena * arena) const override
+    {
+        if (row_end != row_begin)
+        {
+            nested_function->addBatchSparseSinglePlace(row_begin, row_end, place, columns, arena);
+            place[size_of_data] = 1;
+        }
+    }
+
     void addBatchSinglePlaceNotNull( /// NOLINT
         size_t row_begin,
         size_t row_end,

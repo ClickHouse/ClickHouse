@@ -107,6 +107,11 @@ public:
 
     [[nodiscard]] bool isAggregateFunctionName(const String & name) const;
 
+    /// The value of `cast_fixed_string_to_string_strip_trailing_zeros` that an aggregate function created now captures:
+    /// `get` passes the creators the settings of the query context of the current thread, not of the scope
+    /// (for example, a subquery with its own `SETTINGS`) in which the aggregate is used.
+    static bool getCastFixedStringToStringStripTrailingZeros();
+
     /// The registered spelling of an aggregate function name written in any case, combinator suffixes
     /// included (`uniqexactif` -> `uniqExactIf`), or `nullopt` when nothing matches.
     [[nodiscard]] std::optional<String> tryGetNameWithCombinatorsIgnoringCase(const String & name) const;

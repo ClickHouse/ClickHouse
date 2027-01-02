@@ -273,7 +273,14 @@ public:
         const FunctionBasePtr & function_base,
         NodeRawConstPtrs children,
         std::string result_name);
-    const Node & addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context);
+    /// `fixed_string_to_string_strip_trailing_zeros` overrides the setting `cast_fixed_string_to_string_strip_trailing_zeros`
+    /// if set (see `createInternalCast`).
+    const Node & addCast(
+        const Node & node_to_cast,
+        const DataTypePtr & cast_type,
+        std::string result_name,
+        ContextPtr context,
+        std::optional<bool> fixed_string_to_string_strip_trailing_zeros = {});
     /// Convert a node used as a condition to `result_type` keeping its truth value, e.g. 256 and 0.5
     /// stay true where a bare cast to `UInt8` would make them false. `context` is only needed to turn
     /// a NULL into false, which happens when `result_type` cannot hold a NULL.
@@ -546,6 +553,8 @@ public:
     /// @param add_cast_columns - Create new columns with converted values instead of replacing original.
     /// @param new_names - Output parameter for new column names when add_cast_columns is used.
     /// @param nulls_from_source_only - Indexed by result column, marks the casts whose Nullable result must hold only the source NULLs.
+    /// @param fixed_string_to_string_strip_trailing_zeros - Overrides the setting `cast_fixed_string_to_string_strip_trailing_zeros` if set. It is the last
+    ///        parameter, so that a pointer passed for `nulls_from_source_only` cannot convert to it.
     static ActionsDAG makeConvertingActions(
         const ColumnsWithTypeAndName & source,
         const ColumnsWithTypeAndName & result,
@@ -556,7 +565,8 @@ public:
         NameToNameMap * new_names = nullptr,
         NameSet * columns_contain_compiled_function = nullptr,
         bool materialize_constants=true,
-        const std::vector<bool> * nulls_from_source_only = nullptr);
+        const std::vector<bool> * nulls_from_source_only = nullptr,
+        std::optional<bool> fixed_string_to_string_strip_trailing_zeros = {});
     /// Create expression which add const column and then materialize it.
     static ActionsDAG makeAddingColumnActions(ColumnConstPtr column, DataTypePtr type, std::string name);
     static ActionsDAG makeAddingConstantColumnActions(const std::string & name, const DataTypePtr & type, const Field & value);

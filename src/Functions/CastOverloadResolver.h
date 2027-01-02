@@ -40,6 +40,8 @@ struct InternalCastSettings
     TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default;
     /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
     bool check_conversion_from_numbers_to_enum = false;
+    /// If set, takes the place of the setting `cast_fixed_string_to_string_strip_trailing_zeros`, also when there is a context.
+    std::optional<bool> fixed_string_to_string_strip_trailing_zeros = std::nullopt;
     /// The format settings to parse a `String` with, e.g. into a `JSON` column; a cast without a context still writes
     /// values as text with the default format settings. Read when the cast is created.
     const FormatSettings * format_settings = nullptr;
@@ -51,6 +53,8 @@ struct CastDiagnostic
     std::string column_to;
 };
 
+/// If `fixed_string_to_string_strip_trailing_zeros_override` is set, it takes the place of the setting
+/// `cast_fixed_string_to_string_strip_trailing_zeros`, which is taken from `context` otherwise (and is false without it).
 /// With nulls_from_source_only, a Nullable `to` holds only the NULLs of `from`: any other value converts as for the non-Nullable type.
 FunctionBasePtr createInternalCast(
     ColumnWithTypeAndName from,
@@ -60,6 +64,18 @@ FunctionBasePtr createInternalCast(
     ContextPtr context,
     const InternalCastSettings & internal_settings = {},
     bool nulls_from_source_only = false);
+
+/// Whether the cast `function` removes the trailing zero bytes of a `FixedString` converted to `String`,
+/// or nullopt if `function` is not a cast.
+std::optional<bool> getCastFixedStringToStringStripTrailingZeros(const IFunctionBase & function);
+
+/// The same for a cast or another function that captures the setting `cast_fixed_string_to_string_strip_trailing_zeros`
+/// (see `IFunctionWithFixedStringToStringMode`), or nullopt if the result of `function` does not depend on it.
+std::optional<bool> getFixedStringToStringStripTrailingZeros(const IFunctionBase & function);
+
+/// The same for the functions that `resolver` builds: a resolver that implements `IFunctionWithFixedStringToStringMode`
+/// itself (such as one delegating to a function created from the context), or the generic adaptor of such a function.
+std::optional<bool> getFixedStringToStringStripTrailingZeros(const IFunctionOverloadResolver & resolver);
 
 /// Whether CastType::accurateOrNull accepts this target. Failure is reported by wrapping the target in
 /// Nullable, so the target itself must be able to be inside Nullable; a nested type is also accepted

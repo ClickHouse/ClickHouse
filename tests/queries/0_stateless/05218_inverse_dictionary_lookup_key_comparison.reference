@@ -17,10 +17,10 @@ SELECT __table1.id AS id\nFROM default.typed_probes AS __table1\nWHERE equals(di
 SELECT __table1.id AS id\nFROM default.typed_probes AS __table1\nWHERE equals(dictGet(\'default.typed_str\', \'attr\', __table1.fs), \'many\')
 SELECT __table1.id AS id\nFROM default.typed_probes AS __table1\nWHERE like(dictGet(\'default.typed_bool_key\', \'attr\', __table1.u), \'ye%\')
 SELECT __table1.id AS id\nFROM default.typed_probes AS __table1\nWHERE in(__table1.w, _CAST([1, 2], \'Array(UInt64)\'))
-1	0	1	0	0	0	1	1	0	0	0	0
+1	0	1	0	0	0	0	1	0	0	0	0
 2	0	0	0	0	0	0	1	1	1	0	0
 3	0	0	0	0	0	0	0	0	0	1	1
-1	0	1	0	0	0	1	1	0	0	0	0
+1	0	1	0	0	0	0	1	0	0	0	0
 2	0	0	0	0	0	0	1	1	1	0	0
 3	0	0	0	0	0	0	0	0	0	1	1
 SELECT __table1.id AS id\nFROM default.typed_probes AS __table1\nWHERE in(__table1.id, (\n    SELECT id AS id\n    FROM dictionary(\'default.typed_attr\')\n    WHERE equals(s, toFixedString(\'a\', 4))\n))
