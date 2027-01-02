@@ -1452,7 +1452,7 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
     raw_if->getArguments().getNodes() = {is_null_fn, null_const, in_result};
 
     QueryTreeNodePtr if_node = raw_if;
-    resolveFunction(if_node, scope);
+    resolveBuiltinFunction(if_node, scope);
 
     return if_node;
 }
@@ -1476,7 +1476,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
         if (is_not_in)
         {
             result_node = createNotWrapper(result_node);
-            resolveFunction(result_node, scope);
+            resolveBuiltinFunction(result_node, scope);
         }
         node = result_node;
         return ProjectionNames{proj};
@@ -1485,12 +1485,12 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
     auto has_fn = std::make_shared<FunctionNode>("has");
     has_fn->getArguments().getNodes() = {array_arg, element_arg};
     QueryTreeNodePtr result_node = has_fn;
-    resolveFunction(result_node, scope);
+    resolveBuiltinFunction(result_node, scope);
 
     if (is_not_in)
     {
         result_node = createNotWrapper(result_node);
-        resolveFunction(result_node, scope);
+        resolveBuiltinFunction(result_node, scope);
     }
     node = result_node;
     return ProjectionNames{proj};
@@ -1519,7 +1519,7 @@ QueryTreeNodes QueryAnalyzer::getArrayElementsForInTupleArguments(
         tuple_element_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(i + 1)));
 
         QueryTreeNodePtr tuple_element = tuple_element_function;
-        resolveFunction(tuple_element, scope);
+        resolveBuiltinFunction(tuple_element, scope);
         array_elements.push_back(std::move(tuple_element));
     }
 
@@ -1596,7 +1596,7 @@ QueryTreeNodePtr QueryAnalyzer::convertTupleToArray(
     auto array_function_node = std::make_shared<FunctionNode>("array");
     array_function_node->getArgumentsNode() = array_arguments_list;
     QueryTreeNodePtr array_node = array_function_node;
-    resolveExpressionNode(array_node, scope, false /*allow_lambda_expression*/, true /*allow_table_expression*/);
+    resolveBuiltinFunction(array_node, scope);
 
     return array_node;
 }
@@ -1621,7 +1621,7 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     cast_node->getArgumentsNode() = cast_args;
 
     QueryTreeNodePtr result = cast_node;
-    resolveFunction(result, scope);
+    resolveBuiltinFunction(result, scope);
     return result;
 }
 
@@ -1676,7 +1676,21 @@ ProjectionName QueryAnalyzer::calculateInlinedCallProjectionName(
   * they must be resolved.
   * 9. If function is suitable for constant folding, try to perform constant folding for function node.
   */
-ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool allow_niladic_functions)
+void QueryAnalyzer::resolveBuiltinFunction(QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+{
+    checkStackSize();
+
+    auto * function_node = node->as<FunctionNode>();
+    if (!function_node || function_node->isResolved())
+        return;
+
+    for (auto & argument : function_node->getArguments().getNodes())
+        resolveBuiltinFunction(argument, scope);
+
+    resolveFunction(node, scope, /*allow_niladic_functions=*/ true, /*resolve_builtin=*/ true);
+}
+
+ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool allow_niladic_functions, bool resolve_builtin)
 {
     FunctionNodePtr function_node_ptr = std::static_pointer_cast<FunctionNode>(node);
     auto function_name = function_node_ptr->getFunctionName();
@@ -1724,9 +1738,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
-    /// A resolved function is not a call of a lambda, its name must not be looked up again.
+    /// A resolved function or a compiler-generated builtin is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
+    if (!resolve_builtin && !function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
@@ -1828,7 +1842,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * only after checking scoped lambdas and registered UDFs, so a builtin cannot bypass a
       * user-defined function with the same name.
       */
-    if (!early_short_circuit_type_inference_in_process
+    if (!resolve_builtin
+        && !early_short_circuit_type_inference_in_process
         && scope.context->getSettingsRef()[Setting::enable_function_early_short_circuit]
         && scope.context->getSettingsRef()[Setting::short_circuit_function_evaluation] != ShortCircuitFunctionEvaluation::DISABLE
         && (function_name == "and" || function_name == "or")
@@ -2060,7 +2075,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
     }
 
-    if (is_special_function_if && !function_node_ptr->getArguments().getNodes().empty())
+    if (!resolve_builtin && is_special_function_if && !function_node_ptr->getArguments().getNodes().empty())
     {
         checkFunctionNodeHasEmptyNullsAction(*function_node_ptr);
         /** Handle special case with constant If function, even if some of the arguments are invalid.
@@ -2611,13 +2626,21 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     }
 
     /// Resolve function arguments
-    bool allow_table_expressions = is_special_function_in || is_special_function_exists;
-    auto arguments_projection_names = resolveExpressionNodeList(
-        function_node_ptr->getArgumentsNode(),
-        scope,
-        true /*allow_lambda_expression*/,
-        allow_table_expressions /*allow_table_expression*/,
-        allow_niladic_functions);
+    ProjectionNames arguments_projection_names;
+    if (resolve_builtin)
+    {
+        arguments_projection_names.resize(function_node_ptr->getArguments().getNodes().size());
+    }
+    else
+    {
+        bool allow_table_expressions = is_special_function_in || is_special_function_exists;
+        arguments_projection_names = resolveExpressionNodeList(
+            function_node_ptr->getArgumentsNode(),
+            scope,
+            true /*allow_lambda_expression*/,
+            allow_table_expressions /*allow_table_expression*/,
+            allow_niladic_functions);
+    }
 
     /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
     /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
@@ -2911,7 +2934,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                                 right_argument = castNodeToType(right_argument, removeLowCardinality(right_type), scope);
                         }
                         node = buildScalarInComparison(left_argument, right_argument, is_not_in, compare_nulls);
-                        resolveFunction(node, scope);
+                        resolveBuiltinFunction(node, scope);
                         return ProjectionNames{proj};
                     }
                 }
@@ -2922,7 +2945,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 auto tuple_function = std::make_shared<FunctionNode>("tuple");
                 tuple_function->getArguments().getNodes().push_back(std::move(in_second_argument));
                 in_second_argument = std::move(tuple_function);
-                resolveFunction(in_second_argument, scope);
+                resolveBuiltinFunction(in_second_argument, scope);
             }
 
             /// If it's a function node like array(..) or tuple(..), consider rewriting them to 'has':
@@ -3065,7 +3088,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         }
 
                         node = std::move(null_presence);
-                        resolveFunction(node, scope);
+                        resolveBuiltinFunction(node, scope);
                         return ProjectionNames{proj};
                     }
 
@@ -3118,7 +3141,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     }
 
                     node = buildScalarInComparison(fn_args[0], right_argument, is_not_in, compare_nulls);
-                    resolveFunction(node, scope);
+                    resolveBuiltinFunction(node, scope);
                     return ProjectionNames{proj};
                 }
             }
@@ -3212,7 +3235,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       *
       * TODO: Provide better error hints.
       */
-    if (!function_node.isWindowCall())
+    if (!resolve_builtin && !function_node.isWindowCall())
     {
         const ASTPtr user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
 
@@ -3467,7 +3490,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         return result_projection_names;
     }
 
-    FunctionOverloadResolverPtr function = tryGetOrdinaryFunction(function_name, scope.context, parameters);
+    FunctionOverloadResolverPtr function = resolve_builtin
+        ? FunctionFactory::instance().tryGet(function_name, scope.context)
+        : tryGetOrdinaryFunction(function_name, scope.context, parameters);
 
     FunctionBasePtr * function_base_cache = nullptr;
     std::optional<std::pair<IQueryTreeNode::Hash, bool>> function_cache_key;
