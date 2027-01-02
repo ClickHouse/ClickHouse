@@ -193,9 +193,11 @@ class Targeting:
         change still alters the surface of the test that consumes it, and a check
         that skipped it would false-green the very change it exists to catch.
 
-        Fixtures carry their owning test's five-digit prefix by convention, so
-        the prefix narrows the candidates to the `NNNNN_*` tests at the suite
-        root (a handful of files, never the whole suite). Among those, prefer the
+        Fixtures carry their owning test's five-digit prefix followed by `_` or
+        `.` by convention; a longer digit run or `NNNNN-` (Lance and Iceberg data
+        file names) is not a test number. The prefix narrows the candidates to
+        the `NNNNN_*` tests at the suite root (a handful of files, never the
+        whole suite). Among those, prefer the
         ones whose body references the fixture's literal filename. When none
         does, retry with the extensionless stem, since format schemas are
         conventionally referenced without the extension
@@ -206,14 +208,15 @@ class Targeting:
         siblings into mappings the literal filename already resolves precisely.
         Fall back to all prefix siblings when neither matches — the reference is
         then constructed dynamically and cannot be found textually. Return an
-        empty list when the file has no numeric prefix or no test with that
-        prefix exists — there is then genuinely nothing to rerun, and emitting a
-        pattern that matches no test would make `clickhouse-test` exit 1 (the
-        failure mode `PR #104097` fixed).
+        empty list when no test with that prefix exists — there is then
+        genuinely nothing to rerun, and emitting a pattern that matches no test
+        would make `clickhouse-test` exit 1 (the failure mode `PR #104097`
+        fixed). A file without a test number is mapped by its directories
+        instead, see `_tests_referencing_fixture_directory`.
         """
-        match = re.match(r"(\d{5})", os.path.basename(fpath))
+        match = re.match(r"(\d{5})[_.]", os.path.basename(fpath))
         if match is None:
-            return []
+            return cls._tests_referencing_fixture_directory(fpath)
         prefix = match.group(1)
         test_dir = Path("tests/queries/0_stateless")
         candidates = {}
@@ -238,6 +241,81 @@ class Targeting:
                 by_stem.append(base_name)
         referencing = by_fname or by_stem
         return sorted(referencing) if referencing else sorted(candidates)
+
+    # A fixture directory referenced by more tests than this is a generic name
+    # (`trino`, `parquet`, `metadata`) rather than the name of one table, and
+    # selecting all of them would rerun unrelated tests.
+    _MAX_TESTS_PER_FIXTURE_DIRECTORY = 10
+
+    # Other tokens by which a test names a top-level data directory. The content
+    # of `data_minio` is read from the S3 server, through the named collection
+    # `s3_conn` or by the URL `http://localhost:11111/test/...`.
+    _DATA_DIRECTORY_ALIASES = {"data_minio": ("s3_conn", "11111")}
+
+    @classmethod
+    def _stateless_test_tokens(cls):
+        """Map every path-like token (`[\\w.-]+` and `[\\w-]+` runs) of the
+        stateless test sources to the base names of the tests containing it.
+        Built once, on the first fixture that needs it."""
+        index = getattr(cls, "_stateless_test_tokens_cache", None)
+        if index is not None:
+            return index
+        index = {}
+        test_dir = Path("tests/queries/0_stateless")
+        for ext in cls._TEST_FILE_EXTENSIONS:
+            for test_file in test_dir.glob(f"*{ext}"):
+                try:
+                    with test_file.open("r", encoding="utf-8", errors="ignore") as f:
+                        body = f.read()
+                except OSError:
+                    continue
+                base_name = test_file.name[: -len(ext)]
+                tokens = set(re.findall(r"[\w.-]+", body))
+                tokens.update(re.findall(r"[\w-]+", body))
+                for token in tokens:
+                    index.setdefault(token, set()).add(base_name)
+        cls._stateless_test_tokens_cache = index
+        return index
+
+    @classmethod
+    def _tests_referencing_fixture_directory(cls, fpath: str):
+        """Owners of a fixture whose file name carries no test number, such as
+        Iceberg, Delta Lake, Paimon and Lance table files
+        (`data_minio/merged_several_tables_test/metadata/00001-<uuid>.metadata.json`).
+        Tests address such a table by its directory
+        (`icebergS3(s3_conn, filename = 'merged_several_tables_test')`), so look
+        up the directories between the top-level data directory and the file in
+        the test sources, outermost first, and take the first one referenced by
+        at most `_MAX_TESTS_PER_FIXTURE_DIRECTORY` tests: the table directory,
+        skipping a generic level like `trino` or `delta` above it. Deeper levels
+        (`metadata`, `bucket-0`, a partition directory such as `qd`) are not
+        considered once the table directory is found, even when fewer tests
+        mention them: the token index also contains SQL identifiers, comments
+        and paths of other tables, so a rarer token there is usually an
+        unrelated test, while the consumers of the table reference the table
+        directory itself. For the same reason stop at a directory that no test
+        references: the test then constructs the name of the table. Keep only
+        the tests that also name the top-level data directory: a name such as
+        `big_endian` (`data_arrow/big_endian`) also occurs in tests that do not
+        read the fixture. Return an empty list when no table directory is found.
+        """
+        parts = Path(fpath.removeprefix("./")).parts
+        test_dir_parts = Path("tests/queries/0_stateless").parts
+        if parts[: len(test_dir_parts)] != test_dir_parts:
+            return []
+        data_directory = parts[len(test_dir_parts)]
+        directories = parts[len(test_dir_parts) + 1 : -1]
+        index = cls._stateless_test_tokens()
+        users = set(index.get(data_directory, ()))
+        for alias in cls._DATA_DIRECTORY_ALIASES.get(data_directory, ()):
+            users.update(index.get(alias, ()))
+        for directory in directories:
+            owners = index.get(directory)
+            if not owners:
+                return []
+            if len(owners) <= cls._MAX_TESTS_PER_FIXTURE_DIRECTORY:
+                return sorted(owners & users)
+        return []
 
     # Submodules with test data, the same as `test_data_submodules` in `ci/defs/job_configs.py`.
     TEST_DATA_SUBMODULES = ("contrib/arrow-testing", "contrib/parquet-testing")
