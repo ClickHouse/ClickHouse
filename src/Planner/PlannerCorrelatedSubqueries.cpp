@@ -1251,7 +1251,9 @@ QueryPlan decorrelateQueryPlan(
         Names new_keys = aggeregating_step->getKeyNames();
         for (const auto & correlated_column_identifier : context.correlated_subquery.correlated_column_identifiers)
         {
-            new_keys.push_back(correlated_column_identifier);
+            /// A repeated key would give the result two columns of one name where the input has one.
+            if (!std::ranges::contains(new_keys, correlated_column_identifier))
+                new_keys.push_back(correlated_column_identifier);
         }
 
         AggregateDescriptions new_aggregates = aggeregating_step->getAggregateDescriptions();
