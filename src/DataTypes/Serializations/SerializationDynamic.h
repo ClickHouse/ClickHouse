@@ -116,6 +116,9 @@ public:
     void serializeBinary(const ColumnDynamic & dynamic_column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const;
     void deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
     void deserializeBinary(ColumnDynamic & dynamic_column, ReadBuffer & istr, const FormatSettings & settings) const;
+    /// Reads a value in the binary format of `Dynamic` and writes it into `value` in the same format.
+    /// Leaves `value` empty for NULL.
+    static void deserializeBinaryIntoString(String & value, ReadBuffer & istr, const FormatSettings & settings);
 
     void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const override;
     static void serializeVariantForHashCalculation(const IColumn & column, const SerializationPtr & serialization, const DataTypePtr & type, size_t row_num, WriteBuffer & ostr);

@@ -23,6 +23,7 @@
 #include <Formats/EscapingRuleUtils.h>
 
 #include <algorithm>
+#include <functional>
 #include <unordered_set>
 
 namespace DB
@@ -958,9 +959,61 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
 
     /// We reached maximum number of variants and couldn't add new variant.
     /// In this case we insert this value into shared variant in binary form.
+    /// Its type must still be allowed inside Variant, as for a new variant.
+    DataTypeVariant::checkAllowedInsideVariant(variant_type);
     auto tmp_variant_column = variant_type->createColumn();
     variant_serialization->deserializeBinary(*tmp_variant_column, istr, settings);
     dynamic_column.insertValueIntoSharedVariant(*tmp_variant_column, variant_type, variant_type_name, 0);
+}
+
+void SerializationDynamic::deserializeBinaryIntoString(String & value, ReadBuffer & istr, const FormatSettings & settings)
+{
+    /// See the comment in `deserializeBinary`: the nesting depth comes from the data.
+    checkStackSize();
+
+    DataTypePtr type;
+    SerializationPtr serialization;
+    MutableColumnPtr column;
+    auto decode_value = [&](ReadBuffer & buf)
+    {
+        /// A `Field` is enough for a simple type: both decoders read the same bytes, and the value is never serialized again.
+        if (const auto * element = tryReadSimpleType(buf))
+        {
+            type = element->type;
+            Field field;
+            if (!isNothing(type))
+                element->serialization->deserializeBinary(field, buf, settings);
+            return;
+        }
+
+        type = decodeDataType(buf, settings.binary.max_binary_type_complexity);
+        if (isNothing(type))
+            return;
+
+        DataTypeVariant::checkAllowedInsideVariant(type);
+        serialization = getDataTypesCache().getSerialization(type->getName(), type);
+        column = type->createColumn();
+        serialization->deserializeBinary(*column, buf, settings);
+    };
+    /// Without `std::ref`, `std::function` allocates memory for the captures on every call.
+    readParsedValueIntoString(value, istr, std::ref(decode_value));
+
+    if (isNothing(type))
+    {
+        value.clear();
+        return;
+    }
+
+    /// With `type_json_skip_duplicated_paths` decoding drops repeated paths of `JSON` values,
+    /// which can be inside any type with dynamic structure, so the input bytes no longer match the value.
+    if (settings.json.type_json_skip_duplicated_paths && type->hasDynamicStructure())
+    {
+        value.clear();
+        WriteBufferFromString buf(value);
+        encodeDataType(type, buf);
+        serialization->serializeBinary(*column, 0, buf, getDefaultFormatSettings());
+        buf.finalize();
+    }
 }
 
 template <typename ReadFieldFunc, typename CheckForNullFunc, typename TryDeserializeVariantFunc, typename DeserializeVariant>

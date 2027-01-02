@@ -1490,20 +1490,17 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                 /// Otherwise this path should go to shared data.
                 else
                 {
+                    /// Nulls are kept as empty values, so a later duplicate of this path is skipped too.
                     String value;
-                    Field field;
-                    readParsedValueIntoString(value, istr, [&](ReadBuffer & buf){ dynamic_serialization->deserializeBinary(field, buf, settings); });
-                    /// Keep nulls as empty values, so a later duplicate of this path is skipped too.
-                    if (field.isNull())
-                        value.clear();
+                    SerializationDynamic::deserializeBinaryIntoString(value, istr, settings);
                     paths_and_values_for_shared_data.emplace_back(std::move(path), std::move(value));
                 }
             }
             else
             {
                 /// Skip value of this path.
-                Field tmp;
-                dynamic_serialization->deserializeBinary(tmp, istr, settings);
+                String value;
+                SerializationDynamic::deserializeBinaryIntoString(value, istr, settings);
             }
         }
 
