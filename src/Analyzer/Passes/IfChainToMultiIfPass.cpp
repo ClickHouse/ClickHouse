@@ -5,7 +5,9 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/multiIf.h>
 
 #include <unordered_set>
@@ -16,6 +18,8 @@ namespace Setting
 {
     extern const SettingsBool allow_execute_multiif_columnar;
     extern const SettingsBool optimize_if_chain_to_multiif;
+    extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
+    extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
 }
@@ -122,10 +126,19 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
         multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
 
-        /// Ignore if returned type changed.
-        /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)
-        if (!multi_if_function->getResultType()->equals(*function_node->getFunctionOrThrow()->getResultType()))
-            return;
+        /// A constant-string `multiIf` can gain LowCardinality when the nested `if` returned String.
+        /// Make the original type explicit for shards that resolve the rewritten expression again:
+        /// the type of the left operand of `IN` is part of the set name.
+        const auto & original_type = function_node->getFunctionOrThrow()->getResultType();
+        const auto result_type = multi_if_function->getResultType();
+        if (!result_type->equals(*original_type))
+        {
+            if (!result_type->lowCardinality() || !removeLowCardinality(result_type)->equals(*original_type))
+                return;
+
+            auto cast = createCastFunction(multi_if_function, original_type, getContext());
+            multi_if_function = std::static_pointer_cast<FunctionNode>(cast);
+        }
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.
         if (function_node->isConvertedToNullable())
@@ -152,20 +165,12 @@ private:
 void IfChainToMultiIfPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
-    /// Build the synthesized `multiIf` without the `optimize_if_transform_const_strings_to_lowcardinality`
-    /// optimization so its result type matches the `if` chain it replaces. The outer `if` of a chain has
-    /// a nested `if` (not a constant) as its else-branch, so - because `FunctionIf` strips
-    /// `LowCardinality` from its arguments before inferring the return type - it always resolves to a
-    /// plain (non-`LowCardinality`) `String`. If the `multiIf` were built with the optimization it would
-    /// instead see all the constant string leaves and resolve to `LowCardinality(String)`; the type would
-    /// then differ from the original `if`, the type-equality guard in the visitor would reject the rewrite,
-    /// and enabling the setting would silently disable `optimize_if_chain_to_multiif` for exactly the
-    /// constant-string chains this optimization targets.
+    /// Match FunctionMultiIf::create so local and remote resolution agree.
     auto multi_if_function_ptr = createInternalMultiIfOverloadResolver(
         settings[Setting::allow_execute_multiif_columnar],
         settings[Setting::use_variant_as_common_type],
         settings[Setting::allow_lossy_numeric_supertype],
-        /*optimize_if_transform_const_strings_to_lowcardinality=*/false);
+        settings[Setting::optimize_if_transform_const_strings_to_lowcardinality] && !settings[Setting::optimize_if_transform_strings_to_enum]);
     IfChainToMultiIfPassVisitor visitor(std::move(multi_if_function_ptr), std::move(context));
     visitor.visit(query_tree_node);
 }
