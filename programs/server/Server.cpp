@@ -5124,7 +5124,7 @@ void Server::createServers(
                 /// The listener is plaintext; a Mongo endpoint over TLS is declared in the `protocols`
                 /// section as a `tls` layer over a `mongo` one.
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ false);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(Poco::Timespan());
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 return ProtocolServerAdapter(
