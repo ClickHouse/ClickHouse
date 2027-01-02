@@ -105,9 +105,13 @@ private:
     };
 
     VectorWithMemoryTracking<FixedSizeColumn> fixed_size_columns;
-    /// Positions of the remaining columns, and the index of each of them there, `size_t(-1)` for a fixed-size one.
+    /// Positions of the remaining columns, and for each the index of its sources, `NO_SOURCES` when no chunk holds a
+    /// sparse column there: such a column is copied without a source.
     VectorWithMemoryTracking<size_t> other_columns;
-    VectorWithMemoryTracking<size_t> other_column_index;
+    VectorWithMemoryTracking<size_t> source_column_index;
+    static constexpr size_t NO_SOURCES = std::numeric_limits<size_t>::max();
+    /// The number of the columns that have sources.
+    size_t source_columns = 0;
     /// Output data of `fixed_size_columns` in the current call of `mergeBatchImpl`.
     VectorWithMemoryTracking<char *> fixed_size_output;
 
@@ -121,28 +125,29 @@ private:
         size_t next = 0;
     };
 
-    /// What only a source holding a sparse column needs, made for such a source alone.
+    /// What a source needs beyond the cursor of a sparse column.
     struct SparseState
     {
-        /// For a column that is sparse itself.
-        SparseCursor cursor;
         /// One for every sparse column of the `Tuple` that the source holds, in the order they are met.
         VectorWithMemoryTracking<SparseCursor> tuple_cursors;
         /// The column converted once, its indexes kept, when it holds a sparse one under `Replicated`.
         ColumnPtr converted;
     };
 
-    /// A column of a cursor as the merge inserts from it, found once. Only the columns of `other_columns` have one.
+    /// A column of a cursor as the merge inserts from it, found once. Only a column that has sources has them.
     struct Source
     {
         const IColumn * column = nullptr;
         bool holds_sparse = false;
         /// `column` is a sparse column itself, not a `Tuple` holding sparse ones.
         bool plain_sparse = false;
-        std::unique_ptr<SparseState> sparse;
+        /// Where the previous run stopped in the sparse column.
+        SparseCursor cursor;
+        /// For a `Tuple` holding sparse ones, or for a column holding one under `Replicated`.
+        std::unique_ptr<SparseState> state;
     };
 
-    /// For every cursor and column of `other_columns`, made by the first `sourceOf`.
+    /// For every cursor and column that has sources, made by the first `sourceOf`.
     VectorWithMemoryTracking<Source> sources;
 
     Source & sourceOf(size_t cursor, size_t position);

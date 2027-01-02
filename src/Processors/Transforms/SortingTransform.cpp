@@ -157,11 +157,11 @@ void MergeSorter::insertRowsFromSource(IColumn & merged, Source & source, size_t
 {
     if (source.plain_sparse)
     {
-        insertRowsFromPlainSparse(merged, source.sparse->cursor, start, length, defaults);
+        insertRowsFromPlainSparse(merged, source.cursor, start, length, defaults);
         return;
     }
     size_t next_cursor = 0;
-    insertRowsFromSparseColumn(merged, *source.column, start, length, defaults, source.sparse->tuple_cursors, next_cursor);
+    insertRowsFromSparseColumn(merged, *source.column, start, length, defaults, source.state->tuple_cursors, next_cursor);
 }
 
 void MergeSorter::insertRowsMaterializing(IColumn & merged, Source & source, size_t start, size_t length)
@@ -291,9 +291,17 @@ void MergeSorter::initFixedSizeColumns()
 
     fixed_size_output.resize(fixed_size_columns.size());
 
-    other_column_index.assign(num_columns, std::numeric_limits<size_t>::max());
-    for (size_t i = 0; i < other_columns.size(); ++i)
-        other_column_index[other_columns[i]] = i;
+    source_column_index.assign(num_columns, NO_SOURCES);
+    for (size_t position : other_columns)
+    {
+        /// A column has sources only when a chunk holds a sparse column in it.
+        const bool has_sparse = std::any_of(cursors.begin(), cursors.end(), [&](const auto & cursor)
+        {
+            return recursiveHasSparse(cursor.all_columns[position]->getPtr());
+        });
+        if (has_sparse)
+            source_column_index[position] = source_columns++;
+    }
 }
 
 
@@ -364,8 +372,8 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
         const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
         for (size_t i = 0; i < merged_columns.size(); ++i)
         {
-            /// A fixed-size column is written in place elsewhere; here its rows are only copied.
-            if (other_column_index[i] == std::numeric_limits<size_t>::max())
+            /// A column without sources is written in place or copied as it is; here its rows are only copied.
+            if (source_column_index[i] == NO_SOURCES)
                 insertDenseRows(*merged_columns[i], *cursors[cursor_index].all_columns[i], range_start, range_length);
             else
                 insertRowsMaterializing(*merged_columns[i], sourceOf(cursor_index, i), range_start, range_length);
@@ -614,31 +622,28 @@ size_t MergeSorter::byteSizeOfMergedRows(
 MergeSorter::Source & MergeSorter::sourceOf(size_t cursor, size_t position)
 {
     if (sources.empty())
-        sources.resize(cursors.size() * other_columns.size());
-    Source & source = sources[cursor * other_columns.size() + other_column_index[position]];
+        sources.resize(cursors.size() * source_columns);
+    Source & source = sources[cursor * source_columns + source_column_index[position]];
     if (!source.column)
     {
         const IColumn * column = cursors[cursor].all_columns[position];
         /// The rows of the merged column go on reusing the nested ones of a `Replicated` column.
         if (recursiveHasSparse(column->getPtr()) && holdsReplicated(*column))
         {
-            source.sparse = std::make_unique<SparseState>();
-            source.sparse->converted = recursiveRemoveSparse(column->getPtr());
-            column = source.sparse->converted.get();
+            source.state = std::make_unique<SparseState>();
+            source.state->converted = recursiveRemoveSparse(column->getPtr());
+            column = source.state->converted.get();
         }
         source.holds_sparse = recursiveHasSparse(column->getPtr());
-        if (source.holds_sparse)
+        if (const auto * sparse = checkAndGetColumn<ColumnSparse>(column))
         {
-            if (!source.sparse)
-                source.sparse = std::make_unique<SparseState>();
-            if (const auto * sparse = checkAndGetColumn<ColumnSparse>(column))
-            {
-                const auto offsets = sparse->getOffsetsData();
-                source.sparse->cursor
-                    = {.offsets = offsets.data(), .values = &sparse->getValuesColumn(), .num_offsets = offsets.size()};
-                source.plain_sparse = true;
-            }
+            const auto offsets = sparse->getOffsetsData();
+            source.cursor
+                = {.offsets = offsets.data(), .values = &sparse->getValuesColumn(), .num_offsets = offsets.size()};
+            source.plain_sparse = true;
         }
+        else if (source.holds_sparse && !source.state)
+            source.state = std::make_unique<SparseState>();
         source.column = column;
     }
     return source;
@@ -701,6 +706,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
         for (size_t position : other_columns)
         {
             /// The runs of a column without a sparse one go in one call, the default rows of a sparse one too.
+            const bool has_sources = source_column_index[position] != NO_SOURCES;
             size_t first_full = 0;
             size_t defaults = 0;
             auto insert_full_runs = [&](size_t last_full)
@@ -712,13 +718,17 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 {
                     const auto & run = other_columns_runs[i];
                     other_column_ranges[i - first_full] = {
-                        .column = sourceOf(run.cursor, position).column, .start = run.start, .length = run.length};
+                        .column = has_sources ? sourceOf(run.cursor, position).column : cursors[run.cursor].all_columns[position],
+                        .start = run.start,
+                        .length = run.length};
                 }
                 merged_columns[position]->insertRangesFrom({other_column_ranges.data(), last_full - first_full});
             };
             for (size_t i = 0; i < num_other_columns_runs; ++i)
             {
                 const auto & run = other_columns_runs[i];
+                if (!has_sources)
+                    continue;
                 auto & source = sourceOf(run.cursor, position);
                 if (!source.holds_sparse)
                     continue;

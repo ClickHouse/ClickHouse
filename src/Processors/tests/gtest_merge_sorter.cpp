@@ -6,6 +6,7 @@
 #include <bit>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -17,6 +18,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
@@ -934,4 +936,60 @@ TEST(MergeSorter, ReplicatedAndPlainSparsePayloadsInOneMerge)
     const std::vector<std::pair<UInt64, std::string>> expected{
         {0, "a"}, {1, "c"}, {2, ""}, {2, "d"}, {3, "b"}, {4, ""}};
     EXPECT_EQ(rows, expected);
+}
+
+TEST(MergeSorter, NullablePayloadOfManyOneRowChunks)
+{
+    /// No chunk holds a sparse column, so the payload has no sources: one-row chunks merge with a limit, and by
+    /// groups of two rows a key.
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt8>()), "payload")});
+    constexpr size_t chunks_number = 300;
+    constexpr size_t keys = 50;
+    constexpr size_t limit = 100;
+    const auto text_of = [](size_t number) { return number % 5 == 0 ? String("NULL") : std::to_string(number % 256); };
+    const auto make_chunks = [&]
+    {
+        Chunks chunks;
+        for (size_t number = 0; number < chunks_number; ++number)
+        {
+            auto columns = header->cloneEmptyColumns();
+            columns[0]->insert(static_cast<UInt64>(number % keys));
+            columns[1]->insert(number % 5 == 0 ? Field() : Field(static_cast<UInt64>(number % 256)));
+            chunks.emplace_back(std::move(columns), 1);
+        }
+        return chunks;
+    };
+
+    /// By the key, then by the chunk: the order the merge takes the rows in.
+    std::vector<size_t> numbers(chunks_number);
+    std::iota(numbers.begin(), numbers.end(), 0);
+    std::stable_sort(numbers.begin(), numbers.end(), [&](size_t lhs, size_t rhs) { return lhs % keys < rhs % keys; });
+
+    for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::LimitGroupRows})
+    {
+        const size_t group_limit = mode == MergeSorter::Mode::LimitGroupRows ? 2 : 1;
+        MergeSorter sorter(header, make_chunks(), bindSortDescription(ascending(), *header), 64, limit, mode, 0, group_limit);
+        std::vector<std::pair<UInt64, String>> rows;
+        while (auto chunk = sorter.read())
+            for (size_t row = 0; row < chunk.getNumRows(); ++row)
+            {
+                Field payload;
+                chunk.getColumns()[1]->get(row, payload);
+                rows.emplace_back(chunk.getColumns()[0]->getUInt(row), applyVisitor(FieldVisitorToString(), payload));
+            }
+
+        std::vector<std::pair<UInt64, String>> expected;
+        std::vector<size_t> taken(keys, 0);
+        for (const size_t number : numbers)
+        {
+            if (expected.size() == limit)
+                break;
+            if (mode == MergeSorter::Mode::LimitGroupRows && taken[number % keys]++ >= group_limit)
+                continue;
+            expected.emplace_back(number % keys, text_of(number));
+        }
+        EXPECT_EQ(rows, expected);
+    }
 }
