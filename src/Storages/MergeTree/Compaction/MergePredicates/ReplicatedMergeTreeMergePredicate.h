@@ -68,6 +68,9 @@ public:
     /// Returns virtual part covering part_name (if any) or empty string
     [[nodiscard]] String getCoveringVirtualPart(const String & part_name) const;
 
+    /// Returns true if the partition has virtual parts not covered by part_info
+    [[nodiscard]] bool hasOtherPartsInPartition(const MergeTreePartInfo & part_info) const;
+
 private:
     std::shared_ptr<ActiveDataPartSet> prev_virtual_parts;
     std::shared_ptr<CommittingBlocks> committing_blocks;
