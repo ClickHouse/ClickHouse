@@ -459,6 +459,21 @@ def test_kafka_virtual_columns2(kafka_cluster, create_query_generator, log_line)
             instance.rotate_logs()
 
 
+@pytest.mark.parametrize("topic, interval", [("topic", 600), ("topic_logs", 701)])
+def test_kafka_topic_section_names(kafka_cluster, topic, interval):
+    # The named kafka_topic section selects consumer_hang, not the literal topic.
+    # kafka_topic_logs is a legacy section for topic_logs only.
+    table = f"kafka_{k.random_string(6)}"
+    instance.query(
+        k.generate_old_create_table_query(
+            table, "key UInt64", topic_list=topic, consumer_group="test"
+        )
+    )
+    instance.query(f"INSERT INTO test.{table} VALUES (1)")
+    properties = instance.grep_in_log(f"{table}.*Producer set property")
+    assert f"statistics.interval.ms:{interval}" in properties
+
+
 @pytest.mark.parametrize(
     "create_query_generator",
     [

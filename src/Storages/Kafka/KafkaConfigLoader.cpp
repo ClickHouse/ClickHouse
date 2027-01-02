@@ -955,6 +955,10 @@ void loadLegacyTopicConfig(
         return;
     }
 
+    /// The server configuration has the same ambiguity as a named collection for a topic called `topic`.
+    if (config_prefix == "kafka.kafka_topic" && config.has(config_prefix + ".name"))
+        return;
+
     Poco::Util::AbstractConfiguration::Keys tags;
     config.keys(config_prefix, tags);
 
@@ -1002,8 +1006,15 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
             /// Do not load consumer/producer properties, since they should be separated by different configuration objects.
             continue;
 
-        if (tag.starts_with(
-                KafkaConfigLoader::CONFIG_KAFKA_TOPIC_TAG)) /// multiple occurrences given as "kafka_topic", "kafka_topic[1]", etc.
+        /// Skip both legacy per-topic sections and the new kafka_topic sections here.
+        if (!tag.starts_with(KafkaConfigLoader::CONFIG_KAFKA_TAG))
+            loadConfigProperty(properties, params.config, config_prefix, tag);
+    }
+
+    /// As for named collections, apply topic overrides after all direct properties, regardless of XML order.
+    for (const auto & tag : tags)
+    {
+        if (isNamedTopicSection(tag))
         {
             // Update consumer topic-specific configuration (new syntax). Example with topics "football" and "baseball":
             //     <kafka>
@@ -1020,29 +1031,15 @@ void loadFromConfig(KafkaProperties & properties, const KafkaConfigLoader::LoadC
             //     </kafka>
             // Advantages: The period restriction no longer applies (e.g. <name>sports.football</name> will work), everything
             // Kafka-related is below <kafka>.
-            for (const auto & topic : params.topics)
-            {
-                /// Read topic name between <name>...</name>
-                const String kafka_topic_path = config_prefix + "." + tag;
-                const String kafka_topic_name_path = kafka_topic_path + "." + KafkaConfigLoader::CONFIG_NAME_TAG;
-                const String topic_name = params.config.getString(kafka_topic_name_path);
+            const String kafka_topic_path = config_prefix + "." + tag;
+            const String kafka_topic_name_path = kafka_topic_path + "." + KafkaConfigLoader::CONFIG_NAME_TAG;
+            /// Without a selector the top-level `kafka_topic` is the legacy section for `topic`.
+            if (kafka_topic_path == "kafka.kafka_topic" && !params.config.has(kafka_topic_name_path))
+                continue;
 
-                if (topic_name != topic)
-                    continue;
+            if (std::ranges::contains(params.topics, params.config.getString(kafka_topic_name_path)))
                 loadTopicConfig(properties, params.config, kafka_topic_path);
-            }
-            continue;
         }
-        if (tag.starts_with(KafkaConfigLoader::CONFIG_KAFKA_TAG))
-            /// skip legacy configuration per topic e.g. <kafka_TOPIC_NAME>.
-            /// it will be processed is a separate function
-            continue;
-        // Update configuration from the configuration. Example:
-        //     <kafka>
-        //         <retry_backoff_ms>250</retry_backoff_ms>
-        //         <fetch_min_bytes>100000</fetch_min_bytes>
-        //     </kafka>
-        loadConfigProperty(properties, params.config, config_prefix, tag);
     }
 }
 

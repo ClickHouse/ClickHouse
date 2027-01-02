@@ -19,18 +19,16 @@
             <!-- default: 3000 -->
             <heartbeat_interval_ms>301</heartbeat_interval_ms>
         </kafka_topic>
+        <!-- Legacy settings for the literal topic_logs topic, without a name selector. -->
+        <kafka_topic_logs>
+            <statistics_interval_ms>701</statistics_interval_ms>
+        </kafka_topic_logs>
         <kafka_separate_settings>
             <!-- This is old syntax. This setting will be set for consumer and producer-->
             <!-- default 3000 -->
             <heartbeat_interval_ms>302</heartbeat_interval_ms>
         </kafka_separate_settings>
         <consumer>
-            <!-- The default value of `session.timeout.ms` is 45s (in librdkafka it was -->
-            <!-- 10s before 1.7.0). Let's keep the old behavior for the tests as some of -->
-            <!-- are depending on this timing. It shouldn't cause any issues in normal -->
-            <!-- use, only consumers should be more robust, see KIP-735. -->
-            <session_timeout_ms>10000</session_timeout_ms>
-
             <auto_offset_reset>earliest</auto_offset_reset>
             <kafka_topic>
                 <!-- Setting for topic will be applied only for consumer -->
@@ -43,6 +41,12 @@
                 <!-- default: 10000 -->
                 <session_timeout_ms>6001</session_timeout_ms>
             </kafka_topic>
+            <!-- Keep the fallback after the topic sections to test that their settings take precedence. -->
+            <!-- The default value of `session.timeout.ms` is 45s (in librdkafka it was -->
+            <!-- 10s before 1.7.0). Let's keep the old behavior for the tests as some of -->
+            <!-- are depending on this timing. It shouldn't cause any issues in normal -->
+            <!-- use, only consumers should be more robust, see KIP-735. -->
+            <session_timeout_ms>10000</session_timeout_ms>
         </consumer>
         <producer>
             <kafka_separate_settings>
