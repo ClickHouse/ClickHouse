@@ -6,6 +6,7 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.network import PartitionManager
+from helpers.test_tools import assert_logs_contain_with_retry
 
 cluster = ClickHouseCluster(__file__, zookeeper_config_path="configs/zookeeper.xml")
 
@@ -218,8 +219,7 @@ def test_refresh_lock_cleared_by_another_replica_during_refresh(started_cluster)
         SETTINGS refresh_coordination_jitter_ms = 0, refresh_retry_initial_backoff_ms = 0
         APPEND TO re2.tgt
         EMPTY
-        AS SELECT now() AS t, sum(sleepEachRow(1) + 1) AS i
-           FROM numbers(30) SETTINGS max_block_size = 1
+        AS SELECT now() AS t, toUInt64(1) AS i
         """
     )
     wait_for_status(node1, view, "Scheduled")
@@ -231,18 +231,30 @@ def test_refresh_lock_cleared_by_another_replica_during_refresh(started_cluster)
         f"SELECT next_refresh_time FROM system.view_refreshes WHERE view = '{view}'"
     ).strip()
     assert next_refresh, "Expected node2 to have a scheduled next refresh"
-    node2.query(f"SYSTEM TEST VIEW re2.{view} SET FAKE TIME '{next_refresh}'")
-    wait_for_status(node2, view, "Running", timeout=30)
-    wait_for_status(node1, view, "RunningOnAnotherReplica", timeout=30)
 
-    with PartitionManager() as pm:
-        pm.drop_instance_zk_connections(node2)
-        # node1 is on the real clock, so its grace period elapses. It then clears
-        # node2's lock and, being stopped, goes to Disabled.
-        wait_for_status(node1, view, "Disabled", timeout=60)
-        pm.restore_instance_zk_connections(node2)
+    # Holds node2's refresh until node2 has reconnected and cancelled it, however long that takes.
+    failpoint = "refresh_mv_pause_after_executor_published"
+    node2.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        node2.query(f"SYSTEM TEST VIEW re2.{view} SET FAKE TIME '{next_refresh}'")
+        node2.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        wait_for_status(node2, view, "Running", timeout=30)
+        wait_for_status(node1, view, "RunningOnAnotherReplica", timeout=30)
 
-    # node2 comes back while its SELECT still runs, and keeper says it holds no lock.
+        with PartitionManager() as pm:
+            pm.drop_instance_zk_connections(node2)
+            # node1 is on the real clock, so its grace period elapses. It then clears
+            # node2's lock and, being stopped, goes to Disabled.
+            wait_for_status(node1, view, "Disabled", timeout=60)
+            pm.restore_instance_zk_connections(node2)
+
+        assert_logs_contain_with_retry(
+            node2, f"Cancelling refresh in re2.{view}", retry_count=240
+        )
+    finally:
+        # Resumes the held refresh.
+        node2.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
     wait_for_status(node2, view, "Scheduled", timeout=180)
     assert node2.contains_in_log(
         f"RefreshTask(re2.{view}): RMV refresh is running locally, but keeper says"
