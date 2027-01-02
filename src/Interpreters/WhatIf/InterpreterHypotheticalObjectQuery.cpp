@@ -92,7 +92,6 @@ BlockIO createHypotheticalIndex(
             return {};
     }
 
-    /// prepared and qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
     ASTPtr declaration = query.declaration->clone();
     InterpreterAlterQuery::prepareDefinitions(declaration, context);
     AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);

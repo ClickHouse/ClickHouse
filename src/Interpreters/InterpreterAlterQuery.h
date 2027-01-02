@@ -30,8 +30,7 @@ public:
 
     BlockIO execute() override;
 
-    /// Prepares `ast`, the `ALTER` query or one declaration of an `ADD` command, as it is stored: expands the SQL UDFs
-    /// and replaces the legacy `toTime`.
+    /// Expands the SQL UDFs and replaces the legacy `toTime` in `ast`, an `ALTER` query or one declaration of its `ADD`.
     static void prepareDefinitions(ASTPtr & ast, const ContextPtr & context_);
 
     /// `row_exists_column_kind` distinguishes the hidden lightweight-delete marker from an ordinary
