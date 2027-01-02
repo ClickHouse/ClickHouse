@@ -2450,6 +2450,7 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
     const std::optional<TopKFilterInfo> & top_k_filter_info,
     bool allow_top_k_prewhere_query_condition_cache,
     bool use_sampling,
+    const ActionsDAG::Node * condition_cache_hint,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ReadFromMergeTree::Indexes & indexes,
     const ContextPtr & context,
@@ -2567,7 +2568,14 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         /// The same applies to a TopK-salted PREWHERE: `buildTopKDynamicFilterPrewhere` rewrites an explicit
         /// user PREWHERE to `and(__topKFilter(...), <user predicate>)`, while a plain read of the same
         /// PREWHERE records its entries under `<user predicate>` alone.
-        if (apply_top_k_salt && top_k_filter_info && (prewhere_top_k_salt || top_k_filter_info->where_clause))
+        if (condition_cache_hint && prewhere_top_k_salt)
+        {
+            /// Probe the stable predicate together with the plan-specific TopK verdict.
+            /// Both entries describe one lookup for this part.
+            topk_reuse_predicate_only_hash = queryConditionCacheHash(condition_cache_hint->getHash(), settings_salt);
+            has_topk_reuse_predicate_only_hash = true;
+        }
+        else if (apply_top_k_salt && top_k_filter_info && (prewhere_top_k_salt || top_k_filter_info->where_clause))
         {
             /// Only reuse when stripping actually recovered a predicate-only hash. Otherwise the hash
             /// would still carry `__topKFilter` (matching neither a plain `WHERE` entry nor the salted
@@ -2602,14 +2610,13 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         /// consults them. See getSkipIndexProfiledConditionHash and issue #108519.
         UInt64 profiled_condition_hash
             = getSkipIndexProfiledConditionHash(condition_hash, indexes, settings[Setting::distributed_index_analysis]);
-        const bool probe_profiled_condition_hash = profiled_condition_hash != condition_hash;
+        const bool probe_profiled_condition_hash = !condition_cache_hint && profiled_condition_hash != condition_hash;
         const bool also_probe_topk_reuse_predicate_only_hash = has_topk_reuse_predicate_only_hash;
         const UInt64 topk_reuse_predicate_only_profiled_hash = also_probe_topk_reuse_predicate_only_hash
             ? getSkipIndexProfiledConditionHash(
                 topk_reuse_predicate_only_hash, indexes, settings[Setting::distributed_index_analysis])
             : 0;
-        const bool probe_topk_reuse_predicate_only_profiled_hash
-            = also_probe_topk_reuse_predicate_only_hash
+        const bool probe_topk_reuse_predicate_only_profiled_hash = !condition_cache_hint && also_probe_topk_reuse_predicate_only_hash
             && topk_reuse_predicate_only_profiled_hash != topk_reuse_predicate_only_hash;
 
         Stats stats;
@@ -2628,6 +2635,11 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         for (auto it = parts_with_ranges.begin(); it != parts_with_ranges.end();)
         {
             auto & part_with_ranges = *it;
+            if (condition_cache_hint && !part_with_ranges.read_hints.can_use_condition_cache_hint)
+            {
+                ++it;
+                continue;
+            }
             stats.total_granules += part_with_ranges.getMarksCount();
 
             const auto & data_part = part_with_ranges.data_part;
@@ -2666,6 +2678,8 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             if (!row_level_marks_opt && !skip_index_marks_opt
                 && !topk_reuse_predicate_only_row_level_marks_opt && !topk_reuse_predicate_only_skip_index_marks_opt)
             {
+                if (condition_cache_hint && prewhere_top_k_salt)
+                    part_with_ranges.read_hints.condition_cache_hint_miss = true;
                 ProfileEvents::increment(ProfileEvents::QueryConditionCacheMisses);
                 ++it;
                 continue;
@@ -2784,7 +2798,9 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
                 /// TopK read, also when the TopK-salted entries above cannot be consulted.
                 const ActionsDAG::Node * prewhere_node = outputs;
                 ActionsDAG scratch;
-                if (apply_top_k_salt && !consult_salted)
+                if (condition_cache_hint && !consult_salted)
+                    prewhere_node = condition_cache_hint;
+                else if (apply_top_k_salt && !consult_salted)
                 {
                     prewhere_node = getTopKReusePredicateOnlyNode(outputs, scratch);
                     if (!prewhere_node)
@@ -2800,6 +2816,10 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             }
         }
     }
+
+    /// A changing WHERE or cursor must not produce a new entry for every page.
+    if (condition_cache_hint)
+        return;
 
     /// A row policy needs no extra guard here: `optimizePrimaryKeyConditionAndLimit` ANDs it into
     /// `filter_actions_dag`, so a restricted read keys on a different condition than an unrestricted one.

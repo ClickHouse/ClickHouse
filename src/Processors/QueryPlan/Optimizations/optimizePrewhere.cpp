@@ -25,12 +25,14 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 
@@ -45,6 +47,7 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsBool use_statistics;
     extern const SettingsBool vector_search_with_rescoring;
 }
@@ -620,13 +623,42 @@ bool optimizePrewhere(
             top_k_filter_column = column;
     }
 
-    auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
+    /// A marked `WHERE` conjunct can start `PREWHERE` only if it can run on more rows and
+    /// every condition it crosses can run on fewer. Never move it ahead of an existing `PREWHERE`.
+    const ActionsDAG::Node * cache_condition = nullptr;
+    if (read_from_merge_tree_step && !existing_prewhere_info && !source_step_with_filter->getRowLevelFilter() && !is_final
+        && settings[Setting::use_query_condition_cache] && settings[Setting::enable_multiple_prewhere_read_steps]
+        && std::ranges::count_if(filter_step->getExpression().getNodes(), isCacheCondition) == 1)
+    {
+        const auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(&filter_root_node);
+        for (const auto * atom : atoms)
+        {
+            if (isCacheCondition(*atom))
+            {
+                /// An existing first conjunct crosses no guard. For a group moving forward,
+                /// check its conjuncts individually, keeping their written order.
+                const auto * predicate = atom->children.front();
+                if (VirtualColumnUtils::isDeterministic(predicate)
+                    && (atom == atoms.front()
+                        || std::ranges::all_of(
+                            ActionsDAG::extractConjunctionAtomsInWrittenOrder(predicate), canBeMovedToTheFrontOfAndChain)))
+                    cache_condition = atom;
+                break;
+            }
+            if (!settings[Setting::allow_reorder_prewhere_conditions] || !canBeMovedToTheFrontOfAndChain(atom))
+                break;
+        }
+    }
+
+    auto optimize_result = where_optimizer.optimize(
+        filter_step->getExpression(),
         filter_step->getFilterColumnName(),
         source_step_with_filter->getContext(),
         is_final,
         columns_read_before_filter,
         top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr,
+        cache_condition);
 
     if (optimize_result.prewhere_nodes.empty())
         return false;

@@ -61,13 +61,16 @@ public:
     /// during the scan to them (see `extractStringValueFilters`).
     /// `top_k_filter_column` is the column of the `__topKFilter` that will be prepended to PREWHERE, empty if none.
     /// `existing_prewhere_actions` is the PREWHERE that the moved conditions are appended to, nullptr if none.
-    FilterActionsOptimizeResult optimize(const ActionsDAG & filter_dag,
+    /// `cache_condition` is the marked conjunct to move first if it is viable.
+    FilterActionsOptimizeResult optimize(
+        const ActionsDAG & filter_dag,
         const std::string & filter_column_name,
         const ContextPtr & context,
         bool is_final,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
-        const ActionsDAG * existing_prewhere_actions = nullptr);
+        const ActionsDAG * existing_prewhere_actions = nullptr,
+        const ActionsDAG::Node * cache_condition = nullptr);
 
 private:
     struct Condition
@@ -176,10 +179,13 @@ private:
         bool use_statistics = false;
         ShortCircuitFunctionEvaluation short_circuit_function_evaluation = ShortCircuitFunctionEvaluation::ENABLE;
         bool has_existing_prewhere = false;
+        const ActionsDAG::Node * cache_condition = nullptr;
         const std::unordered_set<const ActionsDAG::Node *> * shared_nodes = nullptr;
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
+
+        bool isMarkedCondition(const RPNBuilderTreeNode & node) const { return cache_condition && node.getDAGNode() == cache_condition; }
     };
 
     struct OptimizeResult

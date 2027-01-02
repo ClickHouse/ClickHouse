@@ -362,14 +362,7 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     , row_level_filter(row_level_filter_)
     , prewhere_info(prewhere_info_)
     , actions_settings(actions_settings_)
-    , prewhere_actions(getPrewhereActions(
-          row_level_filter,
-          prewhere_info,
-          index_read_tasks_,
-          actions_settings,
-          reader_settings_.enable_multiple_prewhere_read_steps,
-          reader_settings_.force_short_circuit_execution,
-          reader_settings_.read_ahead_prewhere_columns))
+    , prewhere_actions(getPrewhereActions(row_level_filter, prewhere_info, index_read_tasks_, actions_settings, reader_settings_))
     , reader_settings(reader_settings_)
     , prewhere_filters_by_top_k_threshold(prewhereFiltersByTopKThreshold(prewhere_info, reader_settings))
     , result_header(transformHeader(pool->getHeader(), row_level_filter, prewhere_info))
@@ -380,7 +373,23 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
         if (step->actions)
             set_spillables.add(step->actions->getActionsDAG());
 
-    if (prewhere_info && reader_settings.use_query_condition_cache)
+    if (prewhere_info && reader_settings.use_query_condition_cache && reader_settings.condition_cache_hint_hash)
+    {
+        /// A fused reader cannot identify which conjunct dropped a granule, and a lazy read
+        /// only sees the requested rows. Plan rewrites must also preserve the original prefix.
+        const auto * hint = getLeadingCacheCondition(*prewhere_info);
+        if (hint && !lazy_materializing_rows && std::ranges::any_of(prewhere_actions.steps, &PrewhereExprStep::ends_condition_cache_hint)
+            && queryConditionCacheHash(
+                   ActionsDAG::buildFilterActionsDAG({hint->children.front()})->getOutputs().front()->getHash(),
+                   reader_settings.query_condition_cache_settings_salt)
+                == *reader_settings.condition_cache_hint_hash)
+        {
+            prewhere_condition_for_query_condition_cache.emplace(
+                *reader_settings.condition_cache_hint_hash, hint->children.front()->result_name);
+            prewhere_query_condition_cache_records_dropped_marks = true;
+        }
+    }
+    else if (prewhere_info && reader_settings.use_query_condition_cache)
     {
         prewhere_condition_for_query_condition_cache = getPrewhereConditionForQueryConditionCache(prewhere_info, reader_settings);
 
@@ -488,9 +497,7 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     const PrewhereInfoPtr & prewhere_info,
     const IndexReadTasks & index_read_tasks,
     const ExpressionActionsSettings & actions_settings,
-    bool enable_multiple_prewhere_read_steps,
-    bool force_short_circuit_execution,
-    bool read_ahead_prewhere_columns)
+    const MergeTreeReaderSettings & reader_settings)
 {
     PrewhereExprInfo prewhere_actions;
 
@@ -511,8 +518,18 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
         prewhere_actions.steps.emplace_back(std::make_shared<PrewhereExprStep>(std::move(row_level_filter_step)));
     }
 
-    if (prewhere_info &&
-        (!enable_multiple_prewhere_read_steps || !tryBuildPrewhereSteps(prewhere_info, actions_settings, prewhere_actions, force_short_circuit_execution, read_ahead_prewhere_columns, &index_read_tasks)))
+    if (prewhere_info
+        && (!reader_settings.enable_multiple_prewhere_read_steps
+            || !tryBuildPrewhereSteps(
+                prewhere_info,
+                actions_settings,
+                prewhere_actions,
+                reader_settings.force_short_circuit_execution,
+                reader_settings.read_ahead_prewhere_columns,
+                &index_read_tasks,
+                /*step_conditions=*/nullptr,
+                /*step_starts=*/nullptr,
+                reader_settings.populate_condition_cache_hint)))
     {
         const bool prewhere_is_entirely_query_predicate
             = prewhereIsEntirelyQueryPredicate(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);
@@ -601,7 +618,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             /// into the QueryConditionCache. Skip attaching them when on-fly mutations run ahead of
             /// the filter, otherwise a mutation-filtered mark would poison the cache for a later
             /// apply_mutations_on_fly = 0 query.
-            if (!current_task.appliesMutationsBeforePrewhere())
+            if (!reader_settings.condition_cache_hint_hash && !current_task.appliesMutationsBeforePrewhere())
             {
                 String part_name
                     = data_part_info->isProjectionPart() ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName()) : data_part_info->getPartName();
@@ -744,11 +761,10 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                 /// A row-level security filter is also prepended before PREWHERE, yet this write keys
                 /// only on the query PREWHERE hash, so a mark hidden by a row policy must not be attributed
                 /// to the PREWHERE predicate (a later query without the policy would skip rows it should see).
-                if (reader_settings.use_query_condition_cache && task && prewhere_info
-                    && prewhere_condition_for_query_condition_cache
+                if (reader_settings.use_query_condition_cache && task && prewhere_info && prewhere_condition_for_query_condition_cache
+                    && (!reader_settings.condition_cache_hint_hash || task->getInfo().read_hints.can_use_condition_cache_hint)
                     && !task->readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
-                    && !task->appliesMutationsBeforePrewhere()
-                    && !row_level_filter
+                    && !task->appliesMutationsBeforePrewhere() && !row_level_filter
                     && getQueryConditionCacheTableUUID(*task->getInfo().data_part_info) != UUIDHelpers::Nil)
                 {
                     QueryConditionCacheSinkPtr query_condition_cache = query_condition_cache_sink
@@ -759,14 +775,31 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                     String part_name = data_part_info->isProjectionPart()
                         ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName())
                         : data_part_info->getPartName();
-                    query_condition_cache->write(
-                        getQueryConditionCacheTableUUID(*data_part_info),
-                        part_name,
-                        prewhere_condition_for_query_condition_cache->first,
-                        prewhere_condition_for_query_condition_cache->second,
-                        task->getPrewhereUnmatchedMarks(),
-                        data_part_info->getIndexGranularity().getMarksCount(),
-                        data_part_info->getIndexGranularity().hasFinalMark());
+                    auto record = [&](const std::pair<UInt64, String> & key, const MarkRanges & marks)
+                    {
+                        query_condition_cache->write(
+                            getQueryConditionCacheTableUUID(*data_part_info),
+                            part_name,
+                            key.first,
+                            key.second,
+                            marks,
+                            data_part_info->getIndexGranularity().getMarksCount(),
+                            data_part_info->getIndexGranularity().hasFinalMark());
+                    };
+
+                    if (!reader_settings.condition_cache_hint_hash || !task->getPrewhereUnmatchedMarks().empty())
+                        record(*prewhere_condition_for_query_condition_cache, task->getPrewhereUnmatchedMarks());
+
+                    /// The plain predicate and the dynamic threshold have separate proofs.
+                    /// As for ordinary TopK reads, never record an exclusion that may contain a tie.
+                    const auto & top_k_marks = task->getReadersChain().getTopKDroppedMarks();
+                    const auto & dropped_ties = reader_settings.top_k_filter_rows_equal_to_threshold_dropped;
+                    if (!top_k_marks.empty() && prewhere_filters_by_top_k_threshold
+                        && (!dropped_ties || !dropped_ties->load(std::memory_order_relaxed)))
+                    {
+                        if (auto key = getPrewhereConditionForQueryConditionCache(prewhere_info, reader_settings))
+                            record(*key, top_k_marks);
+                    }
                 }
 
                 task = algorithm->getNewTask(*pool, task.get());

@@ -447,6 +447,15 @@ StringValueFiltersPtr extractStringValueFilters(
             continue;
         }
 
+        /// A marked predicate still filters rows. Look through the wrapper, but
+        /// keep it out of and_nodes. The consumer check below must not combine
+        /// string substitutions on the same column across the cache boundary.
+        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "cacheCondition")
+        {
+            stack.push_back(skipAliases(node->children.front()));
+            continue;
+        }
+
         atoms.push_back(node);
     }
 

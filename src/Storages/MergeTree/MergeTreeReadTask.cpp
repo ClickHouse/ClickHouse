@@ -544,11 +544,13 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         block = sample_block.cloneWithColumns(read_result.columns);
     }
 
-    const bool use_query_condition_cache = readers.main->getMergeTreeReaderSettings().use_query_condition_cache;
+    const auto & reader_settings = readers.main->getMergeTreeReaderSettings();
+    const bool use_query_condition_cache = reader_settings.use_query_condition_cache;
+    const bool cache_final_filter = use_query_condition_cache && !reader_settings.condition_cache_hint_hash;
     BlockAndProgress res = {
         .block = std::move(block),
         .read_mark_ranges = read_result.read_mark_ranges,
-        .unmatched_mark_ranges = use_query_condition_cache ? read_result.computeUnmatchedMarkRanges() : MarkRanges{},
+        .unmatched_mark_ranges = cache_final_filter ? read_result.computeUnmatchedMarkRanges() : MarkRanges{},
         .prewhere_dropped_mark_ranges = use_query_condition_cache ? readers_chain.takePrewhereDroppedMarks() : MarkRanges{},
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,

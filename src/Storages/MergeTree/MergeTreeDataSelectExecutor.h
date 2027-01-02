@@ -499,6 +499,7 @@ public:
         const std::optional<TopKFilterInfo> & top_k_filter_info,
         bool allow_top_k_prewhere_query_condition_cache,
         bool use_sampling,
+        const ActionsDAG::Node * condition_cache_hint,
         const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
         const ReadFromMergeTree::Indexes & indexes,
         const ContextPtr & context,

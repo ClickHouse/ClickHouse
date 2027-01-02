@@ -71,6 +71,9 @@ struct PrewhereExprStep
     /// policies and mutations (which run before `PREWHERE` and are excluded via the entering snapshot),
     /// a dynamic filter may run anywhere in the query-predicate chain, including before the first user step.
     bool is_synthesized_dynamic_filter = false;
+
+    /// The last step of the predicate marked with `conditionCacheHint`, before any unmarked conjunct.
+    bool ends_condition_cache_hint = false;
 };
 
 using PrewhereExprStepPtr = std::shared_ptr<PrewhereExprStep>;

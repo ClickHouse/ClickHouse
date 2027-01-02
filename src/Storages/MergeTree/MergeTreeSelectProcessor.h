@@ -208,9 +208,7 @@ public:
         const PrewhereInfoPtr & prewhere_info,
         const IndexReadTasks & index_read_tasks,
         const ExpressionActionsSettings & actions_settings,
-        bool enable_multiple_prewhere_read_steps,
-        bool force_short_circuit_execution,
-        bool read_ahead_prewhere_columns);
+        const MergeTreeReaderSettings & reader_settings);
 
     /// The substring search conditions of PREWHERE to push down into the column scan (`MergeTreeReaderSettings::string_value_filters`).
     static StringValueFiltersPtr getStringValueFilters(
@@ -265,7 +263,7 @@ private:
     /// applies; then PREWHERE results are not cached.
     std::optional<std::pair<UInt64, String>> prewhere_condition_for_query_condition_cache;
 
-    /// The key above is the WHERE key of a runtime-filtered PREWHERE: record only the granules its query conjuncts empty.
+    /// A hinted prefix or a runtime-filtered `PREWHERE` records only granules emptied by the selected steps.
     bool prewhere_query_condition_cache_records_dropped_marks = false;
 
     /// Current task to read from.

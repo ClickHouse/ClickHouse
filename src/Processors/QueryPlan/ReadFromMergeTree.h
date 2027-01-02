@@ -220,6 +220,10 @@ public:
         /// Set only with parallel replicas: the ranges this replica's query condition cache narrowed. The coordinator
         /// assigns ranges from another replica's analysis, so the read pool drops the granules outside of them.
         QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
+        /// Stable predicate key, or a scan-level reason to disable caching. With neither,
+        /// the ordinary cache rules apply, even if a marker could not be pushed down.
+        std::optional<UInt64> condition_cache_hint_hash;
+        const char * condition_cache_hint_rejection = nullptr;
         /// The filter constrains the primary key of the analyzed parts (the same criterion the
         /// `force_primary_key` check uses). A projection whose own key is not used may not serve
         /// the read.
@@ -248,6 +252,8 @@ public:
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
+            , condition_cache_hint_hash(other.condition_cache_hint_hash)
+            , condition_cache_hint_rejection(other.condition_cache_hint_rejection)
             , pk_condition_useful(other.pk_condition_useful)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
@@ -272,6 +278,8 @@ public:
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
+            , condition_cache_hint_hash(other.condition_cache_hint_hash)
+            , condition_cache_hint_rejection(other.condition_cache_hint_rejection)
             , pk_condition_useful(other.pk_condition_useful)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}

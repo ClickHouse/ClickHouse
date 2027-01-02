@@ -120,6 +120,10 @@ struct MergeTreeReaderSettings
     /// PREWHERE-filtered granules, so the entries are only reused under the same TopK plan, part
     /// set, and threshold-determining predicate. Unset for non-TopK reads.
     std::optional<UInt64> query_condition_cache_top_k_salt;
+    /// Only cache granules emptied by the leading `cacheCondition` before the remaining filters run.
+    std::optional<UInt64> condition_cache_hint_hash;
+    /// Only a cold read can prioritize building a complete entry over applying TopK first.
+    bool populate_condition_cache_hint = false;
     /// Set when the PREWHERE holds a join runtime filter: the WHERE key for the granules its query conjuncts empty on their own.
     std::optional<std::pair<UInt64, String>> query_condition_cache_key_for_runtime_filtered_prewhere;
     /// `TopKFilterInfo::rows_equal_to_threshold_dropped`: once set, a granule left without rows by the filter may hold rows

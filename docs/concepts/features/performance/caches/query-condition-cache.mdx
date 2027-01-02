@@ -51,6 +51,42 @@ SETTINGS use_query_condition_cache = true;
 will store ranges of the table which do not satisfy the predicate.
 Subsequent executions of the same query, also with parameter `use_query_condition_cache = true`, will utilize the query condition cache to scan less data.
 
+### Reusing part of a filter {#condition-cache-hint}
+
+When a filter changes between requests, wrap the part that stays the same in `cacheCondition`.
+For example, a client paging through failed requests can keep the service and status fixed while changing the last event ID.
+
+```sql
+SELECT id, message
+FROM events
+PREWHERE cacheCondition(service = 'api' AND status = 500)
+     AND id < {last_id:UInt64}
+ORDER BY id DESC
+LIMIT 100
+SETTINGS use_query_condition_cache = 1, enable_multiple_prewhere_read_steps = 1;
+```
+
+On the first page, omit the `id` condition.
+ClickHouse records which granules contain no rows matching the service and status.
+A plain `PREWHERE service = 'api' AND status = 500` can reuse the same entry, and vice versa.
+Keep the predicates in the same order to share a key.
+
+Wrap one deterministic predicate or conjunction at the start of `PREWHERE`.
+You can also use `cacheCondition` on a top-level conjunct in `WHERE`.
+With `optimize_move_to_prewhere` enabled, ClickHouse gives that conjunct priority when it can safely move to the start of `PREWHERE`.
+It preserves the order of an explicit `PREWHERE`.
+If the optimizer cannot isolate the marked predicate, the usual query condition cache rules apply.
+The function always returns its argument unchanged, including when the cache is disabled.
+
+For `ORDER BY ... LIMIT`, ClickHouse can evaluate a cheap marked condition first to populate an empty cache.
+If any selected part has a cache hit, or the condition needs lazy evaluation, the dynamic TopK filter can run first and avoid reading expensive columns.
+If the cursor or the TopK threshold is needed to rule out a granule, ClickHouse keeps that granule eligible for other pages.
+When `use_query_condition_cache_for_top_k` is enabled, additional granules excluded by the threshold can be cached separately for a repeat of the same page.
+
+Use `EXPLAIN actions = 1` to check the `Condition cache hint` entry for the scan.
+The marked predicate cannot be cached separately with a row policy, sampling, or `FINAL`.
+For a part missing a column used by the marked predicate, ClickHouse skips the cache so that changing the column's `DEFAULT` expression cannot invalidate the result.
+
 ### Parquet files {#parquet-files}
 
 The query condition cache also works for Parquet files read through the `File`, `S3`, `AzureBlobStorage`, `URL` and data lake table engines, and through the table functions over local files and object storage such as `file`, `s3` or `icebergS3` (but not `url`).
