@@ -268,6 +268,8 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "scheduleDataMovingJob is not implemented for object storage");
     }
 
+    void renameInMemory(const StorageID & new_table_id) override;
+
     void startup() override;
     void shutdown(bool is_drop) override;
 
@@ -348,7 +350,6 @@ protected:
     LoggerPtr log;
 
     std::shared_ptr<DataLake::ICatalog> catalog;
-    StorageID storage_id;
     BackgroundJobsAssignee background_operations_assignee;
 };
 
