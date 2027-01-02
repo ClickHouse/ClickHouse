@@ -21,30 +21,32 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def skip_body(self):
+    def read_body(self):
         length = self.headers.get("Content-Length")
         if length is not None:
-            self.rfile.read(int(length))
-            return
+            return self.rfile.read(int(length))
+        body = b""
         while True:
             size = int(self.rfile.readline().split(b";")[0], 16)
-            self.rfile.read(size + 2)
+            body += self.rfile.read(size + 2)[:size]
             if not size:
-                return
+                return body
 
     def do_GET(self):
         self.reply('{"version":{"number":"7.17.0"}}')
 
     def do_POST(self):
-        self.skip_body()
+        body = self.read_body()
         if self.path.split("?")[0].endswith("/_pit"):
             return self.reply('{"id":"p","_shards":{"total":1,"failed":0}}')
+        if b'"track_total_hits":true' in body:
+            return self.reply('{"_shards":{"total":1,"failed":0},"hits":{"total":{"value":1,"relation":"eq"},"hits":[]},"pit_id":"p"}')
         if self.path.startswith("/source_first/"):
             return self.reply('{"hits":{"hits":[{"_index":"a","_source":{"n":},"_id":"doc-7","sort":[1]}]},"pit_id":"p"}')
         self.reply('{"hits":{"hits":[{"_index":"a","_id":"doc-7","_source":{"n":},"sort":[1]}]},"pit_id":"p"}')
 
     def do_DELETE(self):
-        self.skip_body()
+        self.read_body()
         self.reply('{"succeeded":true}')
 
     def log_message(self, *args):

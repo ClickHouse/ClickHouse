@@ -1065,7 +1065,13 @@ The server successfully detected this situation and will download merged part fr
     M(S3Clients, "Number of created S3 clients.", ValueType::Number) \
     M(TinyS3Clients, "Number of S3 clients copies which reuse an existing auth provider from another client.", ValueType::Number) \
     \
+    M(ElasticsearchPointInTimeOpened, "Number of points in time opened in Elasticsearch. A read of an Elasticsearch index opens one.", ValueType::Number) \
     M(ElasticsearchPointInTimeCloseFailures, "Number of failed attempts to close an Elasticsearch point in time.", ValueType::Number) \
+    M(ElasticsearchSlices, "Number of slices of Elasticsearch indexes that were given to the reading streams. A read that is not split counts as one slice.", ValueType::Number) \
+    M(ElasticsearchPages, "Number of pages of documents read from Elasticsearch.", ValueType::Number) \
+    M(ElasticsearchServerTookMilliseconds, "Total time that Elasticsearch spent on the page requests, as reported in the `took` field of its responses.", ValueType::Milliseconds) \
+    M(ElasticsearchRequestMicroseconds, "Total time from sending a page request to Elasticsearch until the first document of the response could be read.", ValueType::Microseconds) \
+    M(ElasticsearchReadPageMicroseconds, "Total time spent on reading pages from Elasticsearch, including the request, the transfer and the parsing of the documents.", ValueType::Microseconds) \
     M(EngineFileLikeReadFiles, "Number of files read in table engines working with files (like File/S3/URL/HDFS).", ValueType::Number) \
     \
     M(ReadBufferFromS3Microseconds, "Time spent on reading from S3.", ValueType::Microseconds) \

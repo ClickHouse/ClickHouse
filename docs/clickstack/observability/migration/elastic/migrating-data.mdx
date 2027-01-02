@@ -141,7 +141,7 @@ LIMIT 10;
 
 The table exposes each document's `_source` as the `document` column of type `JSON`. The virtual columns `_id` and `_index` identify the source document and index. Inspect a sample before choosing the destination schema.
 
-The engine also supports API keys and named collections. See the [authentication reference](/reference/functions/table-functions/elasticsearch#authentication).
+The engine also supports API keys and named collections. See the [`Elasticsearch` table engine](/reference/engines/table-engines/integrations/elasticsearch).
 
 </Step>
 <Step title="Copy documents into ClickHouse" id="copy-documents-self-managed">
@@ -165,7 +165,7 @@ FROM elasticsearch_source;
 
 Each read uses an Elasticsearch point in time to provide a consistent snapshot for that query. This is a one-time copy, not continuous replication. Repeating the insert appends rows again; the ordering key does not deduplicate documents.
 
-For larger imports, split the work into non-overlapping batches with the engine's `query` argument. Use absolute timestamp boundaries in the Elasticsearch Query DSL. A ClickHouse `WHERE` clause does not push filters down to Elasticsearch. See the [engine examples](/reference/engines/table-engines/integrations/elasticsearch#usage-example) and [limitations](/reference/functions/table-functions/elasticsearch#limitations).
+For larger imports, split the work into non-overlapping batches with the engine's `query` argument. Use absolute timestamp boundaries in the Elasticsearch Query DSL. By default, a ClickHouse `WHERE` clause does not push filters down to Elasticsearch. See the [examples and limitations of the engine](/reference/engines/table-engines/integrations/elasticsearch#usage-example).
 
 </Step>
 <Step title="Map and validate the imported data" id="validate-import-self-managed">

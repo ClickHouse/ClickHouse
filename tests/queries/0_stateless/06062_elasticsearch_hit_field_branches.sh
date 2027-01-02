@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 
-# `readHit` of the Elasticsearch engine parses one hit of a `_search` response. Which fields it
-# reads, and which it demands, follows the columns the query selects: the document `_source`
-# becomes the `JSON` column, `_id` and `_index` are virtual columns. The engine documentation
-# (src/Storages/Elasticsearch/StorageElasticsearch.cpp, "Virtual columns") describes the last case
-# below: an index whose `_source` is disabled "can be read only through the virtual columns: a query
-# that reads the `JSON` column from such an index fails with an error instead of returning empty
-# documents". Every hit below carries exactly one anomaly - a field twice, or the field the query
-# reads missing - next to a well-formed hit and a hit whose `_source` the query does not read.
-# Every hit carries one valid `sort`: without it `ElasticsearchClient::finishPage` raises the same
-# error code for the last hit of the page, and the assertion would hold even if the checked branch
-# of `readHit` were gone. The second-`sort` case therefore keeps the anomaly in the first of two
-# hits and lets a well-formed hit close the page: `readHit` clears `last_sort` for every hit, so
-# what `finishPage` sees is the valid `sort` of the second hit and only the rejection inside
-# `readHit` can fail that query.
+# The Elasticsearch engine reads from each hit of a `_search` response only the fields that the query
+# needs: `_source` becomes the `JSON` column, `_id` and `_index` are virtual columns. A needed field
+# that is missing or present twice is an error; a field that the query does not need is skipped.
+#
+# Every malformed hit below has exactly one anomaly. The `sort` of the last hit of a page is also
+# checked, with the same error code, so the last hit always has a valid `sort`: otherwise a query
+# could fail for the wrong reason. This is why the case with two `sort` fields has a second,
+# well-formed hit.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -54,29 +48,31 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     # Drain the request body: data left in the socket turns the close of the connection into a reset.
-    def skip_body(self):
+    def read_body(self):
         length = self.headers.get("Content-Length")
         if length is not None:
-            self.rfile.read(int(length))
-            return
+            return self.rfile.read(int(length))
+        body = b""
         while True:
             size = int(self.rfile.readline().split(b";")[0], 16)
-            self.rfile.read(size + 2)
+            body += self.rfile.read(size + 2)[:size]
             if not size:
-                return
+                return body
 
     def do_GET(self):
         self.reply('{"version":{"number":"8.19.3"}}')
 
     def do_POST(self):
-        self.skip_body()
+        body = self.read_body()
         parts = self.path.split("?")[0].strip("/").split("/")
         if parts[-1] == "_pit":
             return self.reply('{"id":"p","_shards":{"total":1,"failed":0}}')
+        if b'"track_total_hits":true' in body:
+            return self.reply('{"_shards":{"total":1,"failed":0},"hits":{"total":{"value":1,"relation":"eq"},"hits":[]},"pit_id":"p"}')
         self.reply('{"hits":{"hits":[%s]},"pit_id":"p"}' % HITS[parts[0]])
 
     def do_DELETE(self):
-        self.skip_body()
+        self.read_body()
         self.reply('{"succeeded":true}')
 
     def log_message(self, *args):
