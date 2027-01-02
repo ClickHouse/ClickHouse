@@ -520,8 +520,10 @@ bool Reader::hasBadBloomFilters() const
 
 const DateLUTImpl & RowReader::getWriterTimezone(const Proto::StripeFooter & stripe_footer) const
 {
+    /// The name is the one that the writer of the file knows the zone by, and the writer is usually not
+    /// ClickHouse: no aliases here.
     if (stripe_footer.writer_timezone)
-        return DateLUT::instance(*stripe_footer.writer_timezone);
+        return DateLUT::instanceByCanonicalName(*stripe_footer.writer_timezone);
     /// The reference implementation uses the local time zone of the reader if the file does not specify it.
     return DateLUT::serverTimezoneInstance();
 }

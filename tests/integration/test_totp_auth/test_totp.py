@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 import psycopg2
 import pymysql
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 
 from helpers.cluster import ClickHouseCluster
 from helpers.uclient import client, prompt
@@ -325,11 +327,17 @@ def test_mysql_protocol_requires_totp(started_cluster):
     """
 
     for user, password in MYSQL_USERS.items():
+        assert mysql_first_reply(user) == mysql_first_reply(f"no_such_{user}") == (0xFE, b"sha256_password", 21)
+
         # The correct password alone must not authenticate: the second factor is required.
-        # The message is intentionally generic; only the error code tells the reason.
-        with pytest.raises(pymysql.err.MySQLError) as exc_info:
-            mysql_connect(user, password)
-        assert exc_info.value.args[0] == 767  # REQUIRED_SECOND_FACTOR
+        # The error is the same as for a wrong password or an unknown user, so it does not show who has a one-time password.
+        for login, attempt in ((user, password), (user, "wrong"), (f"no_such_{user}", password)):
+            with pytest.raises(pymysql.err.MySQLError, match="Authentication failed") as exc_info:
+                mysql_connect(login, attempt)
+            assert exc_info.value.args[0] == 516  # AUTHENTICATION_FAILED
+            assert exc_info.value.args[1] == (
+                f"{login}: Authentication failed: password is incorrect, or there is no user with such name"
+            )
 
         # A wrong one-time password must not authenticate.
         with pytest.raises(pymysql.err.MySQLError, match="Authentication failed"):
@@ -419,55 +427,90 @@ def mysql_write_packet(sock, sequence_id, payload):
     sock.sendall(len(payload).to_bytes(3, "little") + bytes([sequence_id]) + payload)
 
 
-def mysql_native_password_scramble(password, salt):
-    password_sha1 = hashlib.sha1(password.encode()).digest()
-    digest = hashlib.sha1(salt + hashlib.sha1(password_sha1).digest()).digest()
-    return bytes(a ^ b for a, b in zip(password_sha1, digest))
+def mysql_sha256_password_answer(password, salt, public_key):
+    """The `sha256_password` answer without TLS: the password with a NUL, XOR the salt, encrypted with the public key."""
+    data = bytes(b ^ salt[i % len(salt)] for i, b in enumerate(password.encode() + b"\0"))
+    key = serialization.load_pem_public_key(public_key)
+    return key.encrypt(
+        data, padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA1()), algorithm=hashes.SHA1(), label=None)
+    )
+
+
+def mysql_handshake_response(user, auth_response, plugin_name):
+    CLIENT_PROTOCOL_41 = 0x200
+    CLIENT_SECURE_CONNECTION = 0x8000
+    CLIENT_PLUGIN_AUTH = 0x80000
+    capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
+    return (
+        struct.pack("<IIB", capabilities, 16 * 1024 * 1024, 33)
+        + b"\0" * 23
+        + user.encode() + b"\0"
+        + bytes([len(auth_response)]) + auth_response
+        + plugin_name + b"\0"
+    )
+
+
+def mysql_first_reply(user):
+    """The server's first packet after a HandshakeResponse with a wrong `mysql_native_password` answer, without its salt."""
+    with socket.create_connection((node.ip_address, 9004), timeout=30) as sock:
+        mysql_read_packet(sock)  # Initial handshake.
+        mysql_write_packet(sock, 1, mysql_handshake_response(user, b"x" * 20, b"mysql_native_password"))
+        _, reply = mysql_read_packet(sock)
+        if reply[0] == 0xFE:
+            plugin_name, salt = reply[1:].split(b"\0", 1)
+            return (0xFE, plugin_name, len(salt))
+        return (reply[0], reply[1:])
+
+
+def mysql_login_while_altered(user, alter_query, password):
+    """Start a login as `user`, run `alter_query` while the server waits for the password, then send `password`.
+
+    The client is paused deterministically: it asks for `sha256_password`, so the server sends an `AuthSwitchRequest`
+    and waits. Returns the reply to the password.
+    """
+    with socket.create_connection((node.ip_address, 9004), timeout=30) as sock:
+        mysql_read_packet(sock)  # Initial handshake.
+        mysql_write_packet(sock, 1, mysql_handshake_response(user, b"", b"sha256_password"))
+
+        sequence_id, auth_switch_request = mysql_read_packet(sock)
+        assert auth_switch_request[0] == 0xFE
+        plugin_name, salt = auth_switch_request[1:].split(b"\0", 1)
+        assert plugin_name == b"sha256_password"
+
+        # The server waits for the client here.
+        node.query(alter_query)
+
+        mysql_write_packet(sock, sequence_id + 1, b"\x01")  # Ask for the public key.
+        sequence_id, public_key = mysql_read_packet(sock)
+        assert public_key[0] == 0x01
+        mysql_write_packet(
+            sock, sequence_id + 1, mysql_sha256_password_answer(password, salt[:20], public_key[1:])
+        )
+        _, result = mysql_read_packet(sock)
+        return result
 
 
 def test_mysql_protocol_user_altered_during_authentication(started_cluster):
-    """The plugin is chosen from the user before the client answers, and the user can be altered meanwhile.
-    The `mysql_native_password` response must still be rejected if the user authenticated against has
-    a method that this plugin cannot enforce. The client is paused deterministically: it asks for
-    `sha256_password`, so the server sends an `AuthSwitchRequest` to `mysql_native_password` and waits.
+    """The user can be altered while the client is answering: the answer is checked against the user as it is then.
+    So the login is rejected if the user has gained a method that narrows the session (here, an expired one).
     """
 
     user = "mysql_altered_during_auth"
     node.query(f"CREATE USER {user} IDENTIFIED WITH double_sha1_password BY 'old'")
     try:
-        with socket.create_connection((node.ip_address, 9004), timeout=30) as sock:
-            mysql_read_packet(sock)  # Initial handshake.
+        result = mysql_login_while_altered(
+            user, f"ALTER USER {user} IDENTIFIED WITH double_sha1_password BY 'new'", "new"
+        )
+        assert result[0] == 0x00, f"the login must succeed: {result!r}"
 
-            CLIENT_PROTOCOL_41 = 0x200
-            CLIENT_SECURE_CONNECTION = 0x8000
-            CLIENT_PLUGIN_AUTH = 0x80000
-            capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
-            handshake_response = (
-                struct.pack("<IIB", capabilities, 16 * 1024 * 1024, 33)
-                + b"\0" * 23
-                + user.encode() + b"\0"
-                + b"\0"  # Empty auth response.
-                + b"sha256_password\0"
-            )
-            mysql_write_packet(sock, 1, handshake_response)
-
-            sequence_id, auth_switch_request = mysql_read_packet(sock)
-            assert auth_switch_request[0] == 0xFE
-            plugin_name, salt = auth_switch_request[1:].split(b"\0", 1)
-            assert plugin_name == b"mysql_native_password"
-
-            # The server waits for the client here.
-            node.query(
-                f"ALTER USER {user} IDENTIFIED WITH double_sha1_password BY 'new', "
-                "bcrypt_password BY 'new' VALID UNTIL '2000-01-01 00:00:00'"
-            )
-
-            mysql_write_packet(
-                sock, sequence_id + 1, mysql_native_password_scramble("new", salt[:20])
-            )
-            _, result = mysql_read_packet(sock)
-            assert result[0] == 0xFF, "the login must be rejected"
-            assert b"Authentication failed" in result
+        result = mysql_login_while_altered(
+            user,
+            f"ALTER USER {user} IDENTIFIED WITH double_sha1_password BY 'new', "
+            "bcrypt_password BY 'new' VALID UNTIL '2000-01-01 00:00:00'",
+            "new",
+        )
+        assert result[0] == 0xFF, "the login must be rejected"
+        assert b"Authentication failed" in result
     finally:
         node.query(f"DROP USER IF EXISTS {user}")
 
@@ -489,10 +532,10 @@ def test_postgresql_protocol_requires_totp(started_cluster):
 
     # A SCRAM user with TOTP must be refused: the exchange cannot verify the second factor.
     scram_user = "totuser_postgresql_scram"
-    with pytest.raises(psycopg2.OperationalError, match="not supported"):
+    with pytest.raises(psycopg2.OperationalError, match="Invalid user or password"):
         connect(scram_user, "abacaba")
 
-    with pytest.raises(psycopg2.OperationalError, match="not supported"):
+    with pytest.raises(psycopg2.OperationalError, match="Invalid user or password"):
         connect(scram_user, f"abacaba+{get_otp(scram_user)}")
 
     # Cleartext password authentication enforces the second factor.

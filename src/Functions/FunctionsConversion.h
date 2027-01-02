@@ -55,6 +55,7 @@
 #include <DataTypes/Serializations/SerializationDecimal.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/CastOverloadResolver.h>
@@ -150,6 +151,11 @@ struct FunctionConvertSettings
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
     const TupleElementsMatching tuple_elements_matching;
+    /// Without a context, the format settings of the input format reader the cast converts a read column for
+    /// (`InternalCastSettings::format_settings`). Only a `String` is parsed with them: a value the cast writes as
+    /// text, into a `String` or for the round trip of a `Tuple` or `Map` to `JSON`, keeps the defaults in
+    /// `format_settings`, because the output settings of the query are for its output, not for a read column.
+    std::optional<FormatSettings> reader_format_settings;
 
     /// Note: context may be nullptr (i.e. via castColumn())
     explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
@@ -171,16 +177,21 @@ struct FunctionConvertSettings
         , format_settings_hash(format_settings.source_settings_hash.value_or(0))
         , tuple_elements_matching(internal_settings.tuple_elements_matching)
     {
+        if (!context && internal_settings.format_settings)
+            reader_format_settings = *internal_settings.format_settings;
+    }
+
+    /// The format settings to parse a `String` with.
+    [[nodiscard]] const FormatSettings & getFormatSettingsForParsing() const
+    {
+        return reader_format_settings ? *reader_format_settings : format_settings;
     }
 
     /// A value a nested JSON CAST writes as text must not depend on the user's presentation settings
-    /// (they would change the stored value and diverge from the parser route), so normalize them to
-    /// shortest-lossless float text and canonical Boolean tokens.
+    /// (they would change the stored value and diverge from the parser route).
     static FormatSettings normalizeNestedConversionFormatSettings(FormatSettings fs)
     {
-        fs.float_precision = 0;
-        fs.bool_true_representation = "true";
-        fs.bool_false_representation = "false";
+        fs.useDefaultValueOutputSettings();
         return fs;
     }
 
@@ -204,7 +215,7 @@ struct FunctionConvertSettings
         , input_format_ipv6_default_on_conversion_error(false)
         , check_conversion_from_numbers_to_enum(base.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
-              base.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
+              normalizeNestedConversionFormatSettings(base.format_settings).date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
@@ -239,6 +250,9 @@ struct FunctionConvertSettings
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
         hash.update(static_cast<UInt8>(tuple_elements_matching));
+        hash.update(reader_format_settings.has_value());
+        if (reader_format_settings)
+            hash.update(reader_format_settings->source_settings_hash.value_or(0));
     }
 };
 
@@ -1117,10 +1131,14 @@ struct ToTime64Transform
 template <typename DataType>
 struct FormatImpl
 {
+    /// Inlined into the per-value loops of every conversion, whichever translation unit instantiates them.
     template <typename ReturnType = void>
-    static ReturnType execute(const typename DataType::FieldType x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
+    ALWAYS_INLINE static ReturnType execute(IntTextArgument<typename DataType::FieldType> x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
     {
-        writeText(x, wb);
+        if constexpr (is_floating_point<typename DataType::FieldType>)
+            writeFloatText(x, wb);
+        else
+            writeText(x, wb);
         return ReturnType(true);
     }
 };
@@ -1571,8 +1589,8 @@ struct ConvertThroughParsingImpl
     template <typename Additions = void *>
     static ColumnPtr execute(
         const char * function_name, const ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, size_t input_rows_count,
-        const FunctionConvertSettings & settings, Additions additions [[maybe_unused]] = Additions(),
-        const UInt8 * source_null_map [[maybe_unused]] = nullptr)
+        const FunctionConvertSettings & settings, Additions additions = Additions(),
+        const UInt8 * source_null_map = nullptr)
     {
         using ColVecTo = typename ToDataType::ColumnType;
 
@@ -2634,10 +2652,10 @@ struct ConvertTypesImpl
     /// `may_have_wide_scale`: see `ConvertImpl`.
     template <typename Additions = void *, bool may_have_wide_scale = false>
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
-        const char * function_name [[maybe_unused]],
-        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type [[maybe_unused]], size_t input_rows_count,
-        BehaviourOnErrorFromString from_string_tag [[maybe_unused]], const FunctionConvertSettings & settings, Additions additions = Additions(),
-        const UInt8 * source_null_map [[maybe_unused]] = nullptr)
+        const char * function_name,
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
+        BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions(),
+        const UInt8 * source_null_map = nullptr)
     {
         const ColumnWithTypeAndName & named_from = arguments[0];
 
@@ -3944,7 +3962,7 @@ struct ConvertImplGenericFromString
             ReadBufferFromMemory read_buffer(val);
             try
             {
-                serialization_from.deserializeWholeText(column_to, read_buffer, settings.format_settings);
+                serialization_from.deserializeWholeText(column_to, read_buffer, settings.getFormatSettingsForParsing());
             }
             catch (const Exception &)
             {
@@ -3994,7 +4012,7 @@ struct ConvertImplFromDynamicToColumn
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
-        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
         bool throw_on_null = false);
 };
 
@@ -4004,7 +4022,7 @@ struct ConvertImplFromVariantToColumn
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
-        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
         bool throw_on_null = false);
 };
 
@@ -4296,6 +4314,20 @@ public:
 
             return !renderingCollapsesDistinctValues(sample_columns.front().type);
         }
+        else
+            return false;
+    }
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        /// The second call converts a type to itself. The forms with a time zone are not claimed.
+        if constexpr (to_decimal || to_datetime64)
+            return sample_columns.size() == 2 && isInteger(removeLowCardinalityAndNullable(sample_columns[1].type));
+        else if constexpr (
+            (IsDataTypeNumber<ToDataType> && !std::is_same_v<Name, NameToUnixTimestamp>) || std::is_same_v<ToDataType, DataTypeDate>
+            || std::is_same_v<ToDataType, DataTypeDate32> || std::is_same_v<ToDataType, DataTypeDateTime>
+            || std::is_same_v<ToDataType, DataTypeUUID> || std::is_same_v<ToDataType, DataTypeIPv4>
+            || std::is_same_v<ToDataType, DataTypeIPv6> || std::is_same_v<ToDataType, DataTypeString>)
+            return sample_columns.size() == 1;
         else
             return false;
     }
@@ -5068,7 +5100,7 @@ public:
 
     template <typename FromDataType, typename ConvertToDataType, ConvertFromStringParsingMode mode = parsing_mode>
     [[nodiscard]] ColumnPtr parse(
-        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale) const
     {
         /// Same as in ConvertImpl: toDateTimeOrNull and similar functions parse according to cast_string_to_date_time_mode, like toDateTime.
         if constexpr (mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ConvertToDataType>)
@@ -6512,6 +6544,11 @@ public:
         hash.update(nulls_from_source_only);
     }
 
+    bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const override
+    {
+        return cast_type == CastType::nonAccurate && !hasRuntimeTypedType(argument_types[0]) && !hasRuntimeTypedType(return_type);
+    }
+
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     bool hasInformationAboutMonotonicity() const override
@@ -6553,6 +6590,25 @@ private:
         { return function_adaptor->execute(arguments, result_type, input_rows_count, /* dry_run = */ false); };
     }
 
+    /// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:
+    /// the conversion can throw on a value, and the value under a NULL is any value.
+    template <typename Function>
+    static WrapperType createConvertFunctionAdaptor(std::shared_ptr<Function> function, WrapperType adaptor, bool skips_source_nulls)
+    {
+        if (!skips_source_nulls)
+            return adaptor;
+
+        return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+        {
+            if (nullable_source)
+            {
+                if (auto null_map = nullable_source->tryGetNullMapData())
+                    return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
+            }
+            return adaptor(arguments, result_type, nullable_source, input_rows_count);
+        };
+    }
+
     static WrapperType createToNullableColumnWrapper()
     {
         return [] (ColumnsWithTypeAndName &, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
@@ -6571,7 +6627,7 @@ private:
     /// throws.
     WrapperType createStringParsingWrapper(bool requested_result_is_nullable) const;
 
-    WrapperType createUInt8ToBoolWrapper(DataTypePtr from_type, DataTypePtr to_type) const;
+    WrapperType createUInt8ToBoolWrapper(const DataTypePtr & from_type, const DataTypePtr & to_type) const;
 
     WrapperType createStringWrapper(const DataTypePtr & from_type) const;
 
@@ -6740,7 +6796,7 @@ FunctionBasePtr createFunctionBaseCast(
     const char * name,
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
+    const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
     bool nulls_from_source_only);
 

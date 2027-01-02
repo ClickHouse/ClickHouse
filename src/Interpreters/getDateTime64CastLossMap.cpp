@@ -3,6 +3,7 @@
 #include <Functions/CastOverloadResolver.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
@@ -43,11 +44,12 @@ static ColumnPtr getDateTime64ToFloatLossMap(const ColumnDecimal<DateTime64> & c
     return result;
 }
 
-/// Marks the timestamps of the `DateTime64` column `source` that do not come back unchanged from a cast to
+/// Marks the timestamps of the column `source` that do not come back unchanged from a cast to
 /// `to_type` and back, including those that either cast rejects. The internal casts drop the fraction below
 /// the scale of their type, the time of day for a date and the date for a time, and saturate a value outside
 /// the range of their type.
-static ColumnPtr getDateTime64RoundTripLossMap(
+template <typename ColumnType>
+static ColumnPtr getTimestampRoundTripLossMap(
     const ColumnWithTypeAndName & source, const DataTypePtr & to_type, InternalCastFunctionCache * cache)
 {
     const auto converted = castColumnAccurateOrNull(source, to_type, cache);
@@ -56,14 +58,14 @@ static ColumnPtr getDateTime64RoundTripLossMap(
         {converted_nullable.getNestedColumnPtr(), to_type, source.name}, source.type, cache);
     const auto & restored_nullable = assert_cast<const ColumnNullable &>(*restored);
 
-    const auto & values = assert_cast<const ColumnDecimal<DateTime64> &>(*source.column).getData();
-    const auto & restored_values = assert_cast<const ColumnDecimal<DateTime64> &>(restored_nullable.getNestedColumn()).getData();
+    const auto & values = assert_cast<const ColumnType &>(*source.column).getData();
+    const auto & restored_values = assert_cast<const ColumnType &>(restored_nullable.getNestedColumn()).getData();
     const UInt8 * not_converted = converted_nullable.getNullMapRawDataOrZeros();
     const UInt8 * not_restored = restored_nullable.getNullMapRawDataOrZeros();
     auto result = ColumnUInt8::create(values.size());
     auto & loss_map = result->getData();
     for (size_t row = 0; row < values.size(); ++row)
-        loss_map[row] = not_converted[row] || not_restored[row] || restored_values[row].value != values[row].value;
+        loss_map[row] = not_converted[row] || not_restored[row] || restored_values[row] != values[row];
     return result;
 }
 
@@ -86,7 +88,7 @@ static ColumnPtr getDateTime64ToScalarLossMap(
 
     const WhichDataType target(to_type);
     if (target.isIntegerOrDecimal() || target.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
-        return getDateTime64RoundTripLossMap(source, to_type, cache);
+        return getTimestampRoundTripLossMap<ColumnDecimal<DateTime64>>(source, to_type, cache);
 
     return {};
 }
@@ -262,6 +264,14 @@ ColumnPtr getDateTime64CastLossMap(
                     rows[row] |= values[element];
             return result;
         }
+    }
+
+    /// A date does not hold the time of day of a `DateTime`, and a time does not hold its date.
+    if (isDateTime(from_type))
+    {
+        if (isDateOrDate32(to_type) || isTimeOrTime64(to_type))
+            return getTimestampRoundTripLossMap<DataTypeDateTime::ColumnType>({column, from_type, source.name}, to_type, cache);
+        return {};
     }
 
     if (isDecimal(from_type))

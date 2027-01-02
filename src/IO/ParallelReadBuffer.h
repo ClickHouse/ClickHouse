@@ -7,6 +7,8 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ArenaWithFreeLists.h>
 
+#include <condition_variable>
+
 namespace DB
 {
 
@@ -85,7 +87,8 @@ private:
     DequeWithMemoryTracking<ReadWorkerPtr> read_workers;
 
     /// Triggered when new data available
-    std::condition_variable next_condvar;
+    /// Successive waits use different mutexes, which `std::condition_variable` on macOS can reject with EINVAL.
+    std::condition_variable_any next_condvar;
 
     std::mutex exception_mutex;
     std::exception_ptr background_exception = nullptr;

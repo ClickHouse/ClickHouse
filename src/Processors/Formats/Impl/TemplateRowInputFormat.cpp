@@ -7,6 +7,8 @@
 #include <IO/Operators.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <base/scope_guard.h>
+#include <Common/assert_cast.h>
 
 namespace DB
 {
@@ -59,7 +61,7 @@ TemplateRowInputFormat::TemplateRowInputFormat(
     ParsedTemplateFormatString row_format_,
     std::string row_between_delimiter_)
     : TemplateRowInputFormat(
-        header_, std::make_unique<PeekableReadBuffer>(in_), params_, settings_, ignore_spaces_, format_, row_format_, row_between_delimiter_)
+        std::move(header_), std::make_unique<PeekableReadBuffer>(in_), params_, std::move(settings_), ignore_spaces_, std::move(format_), std::move(row_format_), std::move(row_between_delimiter_))
 {
 }
 
@@ -67,10 +69,10 @@ TemplateRowInputFormat::TemplateRowInputFormat(SharedHeader header_, std::unique
                                                FormatSettings settings_, bool ignore_spaces_,
                                                ParsedTemplateFormatString format_, ParsedTemplateFormatString row_format_,
                                                std::string row_between_delimiter_)
-    : RowInputFormatWithDiagnosticInfo(header_, *buf_, params_), buf(std::move(buf_)), data_types(header_->getDataTypes()),
+    : RowInputFormatWithDiagnosticInfo(header_, *buf_, params_), owned_buf(std::move(buf_)), buf(owned_buf.get()), data_types(header_->getDataTypes()),
       settings(std::move(settings_)), ignore_spaces(ignore_spaces_),
       format(std::move(format_)), row_format(std::move(row_format_)),
-      default_csv_delimiter(settings.csv.delimiter), row_between_delimiter(row_between_delimiter_),
+      default_csv_delimiter(settings.csv.delimiter), row_between_delimiter(std::move(row_between_delimiter_)),
       format_reader(std::make_unique<TemplateFormatReader>(*buf, ignore_spaces_, format, row_format, row_between_delimiter, settings))
 {
     /// Validate format string for rows
@@ -172,8 +174,13 @@ bool TemplateRowInputFormat::deserializeField(const DataTypePtr & type,
     }
 }
 
-bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out)
+bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number,
+                                                           bool is_row_between_delimiter_already_skipped)
 {
+    /// `deserializeField` changes the CSV delimiters, and the next skipped CSV field uses them.
+    FormatSettings::CSV csv_settings = settings.csv;
+    SCOPE_EXIT(settings.csv = std::move(csv_settings));
+
     out << "Suffix does not match: ";
     size_t last_successfully_parsed_idx = format_reader->getFormatDataIdx() + 1;
     auto * const row_begin_pos = buf->position();
@@ -205,7 +212,9 @@ bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & col
 
     out << "\nUsing format string (from format_schema_rows): " << row_format.dump() << "\n";
     out << "\nTrying to parse next row, because suffix does not match:\n";
-    if (likely(getRowNum() != 0) && !parseDelimiterWithDiagnosticInfo(out, *buf, row_between_delimiter, "delimiter between rows", ignore_spaces))
+    /// Template has no header, so the delimiter is expected only from row 2 on.
+    if (!is_row_between_delimiter_already_skipped && likely(row_number != 1)
+        && !parseDelimiterWithDiagnosticInfo(out, *buf, row_between_delimiter, "delimiter between rows", ignore_spaces))
         return false;
 
     for (size_t i = 0; i < row_format.columnsCount(); ++i)
@@ -296,21 +305,29 @@ void TemplateRowInputFormat::resetParser()
 {
     RowInputFormatWithDiagnosticInfo::resetParser();
     end_of_stream = false;
-    row_between_delimiter_already_skipped = false;
     settings.csv.delimiter = default_csv_delimiter;
     settings.csv.custom_delimiter.clear();
 }
 
 void TemplateRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithDiagnosticInfo::setReadBuffer(*buf);
+    owned_buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    buf = owned_buf.get();
+    setReadBufferWithoutBOMWrapping(*buf);
     format_reader->setReadBuffer(*buf);
+}
+
+void TemplateRowInputFormat::switchReadBuffer(ReadBuffer & in_)
+{
+    in = &in_;
+    buf = assert_cast<PeekableReadBuffer *>(&in_);
+    format_reader->switchReadBuffer(*buf);
 }
 
 void TemplateRowInputFormat::resetReadBuffer()
 {
-    buf.reset();
+    owned_buf.reset();
+    buf = nullptr;
     RowInputFormatWithDiagnosticInfo::resetReadBuffer();
 }
 
@@ -325,7 +342,7 @@ TemplateFormatReader::TemplateFormatReader(
     , ignore_spaces(ignore_spaces_)
     , format(format_)
     , row_format(row_format_)
-    , row_between_delimiter(row_between_delimiter_)
+    , row_between_delimiter(std::move(row_between_delimiter_))
     , format_settings(format_settings_)
 {
     /// Validate format string for result set
@@ -504,7 +521,7 @@ TemplateSchemaReader::TemplateSchemaReader(
     , buf(in_)
     , format(format_)
     , row_format(row_format_)
-    , format_reader(buf, ignore_spaces_, format, row_format, row_between_delimiter, format_settings)
+    , format_reader(buf, ignore_spaces_, format, row_format, std::move(row_between_delimiter), format_settings)
     , default_csv_delimiter(format_settings_.csv.delimiter)
 {
     setColumnNames(row_format.column_names);
@@ -541,6 +558,11 @@ std::optional<DataTypes> TemplateSchemaReader::readRowAndGetDataTypes()
 void TemplateSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
 {
     transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, row_format.escaping_rules[field_index], &json_inference_info);
+}
+
+void TemplateSchemaReader::transformFinalTypeIfNeeded(DataTypePtr & type)
+{
+    transformFinalInferredTypeByEscapingRuleIfNeeded(type, format_settings, row_format.escaping_rules[field_index], &json_inference_info);
 }
 
 static ParsedTemplateFormatString fillResultSetFormat(const FormatSettings & settings)
@@ -616,7 +638,7 @@ void registerInputFormatTemplate(FormatFactory & factory)
         factory.registerInputFormat(ignore_spaces ? "TemplateIgnoreSpaces" : "Template", [=](
                 ReadBuffer & buf,
                 const Block & sample,
-                IRowInputFormat::Params params,
+                const IRowInputFormat::Params & params,
                 const FormatSettings & settings)
         {
             auto idx_getter = [&](const String & colName) -> std::optional<size_t>
@@ -634,6 +656,7 @@ void registerInputFormatTemplate(FormatFactory & factory)
                 fillRowFormat(settings, idx_getter, true),
                 settings.template_settings.row_between_delimiter);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(ignore_spaces ? "TemplateIgnoreSpaces" : "Template");
     }
 
     factory.setDocumentation("Template", Documentation{
@@ -919,14 +942,24 @@ void registerTemplateSchemaReader(FormatFactory & factory)
         factory.registerSchemaReader(format_name, [ignore_spaces](ReadBuffer & buf, const FormatSettings & settings)
         {
             size_t index = 0;
-            auto idx_getter = [&](const String &) -> std::optional<size_t> { return index++; };
+            auto idx_getter = [&](const String &) -> std::optional<size_t>
+            {
+                const size_t res = index;
+                ++index;
+                return res;
+            };
             auto row_format = fillRowFormat(settings, idx_getter, false);
             return std::make_shared<TemplateSchemaReader>(buf, ignore_spaces, fillResultSetFormat(settings), row_format, settings.template_settings.row_between_delimiter, settings);
         });
         factory.registerAdditionalInfoForSchemaCacheGetter(format_name, [](const FormatSettings & settings)
         {
             size_t index = 0;
-            auto idx_getter = [&](const String &) -> std::optional<size_t> { return index++; };
+            auto idx_getter = [&](const String &) -> std::optional<size_t>
+            {
+                const size_t res = index;
+                ++index;
+                return res;
+            };
             ParsedTemplateFormatString row_format;
             const auto & template_settings = settings.template_settings;
             /// Format detection and row count caching also build this key. Only schema inference requires column names.

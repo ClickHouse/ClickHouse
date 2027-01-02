@@ -101,7 +101,7 @@ bool hasLinks(const IOSchedulingSettings & io_scheduling)
     return io_scheduling.read_resource_link || io_scheduling.write_resource_link;
 }
 
-void countBoundCachedReader([[maybe_unused]] const IOSchedulingSettings & io_scheduling, [[maybe_unused]] bool bind)
+void countBoundCachedReader(const IOSchedulingSettings & io_scheduling, bool bind)
 {
 #ifdef DEBUG_OR_SANITIZER_BUILD
     for (const auto * link : {&io_scheduling.read_resource_link, &io_scheduling.write_resource_link})
@@ -113,6 +113,8 @@ void countBoundCachedReader([[maybe_unused]] const IOSchedulingSettings & io_sch
         else
             link->scheduling_context->bound_cached_readers.fetch_sub(1);
     }
+#else
+    UNUSED(io_scheduling, bind);
 #endif
 }
 
@@ -151,7 +153,7 @@ FileSegment::FileSegment(
     , is_temporary(settings.temporary)
     , size_in_filename(size_in_filename_)
     , download_state(download_state_)
-    , key_metadata(key_metadata_)
+    , key_metadata(std::move(key_metadata_))
     , queue_iterator(queue_iterator_)
     , cache(cache_)
 #ifdef DEBUG_OR_SANITIZER_BUILD
@@ -861,8 +863,10 @@ bool FileSegment::reserve(
     /// This (resizable file segments) is allowed only for single threaded use of file segment.
     /// Currently it is used only for temporary files through cache.
     if (is_unbound && is_file_segment_size_exceeded)
-        /// Note: segment_range.right is inclusive.
-        segment_range.right = range().left + current_downloaded_size + size_to_reserve - 1;
+        /// The range must cover the whole reservation, not just the data written so far plus this request: a
+        /// reserve-ahead leaves reserved space unwritten, and `size_to_reserve` was reduced by it above, so growing
+        /// the range only by the data would leave `range().size() < reserved_size`. Note: `right` is inclusive.
+        segment_range.right = range().left + reserved_size + size_to_reserve - 1;
 
     /// if reserve_stat is not passed then use dummy stat and discard the result.
     FileCacheReserveStat dummy_stat;
@@ -967,13 +971,13 @@ void FileSegment::renameToIncludeSizeInNameUnlocked(const FileSegmentGuard::Lock
 
         /// A reader that opened this segment while it was still named `old_path` left an entry in
         /// `OpenedFileCache` keyed by `old_path`. When this segment is later removed,
-        /// `removeFileSegmentImpl` invalidates only the current (`new_path`) name, so without this the
+        /// `KeyMetadata::removeFileOfFileSegment` invalidates only the current (`new_path`) name, so without this the
         /// `old_path` entry would survive. A future segment created at the same key and offset is again
         /// named `old_path` while it downloads, so opening it could reuse the stale descriptor of this —
         /// by then removed — segment and read its old bytes. Drop the `old_path` entry now; existing
         /// readers keep their own shared descriptors (the inode is unchanged across the rename), so this
         /// only prevents future opens from reusing the pre-rename descriptor. Mirror the flag handling in
-        /// `removeFileSegmentImpl`: the file may have been opened with or without `O_DIRECT`.
+        /// `KeyMetadata::removeFileOfFileSegment`: the file may have been opened with or without `O_DIRECT`.
         const int flags = getFlagsForLocalRead();
         OpenedFileCache::instance().remove(old_path, flags);
         OpenedFileCache::instance().remove(old_path, flags | O_DIRECT);
@@ -1478,7 +1482,8 @@ bool FileSegment::assertCorrectnessUnlocked(const FileSegmentGuard::Lock & lock)
         {
             chassert(getDownloaderUnlocked(lock).empty());
             chassert(!fs::exists(pathFromString(getPath())));
-            chassert(!queue_iterator);
+            /// A temporary file may hold a reservation before its first write; its holder keeps it from eviction.
+            chassert(!queue_iterator || segment_kind == FileSegmentKind::Ephemeral);
             break;
         }
         case State::DOWNLOADED:

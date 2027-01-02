@@ -62,29 +62,49 @@ void AsynchronousInsertLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
     auto event_date = DateLUT::instance().toDayNum(event_time).toUnderType();
-    columns[i++]->insert(event_date);
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
+    columns[i]->insert(event_date);
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
 
-    columns[i++]->insert(query_for_logging);
-    columns[i++]->insert(database);
-    columns[i++]->insert(table);
-    columns[i++]->insert(format);
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(bytes);
-    columns[i++]->insert(rows);
-    columns[i++]->insert(exception);
-    columns[i++]->insert(status);
-    columns[i++]->insert(data_kind);
+    columns[i]->insert(query_for_logging);
+    ++i;
+    columns[i]->insert(database);
+    ++i;
+    columns[i]->insert(table);
+    ++i;
+    columns[i]->insert(format);
+    ++i;
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(bytes);
+    ++i;
+    columns[i]->insert(rows);
+    ++i;
+    columns[i]->insert(exception);
+    ++i;
+    columns[i]->insert(status);
+    ++i;
+    columns[i]->insert(data_kind);
+    ++i;
 
-    columns[i++]->insert(flush_time);
-    columns[i++]->insert(flush_time_microseconds);
-    columns[i++]->insert(flush_query_id);
-    columns[i++]->insert(timeout_milliseconds);
+    columns[i]->insert(flush_time);
+    ++i;
+    columns[i]->insert(flush_time_microseconds);
+    ++i;
+    columns[i]->insert(flush_query_id);
+    ++i;
+    columns[i]->insert(timeout_milliseconds);
+    ++i;
 }
 
 }

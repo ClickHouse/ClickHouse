@@ -338,7 +338,8 @@ NodeRef StorageState::appendCommittedNode(FullNode & node)
 
             mutable_memtable = std::make_shared<Memtable>();
             mutable_memtable->target_block_size = settings[DB::CoordinationSetting::memtable_block_size];
-            mutable_memtable->file_seqno = next_file_seqno++;
+            mutable_memtable->file_seqno = next_file_seqno;
+            ++next_file_seqno;
 
             ProfileEvents::increment(ProfileEvents::KeeperLSMTCommittedMemtablesCreated);
             LOG_DEBUG(log, "Creating new memtable {}", mutable_memtable->file_seqno);
