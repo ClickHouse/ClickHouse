@@ -986,20 +986,23 @@ bool StorageFileLog::streamToViews()
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     auto storage_snapshot = getStorageSnapshot(metadata_snapshot, getContext());
 
+    /// Before the files are opened: an `ADDED` event applied after its file was read would reset the offset and deliver the file twice.
+    const bool no_events_before_read = updateFileInfos();
+
     auto max_streams_number = std::min<UInt64>((*filelog_settings)[FileLogSetting::max_threads].value, file_infos.file_names.size());
     /// No files to parse
     if (max_streams_number == 0)
     {
         LOG_INFO(log, "There is a idle table named {}, no files need to parse.", getName());
-        return updateFileInfos();
+        return no_events_before_read;
     }
 
-    /// Nothing to read until the watcher events are applied, e.g. when only files that the glob excludes changed.
+    /// Nothing to read, e.g. when only files that the glob excludes changed.
     /// A file that could not be opened is retried by `openFilesAndSetPos`.
     if (std::ranges::all_of(
             file_infos.context_by_name,
             [](const auto & file) { return file.second.status == FileStatus::NO_CHANGE && !file.second.open_failed; }))
-        return updateFileInfos();
+        return no_events_before_read;
 
     // Create an INSERT query for streaming data
     auto insert = make_intrusive<ASTInsertQuery>();
@@ -1068,8 +1071,8 @@ bool StorageFileLog::streamToViews()
     UInt64 milliseconds = watch.elapsedMilliseconds();
     LOG_DEBUG(log, "Pushing {} rows to {} took {} ms.", rows.load(), table_id.getNameForLogs(), milliseconds);
 
-    bool stalled = updateFileInfos();
-    return stalled && !read_more_after_skipped_records;
+    const bool no_events_after_read = updateFileInfos();
+    return no_events_before_read && no_events_after_read && !read_more_after_skipped_records;
 }
 
 void StorageFileLog::wakeUp()
