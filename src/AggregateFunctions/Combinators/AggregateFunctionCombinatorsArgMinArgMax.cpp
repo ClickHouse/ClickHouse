@@ -168,17 +168,60 @@ public:
             nested_function->destroyUpToState(place);
     }
 
-    void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    template <bool track_input>
+    void addImpl(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const
     {
         if ((isMin && data(place).data().setIfSmaller(*columns[key_col], row_num, arena))
             || (!isMin && data(place).data().setIfGreater(*columns[key_col], row_num, arena)))
         {
             resetNested(place);
-            nested_function->add(place, columns, row_num, arena);
+            if constexpr (track_input)
+            {
+                has_input = 0;
+                nested_function->addWithInputPresence(place, columns, row_num, arena, has_input);
+            }
+            else
+                nested_function->add(place, columns, row_num, arena);
         }
         else if (data(place).data().isEqualTo(*columns[key_col], row_num))
         {
-            nested_function->add(place, columns, row_num, arena);
+            if constexpr (track_input)
+                nested_function->addWithInputPresence(place, columns, row_num, arena, has_input);
+            else
+                nested_function->add(place, columns, row_num, arena);
+        }
+    }
+
+    void add(AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        UInt8 has_input = 0;
+        addImpl<false>(place, columns, row_num, arena, has_input);
+    }
+
+    void addWithInputPresence(
+        AggregateDataPtr place, const IColumn ** columns, size_t row_num, Arena * arena, UInt8 & has_input) const override
+    {
+        addImpl<true>(place, columns, row_num, arena, has_input);
+    }
+
+    [[nodiscard]] InputPresenceTracking getInputPresenceTracking() const override { return InputPresenceTracking::State; }
+
+    void mergeWithInputPresence(
+        AggregateDataPtr place, ConstAggregateDataPtr rhs, Arena * arena,
+        UInt8 & has_input, UInt8 rhs_has_input) const override
+    {
+        const auto & rhs_key = data(rhs);
+
+        if ((isMin && data(place).data().setIfSmaller(rhs_key.data(), arena))
+            || (!isMin && data(place).data().setIfGreater(rhs_key.data(), arena)))
+        {
+            resetNested(place);
+            has_input = 0;
+            nested_function->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
+        }
+        else if (data(place).data().isEqualTo(rhs_key.data()))
+        {
+            nested_function->mergeWithInputPresence(place, rhs, arena, has_input, rhs_has_input);
         }
     }
 
