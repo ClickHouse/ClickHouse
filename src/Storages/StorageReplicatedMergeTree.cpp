@@ -10609,7 +10609,11 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         /// - the table UUID, which is stable across renames and conversions. The shared ID is a UUID initialized
         ///   from the UUID of the table which created it, so both use the same key prefix;
         /// - tables without a UUID (e.g. in an `Ordinary` database) are identified by the quoted database and
-        ///   table names, so that names containing dots cannot collide.
+        ///   table names, so that names containing dots cannot collide. The name is used in addition to the shared
+        ///   ID of a replicated source, so that it survives the conversion of the source in an `Ordinary` database.
+        /// A replica of a replicated source converted to `MergeTree` keeps only its own UUID, so a retry through it
+        /// is deduplicated only against an attach that used this replica: after the conversion it is an
+        /// independent table, indistinguishable from any other table with the same data.
         /// The identity is needed only for `ATTACH PARTITION FROM`, so it is computed lazily: `REPLACE PARTITION`
         /// does not use deduplication and must not depend on the availability of the source table's Keeper.
         auto get_src_identity_hashes = [&src_data, src_identity_hashes = std::optional<Strings>{}]() mutable -> const Strings &
@@ -10626,7 +10630,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
                     if (identities.empty() || identities.front() != local_identity)
                         identities.push_back(std::move(local_identity));
                 }
-                if (identities.empty())
+                else
                     identities.push_back("name:" + src_storage_id.getFullTableName());
 
                 src_identity_hashes.emplace();
