@@ -69,6 +69,8 @@ public:
 
     String getName() const override { return nested_func_name + "Tuple"; }
 
+    Array getStateParameters() const override;
+
     void checkAllowedBySettings(const Settings & settings) const override
     {
         for (const auto & nested : nested_functions)
