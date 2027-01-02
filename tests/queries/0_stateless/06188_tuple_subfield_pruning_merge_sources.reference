@@ -1,0 +1,6 @@
+patch before	1	(10,99)
+patch before	2	(20,0)
+patch after	1	(10,99)
+patch after	2	(20,0)
+ttl before	(10,0)
+ttl after	(10,10)
