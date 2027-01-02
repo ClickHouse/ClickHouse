@@ -3169,7 +3169,6 @@ void registerStorageRemote(StorageFactory & factory)
         auto parsed = parseRemoteFunctionArguments(
             args.engine_args,
             args.getLocalContext(),
-            /* name = */ "remote",
             /* is_cluster_function = */ false,
             secure,
             help_message,
@@ -3179,6 +3178,9 @@ void registerStorageRemote(StorageFactory & factory)
                 TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
                 /*listing_alternative=*/ {}},
             /* limit_total_addresses = */ !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
+
+        if (!parsed.cluster)
+            parsed.cluster = args.getLocalContext()->getCluster(parsed.cluster_name);
 
         DistributedSettings distributed_settings = args.getContext()->getDistributedSettings();
         if (args.storage_def->settings)

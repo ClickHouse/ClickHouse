@@ -82,6 +82,8 @@ std::optional<String> tryExpandReadableMacros(const String & str, const ContextP
 
 ClusterPtr getClusterExpandingMacros(String & cluster_name, const ContextPtr & context)
 {
+    context->checkAccess(AccessType::CLUSTER);
+
     String expanded;
     try
     {
@@ -441,6 +443,10 @@ bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
     {
         return false;
     }
+
+    /// The cluster of a `Replicated` database has the name of the database, so a database the user cannot see is not looked up.
+    if (!context->getAccess()->isGranted(AccessType::SHOW_DATABASES, database_name))
+        return false;
 
     auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
     if (!database || !database->shouldReplicateQuery(context, query_ptr))

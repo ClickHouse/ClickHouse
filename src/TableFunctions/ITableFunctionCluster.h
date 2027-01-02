@@ -14,7 +14,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int CLUSTER_DOESNT_EXIST;
     extern const int LOGICAL_ERROR;
 }
 
@@ -49,6 +48,8 @@ public:
     [[nodiscard]] bool canBeUsedToCreateTable() const override { return false; }
     [[nodiscard]] bool isClusterFunction() const override { return true; }
 
+    void checkClusterExists(const ContextPtr & context) const override { context->getCluster(cluster_name); }
+
 protected:
     void parseArguments(const ASTPtr & ast, ContextPtr context) override
     {
@@ -70,9 +71,6 @@ protected:
 
         /// Cluster name is always the first
         cluster_name = checkAndGetLiteralArgument<String>(args[0], "cluster_name");
-
-        if (!context->tryGetCluster(cluster_name))
-            throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found", cluster_name);
 
         /// Just cut the first arg (cluster_name) and try to parse other table function arguments as is
         args.erase(args.begin());

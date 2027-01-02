@@ -1,0 +1,51 @@
+--- table functions, no privilege
+SELECT * FROM cluster(@, system.one): READ ON REMOTE
+SELECT * FROM clusterAllReplicas(@, system.one): READ ON REMOTE
+DESCRIBE TABLE cluster(@, system.one): READ ON REMOTE
+INSERT INTO FUNCTION cluster(@, db.t) VALUES (1): WRITE ON REMOTE
+SELECT * FROM fileCluster(@, 'f', 'CSV', 'x UInt8'): READ ON FILE
+SELECT * FROM urlCluster(@, 'http://localhost/', 'CSV', 'x UInt8'): READ ON URL
+SELECT * FROM s3Cluster(@, 'http://localhost/bucket/f', 'CSV', 'x UInt8'): READ ON S3
+DESCRIBE TABLE fileCluster(@, 'f', 'CSV', 'x UInt8'): READ ON FILE
+SELECT * FROM cluster('test_cluster_two_shards', cluster(@, system.one)): READ ON REMOTE
+SELECT * FROM loop(cluster(@, system.one)) LIMIT 1: READ ON REMOTE
+SELECT * FROM viewIfPermitted(SELECT dummy FROM system.one ELSE cluster(@, system.one)): READ ON REMOTE
+SELECT * FROM traceView('00000000-0000-0000-0000-000000000001', 40, @): SELECT ON system.opentelemetry_span_log
+SELECT * FROM cluster(@, system.one): READ ON REMOTE
+SELECT * FROM cluster('all_groups.@', system.one): READ ON REMOTE
+--- table functions, one of the needed privileges
+INSERT INTO FUNCTION cluster(@, db.t) VALUES (1): CREATE TEMPORARY TABLE ON *.*
+SELECT * FROM remote(@, system.one): READ ON REMOTE
+CREATE TABLE db.t2 AS cluster(@, system.one): TABLE ENGINE ON Distributed
+CREATE TABLE db.t2 (dummy UInt8) AS cluster(@, system.one): TABLE ENGINE ON Distributed
+SELECT * FROM traceView('00000000-0000-0000-0000-000000000001', 40, @): READ ON REMOTE
+SELECT * FROM urlCluster(@, 'http://denied/', 'CSV', 'x UInt8'): READ ON URL
+--- ON CLUSTER, no privilege
+DROP TABLE db.t ON CLUSTER @: CLUSTER ON *.*
+CREATE TABLE db.t2 ON CLUSTER @ (x UInt8) ENGINE = Memory: CLUSTER ON *.*
+CREATE DATABASE db2 ON CLUSTER @ ENGINE = Atomic: CLUSTER ON *.*
+ALTER TABLE db.t ON CLUSTER @ ADD COLUMN y UInt8: CLUSTER ON *.*
+RENAME TABLE db.t TO db.t2 ON CLUSTER @: CLUSTER ON *.*
+SYSTEM FLUSH LOGS ON CLUSTER @: CLUSTER ON *.*
+GRANT ON CLUSTER @ SELECT ON db.* TO CURRENT_USER: CLUSTER ON *.*
+BACKUP TABLE db.t ON CLUSTER @ TO Null: CLUSTER ON *.*
+RESTORE TABLE db.t ON CLUSTER @ FROM Null: CLUSTER ON *.*
+DROP TABLE db.t ON CLUSTER @: CLUSTER ON *.*
+DROP TABLE db.t ON CLUSTER @: CLUSTER ON *.*
+DROP TABLE @.t ON CLUSTER @: CLUSTER ON *.*
+--- all needed privileges, the cluster exists
+0
+0
+0
+--- all needed privileges, the cluster does not exist
+SELECT * FROM cluster(missing, system.one): (CLUSTER_DOESNT_EXIST)
+SELECT * FROM clusterAllReplicas(missing, system.one): (CLUSTER_DOESNT_EXIST)
+DESCRIBE TABLE fileCluster(missing, 'f', 'CSV', 'x UInt8'): (CLUSTER_DOESNT_EXIST)
+SELECT * FROM urlCluster(missing, 'http://localhost/', 'CSV', 'x UInt8'): (CLUSTER_DOESNT_EXIST)
+SELECT * FROM urlCluster(missing, 'http://allowed/', 'CSV', 'x UInt8'): (CLUSTER_DOESNT_EXIST)
+DESCRIBE TABLE viewIfPermitted(SELECT 'a' AS c ELSE fileCluster(missing, 'f', 'CSV', 'c String')): (CLUSTER_DOESNT_EXIST)
+SELECT * FROM traceView('00000000-0000-0000-0000-000000000001', 40, missing): (CLUSTER_DOESNT_EXIST)
+CREATE TABLE db.t2 (dummy UInt8) AS cluster(missing, system.one): (CLUSTER_DOESNT_EXIST)
+CREATE TABLE db.t2 (dummy UInt8) ENGINE = Remote(missing, system.one): (CLUSTER_DOESNT_EXIST)
+DROP TABLE db.t ON CLUSTER missing: (CLUSTER_DOESNT_EXIST)
+BACKUP TABLE db.t ON CLUSTER missing TO Null: (CLUSTER_DOESNT_EXIST)

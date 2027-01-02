@@ -15,6 +15,7 @@ DROP USER IF EXISTS $user_name;
 CREATE USER $user_name;
 GRANT CREATE TABLE, BACKUP, INSERT ON ${CLICKHOUSE_DATABASE}.* TO $user_name;
 GRANT TABLE ENGINE ON Memory TO $user_name;
+GRANT CLUSTER ON *.* TO $user_name;
 "
 
 function cluster_error()

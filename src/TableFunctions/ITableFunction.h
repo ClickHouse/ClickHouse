@@ -203,6 +203,10 @@ public:
     /// seams: resolving a structure is a `DESCRIBE` and needs `SHOW COLUMNS`, naming needs `SHOW TABLES`.
     virtual void checkSourceObjectAccess(const ContextPtr & /*context*/, bool /*for_structure*/) const {}
 
+    /// Throws if the function names a cluster that does not exist. Called after all access checks: `parseArguments`
+    /// runs before them, so it must not look the cluster up.
+    virtual void checkClusterExists(const ContextPtr & /*context*/) const {}
+
     /// Check the `CREATE TEMPORARY TABLE` grant, required to use a table function unless it is allowed
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;

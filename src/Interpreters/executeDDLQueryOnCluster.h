@@ -26,8 +26,9 @@ using ClusterPtr = std::shared_ptr<Cluster>;
 /// Expands the macros in a string. Returns nothing if it has a macro that the user cannot read with `getMacro`.
 std::optional<String> tryExpandReadableMacros(const String & str, const ContextPtr & context);
 
-/// Expands the macros in `cluster_name`, in place, and returns the cluster. Every user can refer to a cluster by any macro,
-/// so the errors show the expanded name only if the user can read the macros, and the name as written otherwise.
+/// Expands the macros in `cluster_name`, in place, and returns the cluster. Checks the `CLUSTER` privilege before it does that.
+/// A user with the privilege can refer to a cluster by any macro, so the errors show the expanded name only if the user can
+/// read the macros, and the name as written otherwise.
 ClusterPtr getClusterExpandingMacros(String & cluster_name, const ContextPtr & context);
 
 /// Returns true if provided ALTER type can be executed ON CLUSTER
