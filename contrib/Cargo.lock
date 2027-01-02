@@ -256,6 +256,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object 0.39.1",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3581,14 +3590,26 @@ dependencies = [
 
 [[package]]
 name = "polyglot-sql"
-version = "0.1.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2182e70eca8ef9207889597fec219bfa64efa2ec6ae8ead9a02bf95899fc6a4"
+version = "0.14.13"
+source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#cba115dd31f89d47585563cf6e3667a08e2af5bc"
 dependencies = [
+ "polyglot-sql-ast-derive",
  "serde",
  "serde_json",
+ "stacker",
  "thiserror 1.0.69",
  "unicode-segmentation",
+ "yoke",
+]
+
+[[package]]
+name = "polyglot-sql-ast-derive"
+version = "0.14.13"
+source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#cba115dd31f89d47585563cf6e3667a08e2af5bc"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3818,6 +3839,15 @@ name = "protoc-bin-vendored-win32"
 version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
+
+[[package]]
+name = "psm"
+version = "0.1.32"
+source = "git+https://github.com/ClickHouse/stacker?branch=ClickHouse%2Fpsm-0.1.32#f121be5acf755baffe33cce9ddcc479f709674dd"
+dependencies = [
+ "ar_archive_writer",
+ "cc",
+]
 
 [[package]]
 name = "pulley-interpreter"
@@ -4527,6 +4557,19 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "static_assertions"

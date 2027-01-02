@@ -51,6 +51,8 @@ ipnet        = { git = "https://github.com/ClickHouse/ipnet", branch = "ClickHou
 # Builds only the `rlib`. Cargo builds every crate type of a dependency, and the unused shared library fails to link in
 # cross builds, see https://github.com/rust-lang/cargo/issues/11232
 crc-fast     = { git = "https://github.com/ClickHouse/crc-fast-rust", branch = "ClickHouse/1.10.0" }
+# The AArch64 assembly used by `stacker` needs landing pads and the ELF property for BTI builds.
+psm          = { git = "https://github.com/ClickHouse/stacker", branch = "ClickHouse/psm-0.1.32" }
 # The 0.9.21 release with the fix of a data race, https://github.com/crossbeam-rs/crossbeam/pull/1363, not released yet.
 # `crossbeam-utils` is the path dependency of `crossbeam-epoch` in the fork, and the vendor directory has one source per
 # version of a crate.

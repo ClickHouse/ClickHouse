@@ -132,7 +132,7 @@ mod tests {
                 &mut out,
                 &mut out_size,
             );
-            let output = CStr::from_ptr(out as *const i8)
+            let output = CStr::from_ptr(out.cast())
                 .to_str()
                 .unwrap()
                 .to_string();
@@ -149,6 +149,15 @@ mod tests {
             result.to_uppercase().contains("SELECT"),
             "Expected SELECT in output: {result}"
         );
+    }
+
+    #[test]
+    fn test_repeated_cte_clause_returns_a_parse_error() {
+        let query = "WITH RECURSIVE c(x) AS (SELECT 1) CYCLE x SET a USING p CYCLE x SET b USING q SELECT * FROM c";
+        let (result, code) = run_transpile(query, "postgresql");
+        assert_eq!(code, 1);
+        assert!(result.contains("Duplicate or out-of-order"), "{result}");
+        assert_eq!(run_transpile("SELECT 1", "postgresql").1, 0);
     }
 
     #[test]

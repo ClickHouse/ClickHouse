@@ -5,4 +5,5 @@ name = "_ch_rust_polyglot"
 version = "0.1.0"
 
 [dependencies]
-polyglot-sql = "0.1.13"
+# Upstream through 76d0fcb with shared recursive callbacks and https://github.com/tobilg/polyglot/pull/669.
+polyglot-sql = { git = "https://github.com/ClickHouse/polyglot", branch = "ClickHouse/0.14.13", default-features = false, features = ["all-dialects", "transpile", "stacker"] }
