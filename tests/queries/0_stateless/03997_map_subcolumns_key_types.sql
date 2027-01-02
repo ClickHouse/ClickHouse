@@ -229,3 +229,16 @@ select 'with_buckets LowCardinality(String) key: m_lc[''baz'']';
 select m_lc['baz'] from t order by id;
 
 drop table t;
+
+-- A Float64 subscript must not select a different Float32 key after rounding, overflow or underflow.
+CREATE TABLE t (m Map(Float32, String)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
+INSERT INTO t SELECT map(toFloat32(16777216), 'rounded', toFloat32('inf'), 'infinity', toFloat32(0), 'zero');
+
+SET optimize_functions_to_subcolumns = 1;
+SELECT m[toFloat64(16777216)], m[toFloat64('inf')], m[toFloat64(0)] FROM t;
+SELECT m[toFloat64(16777217)] FROM t; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT m[1e300] FROM t; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT m[1e-100] FROM t; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+DROP TABLE t;

@@ -302,3 +302,4 @@ with_buckets LowCardinality(String) key: m_lc[\'baz\']
 0
 20
 0
+rounded	infinity	zero
