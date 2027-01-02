@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -23,6 +24,19 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+}
+
+void rejectStorageOrderByElements(const IAST & ast, const char * key)
+{
+    checkStackSize();
+
+    if (ast.as<ASTStorageOrderByElement>())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'{}' must not contain an ORDER BY element with a direction during AST JSON deserialization", key);
+
+    for (const auto & child : ast.children)
+        if (child)
+            rejectStorageOrderByElements(*child, key);
 }
 
 bool isBareSelectQuery(const IAST * node)

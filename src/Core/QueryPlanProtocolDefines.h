@@ -170,6 +170,13 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_RE
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First global query-plan version that writes version 3 of `ReadFromMergeTree`: a distributed read in order carries
+/// the prefix of the sorting key that the coordinator reads in the order of, next to the length of the prefix, and
+/// a distributed read with `FINAL` carries the sorting key and the size of the primary key that its buckets are for.
+/// The keys of a table can be changed by `ALTER TABLE ... MODIFY ORDER BY`, and the servers apply the change
+/// one after another, so a server whose table has other keys refuses the plan instead of giving the rows
+/// in another order or merging them by another key. Towards an older peer the keys are omitted, and the peer uses its own.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ReadFromTable`, which carries the row policy filter of
 /// the read. A read with such a filter is not sent to a peer below this version.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;

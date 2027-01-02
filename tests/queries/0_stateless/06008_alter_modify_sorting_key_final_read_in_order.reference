@@ -1,0 +1,31 @@
+-- the parts
+0	1
+1	1
+-- FINAL reads in order
+1
+0	0	0	1
+1	1	1	1
+2	2	2	1
+4998	8	4998	1
+4999	9	4999	1
+5000	0	5000	2
+15000	25000	1
+15000	25000
+-- but not in reverse order
+0
+14999	9	14999	2
+14998	8	14998	2
+14997	7	14997	2
+-- and not when a part is not sorted by the sorting key
+0
+0	0	0	1
+1	1	1	1
+2	2	2	1
+15000	25000
+-- after the parts are rewritten
+2	1
+1
+0	0	0	1
+1	1	1	1
+2	2	2	1
+15000	25000

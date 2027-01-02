@@ -1,0 +1,20 @@
+-- before the change of the sorting key
+2	20
+-- all the parts have the previous primary key
+2	20
+2	20
+-- some parts have the previous primary key, some have the current one
+0	1
+1	1
+2	20
+4	40
+2	20
+4	40
+-- all the parts have the current primary key
+2	20
+-- a part with the previous primary key in a partition that the query does not read does not count
+1	10	1
+1	10	1
+2	20	2
+1	10	1
+0

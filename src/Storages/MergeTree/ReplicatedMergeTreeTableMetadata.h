@@ -40,9 +40,18 @@ struct ReplicatedMergeTreeTableMetadata
     String constraints;
     String ttl_table;
     UInt64 index_granularity_bytes{};
+    /// The keys that the table had before `ALTER ... MODIFY ORDER BY / MODIFY PRIMARY KEY` changed them, written as
+    /// a sequence of `PREVIOUS [PRIMARY KEY expr] ORDER BY expr` clauses. See `StorageInMemoryMetadata::previous_sorting_keys`.
+    String previous_sorting_keys;
 
     ReplicatedMergeTreeTableMetadata() = default;
     explicit ReplicatedMergeTreeTableMetadata(const MergeTreeData & data, const StorageMetadataPtr & metadata_snapshot);
+
+    /// Sets `primary_key`, `sorting_key` and `previous_sorting_keys` to what the keys of `metadata` are.
+    void setKeys(const StorageInMemoryMetadata & metadata);
+
+    /// The version of the sorting key of the table: the number of its previous sorting keys.
+    [[nodiscard]] UInt32 getSortingKeyVersion() const;
 
     void read(ReadBuffer & in);
     /// Pure deserialization without any backward-compatibility normalization.
@@ -63,8 +72,14 @@ struct ReplicatedMergeTreeTableMetadata
 
     struct Diff
     {
+        /// The primary key or the sorting key. They are stored together: without an explicitly defined primary key,
+        /// the sorting key is what is stored as the primary key. So if any of them has changed, both are taken.
         bool sorting_key_changed = false;
         String new_sorting_key;
+        String new_primary_key;
+
+        bool previous_sorting_keys_changed = false;
+        String new_previous_sorting_keys;
 
         bool sampling_expression_changed = false;
         String new_sampling_expression;
@@ -83,8 +98,8 @@ struct ReplicatedMergeTreeTableMetadata
 
         [[nodiscard]] bool empty() const
         {
-            return !sorting_key_changed && !sampling_expression_changed && !skip_indices_changed && !projections_changed
-                && !ttl_table_changed && !constraints_changed;
+            return !sorting_key_changed && !previous_sorting_keys_changed && !sampling_expression_changed && !skip_indices_changed
+                && !projections_changed && !ttl_table_changed && !constraints_changed;
         }
 
         [[nodiscard]] StorageInMemoryMetadata getNewMetadata(const ColumnsDescription & new_columns, const VirtualColumnsDescription & virtuals, ContextPtr context, const StorageInMemoryMetadata & old_metadata) const;

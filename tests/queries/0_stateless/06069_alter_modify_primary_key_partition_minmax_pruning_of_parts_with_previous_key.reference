@@ -1,0 +1,8 @@
+with the key of the table
+Granules: 2/100
+0
+with the previous key, use_partition_minmax_for_primary_key_pruning = 1
+Granules: 2/100
+with the previous key, use_partition_minmax_for_primary_key_pruning = 0
+Granules: 3/100
+1

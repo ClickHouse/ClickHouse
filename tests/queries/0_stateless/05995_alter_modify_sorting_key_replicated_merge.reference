@@ -1,0 +1,20 @@
+t_modify_key_merge_r1	b
+t_modify_key_merge_r2	b
+t_modify_key_merge_r1	all_0_1_1	100	0
+t_modify_key_merge_r2	all_0_0_0	50	0
+t_modify_key_merge_r2	all_1_1_0	50	0
+-- the second replica executes the merge after the change of the sorting key, and ends up with the part of the first one
+t_modify_key_merge_r1	all_0_1_1	100	0
+t_modify_key_merge_r2	all_0_1_1	100	0
+all_0_1_1	2	1	1
+100	4950	5050
+100	4950	5050
+1
+1
+1	99
+2	98
+3	97
+-- the next merge writes the part with the new sorting key on both replicas
+all_0_1_2	2	1	1	1
+1
+100	4950	5050
