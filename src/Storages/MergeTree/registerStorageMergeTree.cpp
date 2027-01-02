@@ -1519,7 +1519,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 context,
                 date_column_name,
                 merging_params,
-                std::make_unique<MergeTreeSettings>(*storage_settings));
+                std::make_unique<MergeTreeSettings>(*storage_settings),
+                args.getLocalContext()->getProcessListElementSafe());
         }
         catch (const Exception & e)
         {

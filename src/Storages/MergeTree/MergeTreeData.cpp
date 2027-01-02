@@ -100,6 +100,7 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/PartLog.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/TreeRewriter.h>
@@ -3662,7 +3663,7 @@ void MergeTreeData::PartLoadingTree::traverse(bool recursive, Func && func)
 
 
 MergeTreeData::PartLoadingTree
-MergeTreeData::PartLoadingTree::build(PartLoadingInfos nodes, const String & relative_data_path_)
+MergeTreeData::PartLoadingTree::build(PartLoadingInfos nodes, const String & relative_data_path_, const QueryStatusPtr & query_status)
 {
     std::sort(nodes.begin(), nodes.end(), [](const auto & lhs, const auto & rhs)
     {
@@ -3672,7 +3673,11 @@ MergeTreeData::PartLoadingTree::build(PartLoadingInfos nodes, const String & rel
     PartLoadingTree tree;
     tree.relative_data_path = relative_data_path_;
     for (const auto & [info, name, disk] : nodes)
+    {
+        if (query_status)
+            query_status->throwIfKilled();
         tree.add(info, name, disk);
+    }
     return tree;
 }
 
@@ -4049,7 +4054,8 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
 }
 
 
-std::vector<MergeTreeData::LoadPartResult> MergeTreeData::loadDataPartsFromDisk(PartLoadingTreeNodes & parts_to_load)
+std::vector<MergeTreeData::LoadPartResult> MergeTreeData::loadDataPartsFromDisk(
+    PartLoadingTreeNodes & parts_to_load, const QueryStatusPtr & query_status)
 {
     const size_t num_parts = parts_to_load.size();
 
@@ -4081,6 +4087,10 @@ std::vector<MergeTreeData::LoadPartResult> MergeTreeData::loadDataPartsFromDisk(
             /// because we added them from inside the pool.
             /// So we need to recheck it.
         }
+
+        /// Also after the last part: a part whose read was cancelled is returned as broken, and the caller would detach it.
+        if (query_status)
+            query_status->throwIfKilled();
 
         PartLoadingTree::NodePtr current_part;
         {
@@ -4170,7 +4180,8 @@ static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
     }
 }
 
-MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
+MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(
+    bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts, const QueryStatusPtr & query_status)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::loadDataParts");
     Stopwatch watch;
@@ -4295,7 +4306,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(bool skip_san
     for (auto & disk_parts : unexpected_parts_to_load_by_disk)
         std::move(disk_parts.begin(), disk_parts.end(), std::back_inserter(unexpected_parts_to_load));
 
-    auto loading_tree = PartLoadingTree::build(std::move(parts_to_load), relative_data_path);
+    auto loading_tree = PartLoadingTree::build(std::move(parts_to_load), relative_data_path, query_status);
 
     size_t num_parts = 0;
     PartLoadingTreeNodes active_parts;
@@ -4328,7 +4339,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(bool skip_san
 
     if (num_parts > 0)
     {
-        auto loaded_parts = loadDataPartsFromDisk(active_parts);
+        auto loaded_parts = loadDataPartsFromDisk(active_parts, query_status);
 
         for (const auto & res : loaded_parts)
         {
@@ -4795,7 +4806,7 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
         return !top_listed_parts.getContainingPart(part->info).empty();
     });
 
-    auto loading_tree = PartLoadingTree::build(std::move(parts_to_load), relative_data_path);
+    auto loading_tree = PartLoadingTree::build(std::move(parts_to_load), relative_data_path, /*query_status=*/ nullptr);
 
     auto is_unlisted = [&](const IMergeTreeDataPart & part)
     {
