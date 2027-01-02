@@ -443,6 +443,15 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         getDatabaseName(), tables_in_database, dictionaries_in_database);
 }
 
+void DatabaseBackup::loadTableFromMetadata(
+    ContextMutablePtr local_context, const String & file_path, const QualifiedTableName & name, const ASTPtr & ast, LoadingStrictnessLevel mode)
+{
+    /// The definitions come from the backup, so a new database loads them like `RESTORE` does.
+    if (mode == LoadingStrictnessLevel::CREATE)
+        mode = LoadingStrictnessLevel::RESTORE;
+    DatabaseOrdinary::loadTableFromMetadata(local_context, file_path, name, ast, mode);
+}
+
 void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & database_metadata) const
 {
     std::vector<std::string> metadata_files;
