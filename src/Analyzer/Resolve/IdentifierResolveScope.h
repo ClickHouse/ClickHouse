@@ -159,6 +159,7 @@ struct IdentifierResolveScope
       * Set while an expression bound to an alias of an outer scope is resolved through this
       * lambda scope, so that a lambda argument does not capture an identifier of an expression
       * that is written outside of the lambda. See `tryResolveIdentifierFromAliases`.
+      * A dotted alias name `n.x` in it hides an argument (`n`, `` `n.x.y` ``) only from the compound identifiers spelled with the prefix `n.x`.
       */
     std::unordered_set<std::string> hidden_expression_arguments;
 
