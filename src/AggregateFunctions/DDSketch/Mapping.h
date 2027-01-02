@@ -137,6 +137,11 @@ public:
                 gamma);
         }
         updateBounds();
+        /// `changeMapping` clamps to this range, so it must not be empty
+        if (min_possible > max_possible)
+        {
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid gamma value after deserialization: {}, no value can be mapped", gamma);
+        }
     }
 
 protected:
