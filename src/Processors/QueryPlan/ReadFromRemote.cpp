@@ -27,6 +27,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/InDepthNodeVisitor.h>
+#include <Parsers/ParserQuery.h>
+#include <Parsers/parseQuery.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -82,6 +84,8 @@ namespace Setting
     extern const SettingsBool allow_push_predicate_ast_for_distributed_subqueries;
     extern const SettingsUInt64 max_ast_elements;
     extern const SettingsUInt64 max_ast_depth;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
@@ -772,9 +776,36 @@ static bool addFilters(
             return false;
         /// `IAST::checkSize` rejects more than `max_ast_elements` elements, and `IAST::checkDepth` rejects a depth equal to
         /// `max_ast_depth` or more.
-        if ((max_ast_elements && rewritten_query->size() + parsed_query_wrapper_size > max_ast_elements)
-            || (max_ast_depth
-                && rewritten_query->checkDepth(std::numeric_limits<size_t>::max()) + parsed_query_wrapper_size >= max_ast_depth))
+        auto exceeds_limits = [&](const IAST & ast, size_t wrapper_size)
+        {
+            return (max_ast_elements && ast.size() + wrapper_size > max_ast_elements)
+                || (max_ast_depth && ast.checkDepth(std::numeric_limits<size_t>::max()) + wrapper_size >= max_ast_depth);
+        };
+        if (exceeds_limits(*rewritten_query, parsed_query_wrapper_size))
+            return false;
+
+        /// The in-memory AST can be smaller than the one the shard parses from the query text: a folded constant is a single
+        /// `ASTLiteral`, but e.g. an array of tuples `[(0, 0), (1, 1), ...]` is parsed back into an `array` function with a
+        /// literal for every tuple. So the query is formatted as it is sent to the shard and parsed back, and it is the
+        /// parsed AST, which already includes the `ASTSelectWithUnionQuery` wrapper, that is checked against the limits.
+        /// If the query cannot be parsed back within the parser limits, the filter is left to the initiator as well.
+        const String query_text = formattedAST(rewritten_query);
+        ParserQuery parser(query_text.data() + query_text.size());
+        const char * query_begin = query_text.data();
+        String parse_error;
+        ASTPtr parsed_query = tryParseQuery(
+            parser,
+            query_begin,
+            query_text.data() + query_text.size(),
+            parse_error,
+            /* hilite = */ false,
+            "remote query with pushed down filter",
+            /* allow_multi_statements = */ false,
+            /* max_query_size = */ 0,
+            settings[Setting::max_parser_depth],
+            settings[Setting::max_parser_backtracks],
+            /* skip_insignificant = */ true);
+        if (!parsed_query || exceeds_limits(*parsed_query, 0))
             return false;
     }
 

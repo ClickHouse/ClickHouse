@@ -1,6 +1,9 @@
 -- Tags: shard
 -- A pushed down filter on an expression column must not exceed the AST limits of the shards.
 
+-- The predicate is pushed as an AST only when the remote query is sent as text.
+SET serialize_query_plan = 0;
+
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (number UInt64, k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t SELECT number, number + 1 FROM numbers(3);
@@ -38,5 +41,12 @@ SELECT count() FROM (
     FROM remote('127.0.0.{2,3}', numbers(3)) ORDER BY number)
 WHERE x > 1
 SETTINGS prefer_localhost_replica = 0, max_ast_elements = 49, allow_push_predicate_ast_for_distributed_subqueries = 1;
+
+-- A folded array of tuples is a single literal on the initiator, but the shard parses it back into a literal per tuple.
+SELECT count() FROM (
+    SELECT number AS x
+    FROM remote('127.0.0.{2,3}', numbers(3)) ORDER BY number)
+WHERE has(arrayZip(range(200), range(200)), (x, x))
+SETTINGS prefer_localhost_replica = 0, max_ast_elements = 150, allow_push_predicate_ast_for_distributed_subqueries = 1;
 
 DROP TABLE t;
