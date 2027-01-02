@@ -42,7 +42,8 @@ public:
         const DataPartPtr & patch_part,
         std::shared_ptr<const KeyDescription> effective_sorting_key,
         bool sorted_by_identity_within_keys,
-        NameSet stored_sorting_key_columns) const;
+        NameSet stored_sorting_key_columns,
+        bool match_containing_source_parts) const;
 
     static PatchPartIndex build(
         const Block & block,
