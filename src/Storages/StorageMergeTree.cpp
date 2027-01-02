@@ -29,6 +29,7 @@
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -4594,12 +4595,21 @@ static FutureNewEmptyParts initCoverageWithNewEmptyParts(const DataPartsVector &
 static std::pair<StorageMergeTree::MutableDataPartsVector, std::vector<scope_guard>> createEmptyDataParts(
     MergeTreeData & data, FutureNewEmptyParts & future_parts, const MergeTreeTransactionPtr & txn)
 {
+    /// A replayed DDL entry is retried from the first part, so it must not stop on the time limit.
+    QueryStatusPtr query_status;
+    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && !isSecondaryDDLReplay(query_context))
+        query_status = query_context->getProcessListElementSafe();
+
     std::pair<StorageMergeTree::MutableDataPartsVector, std::vector<scope_guard>> data_parts;
     for (auto & part: future_parts)
     {
         auto [new_data_part, tmp_dir_holder] = data.createEmptyPart(part.part_info, part.partition, part.part_name, part.metadata_snapshot, txn, std::move(part.patch_part_index));
         data_parts.first.emplace_back(std::move(new_data_part));
         data_parts.second.emplace_back(std::move(tmp_dir_holder));
+
+        /// Nothing is committed yet: the temporary parts are removed by their destructors.
+        if (query_status)
+            query_status->checkTimeLimit(OverflowMode::THROW);
     }
     return data_parts;
 }
