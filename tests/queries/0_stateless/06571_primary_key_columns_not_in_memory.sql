@@ -76,6 +76,19 @@ SELECT a, -b FROM t_same_start ORDER BY a, -b DESC LIMIT 7;
 
 DROP TABLE t_same_start;
 
+DROP TABLE IF EXISTS t_same_start_bytes;
+CREATE TABLE t_same_start_bytes (p UInt8, a UInt64, f LowCardinality(FixedString(1))) ENGINE = MergeTree PARTITION BY p ORDER BY (a, f)
+SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+INSERT INTO t_same_start_bytes SELECT number % 5 AS p, intDiv(number, 50), char([128, 255, 0, 64, 192][p + 1]) FROM numbers(1000);
+
+SELECT 'same start, bytes';
+SELECT countIf(match(explain, '^ *VirtualRowTransform')) > 0 FROM (EXPLAIN PIPELINE SELECT a, f FROM t_same_start_bytes ORDER BY a, f LIMIT 11);
+SELECT a, hex(f), count() FROM (SELECT a, f FROM t_same_start_bytes ORDER BY a, f LIMIT 11) GROUP BY ALL ORDER BY ALL;
+SELECT a, hex(f), count() FROM (SELECT a, f FROM t_same_start_bytes ORDER BY a DESC, f DESC LIMIT 11) GROUP BY ALL ORDER BY ALL;
+
+DROP TABLE t_same_start_bytes;
+
 -- `FINAL` splits the rows with one `a` by `b`, although the small part does not have `b` in memory.
 SET max_threads = 4, max_final_threads = 4, max_threads_min_free_memory_per_thread = 0, make_distributed_plan = 0,
     split_intersecting_parts_ranges_into_layers_final = 1, split_parts_ranges_into_intersecting_and_non_intersecting_final = 1;
@@ -135,3 +148,19 @@ SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL W
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL WHERE a = 5 SETTINGS max_final_threads = 1;
 
 DROP TABLE t_final_many_parts;
+
+-- The rows of the small part are much wider, so it is not worth reading them in every layer.
+DROP TABLE IF EXISTS t_final_wide;
+CREATE TABLE t_final_wide (a UInt64, b UInt64, v UInt64, s String) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SYSTEM STOP MERGES t_final_wide;
+INSERT INTO t_final_wide SELECT 1, number, 1, '' FROM numbers(250000) SETTINGS max_insert_threads = 1, max_block_size = 250000, min_insert_block_size_rows = 250000, min_insert_block_size_bytes = 0;
+INSERT INTO t_final_wide SELECT intDiv(number + 50, 100), number % 100 * 2500, 2, randomPrintableASCII(5000) FROM numbers(2000)
+SETTINGS max_insert_threads = 1, max_block_size = 2000, min_insert_block_size_rows = 2000, min_insert_block_size_bytes = 0;
+
+SELECT 'FINAL, wide rows in the small part';
+SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_wide FINAL WHERE a = 1) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v) FROM t_final_wide FINAL WHERE a = 1;
+
+DROP TABLE t_final_wide;

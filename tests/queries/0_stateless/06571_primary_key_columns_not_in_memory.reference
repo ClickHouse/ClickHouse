@@ -44,6 +44,12 @@ same start
 0	2147483648
 0	2
 0	2
+same start, bytes
+1
+0	00	10
+0	40	1
+19	C0	1
+19	FF	10
 FINAL
 4
 250000	250100
@@ -61,3 +67,6 @@ FINAL, many small parts
 2
 10000	11000	8904905708933468932
 10000	11000	8904905708933468932
+FINAL, wide rows in the small part
+2
+250000	250100
