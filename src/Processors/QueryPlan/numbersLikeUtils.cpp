@@ -34,18 +34,40 @@ extern const int TOO_MANY_ROWS;
 namespace NumbersLikeUtils
 {
 
+/// A comparison with `DateTime64` can leave a `Decimal64` bound in the key condition.
+/// The numbers and primes sources read `UInt64` bounds after intersecting with their domain.
+static void normalizeDateTime64Bound(FieldRef & bound, bool & included, bool is_left)
+{
+    if (bound.getType() != Field::Types::Decimal64)
+        return;
+
+    const auto & decimal = bound.safeGet<DecimalField<Decimal64>>();
+    const Int64 value = decimal.getValue().value;
+    if (value < 0)
+        return; /// Negative bounds cannot survive intersection with the unsigned domain.
+
+    /// For integer keys both lower bounds at 5.5 mean > 5, and both upper bounds mean <= 5.
+    const Int64 multiplier = decimal.getScaleMultiplier().value;
+    if (value % multiplier != 0)
+        included = !is_left;
+    bound = FieldRef(static_cast<UInt64>(value / multiplier));
+}
+
 ExtractedRanges extractRanges(const KeyCondition & condition)
 {
     ExtractedRanges result;
 
     if (condition.extractPlainRanges(result.ranges))
-    {
         result.kind = ExtractedRanges::Kind::ExactRanges;
-        return result;
-    }
+    else
+        result.ranges = condition.extractBounds();
 
-    result.kind = ExtractedRanges::Kind::ConservativeRanges;
-    result.ranges = condition.extractBounds();
+    for (auto & range : result.ranges)
+    {
+        normalizeDateTime64Bound(range.left, range.left_included, true);
+        normalizeDateTime64Bound(range.right, range.right_included, false);
+        range.shrinkToIncludedIfPossible();
+    }
     return result;
 }
 
