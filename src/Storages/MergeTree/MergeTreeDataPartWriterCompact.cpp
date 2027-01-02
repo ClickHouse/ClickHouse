@@ -482,7 +482,10 @@ std::vector<std::pair<String, UInt64>> MergeTreeDataPartWriterCompact::getColumn
     result.reserve(columns_list.size());
     size_t i = 0;
     for (const auto & column : columns_list)
-        result.emplace_back(column.name, column_compressed_sizes[i++]);
+    {
+        result.emplace_back(column.name, column_compressed_sizes[i]);
+        ++i;
+    }
     return result;
 }
 
