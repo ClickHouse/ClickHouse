@@ -380,8 +380,16 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
             ProfileEvents::increment(ProfileEvents::MutationTotalMilliseconds, commit_elapsed_ms);
             ProfileEvents::increment(ProfileEvents::DataAfterMutationDiffersFromReplica);
 
-            LOG_ERROR(log, "{}. Data after mutation is not byte-identical to data on another replicas. "
-                           "We will download merged part from replica to force byte-identical result.", getCurrentExceptionMessage(false));
+            /// An entry of a killed mutation stays in the queue without commands. It copies the source part, unless it applies patch parts.
+            const bool mutation_was_killed = commands->empty()
+                && new_part->checksums.getTotalChecksumUInt128() == future_mutated_part->parts.front()->checksums.getTotalChecksumUInt128();
+
+            if (mutation_was_killed)
+                LOG_INFO(log, "{}. The mutation of this part was killed before this replica executed it. "
+                              "Will download the part from another replica.", getCurrentExceptionMessage(false));
+            else
+                LOG_ERROR(log, "{}. Data after mutation is not byte-identical to data on another replicas. "
+                               "We will download merged part from replica to force byte-identical result.", getCurrentExceptionMessage(false));
 
             write_part_log(ExecutionStatus::fromCurrentException("", true));
 
