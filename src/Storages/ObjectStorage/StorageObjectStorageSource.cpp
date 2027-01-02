@@ -2648,10 +2648,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (!boost::iequals(object_format, "Parquet"))
             return std::nullopt;
 
-        /// An explicit codec decodes the object (and fails if it is not compressed with it), so only the codec
-        /// derived from the path or no codec at all read the object as `numRecords` describes it.
+        /// A codec decodes the object (and fails if it is not compressed with it), so only an object read without
+        /// any codec, neither an explicit one nor the one derived from its name (e.g. `part.gz`), is read as
+        /// `numRecords` describes it. Let the normal reader handle any codec.
         if (!isCompressionMethodHintAuto(configuration->compression_method)
             && !boost::iequals(configuration->compression_method, "none"))
+            return std::nullopt;
+        if (chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
             return std::nullopt;
 
         if (!getMaterializedRowLineageColumns(*object_info, read_from_format_info, object_format).empty())
@@ -2671,29 +2674,46 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             *num_rows_from_data_lake_metadata,
             object_info->getPath());
 
-        /// Chunks without columns of at most as many rows as the `Parquet` reader would produce: the schema
-        /// transform of the object adds the partition columns, and the virtual columns are added in `generate`.
-        /// Without columns, the `Parquet` reader estimates zero bytes per row, so `prefer_block_bytes` caps a chunk
-        /// at that many rows (but not less than 128).
+        /// The schema transform of the object adds the partition columns (constants from the table metadata) to
+        /// chunks without columns, and the virtual columns are added in `generate`.
+        /// As in the reading path below: keep the columns in storage, the requested subcolumns are extracted from them.
+        const auto chunk_header = std::make_shared<const Block>(read_from_format_info.format_header.cloneEmpty());
+        auto schema_transform = object_info->data_lake_metadata->schema_transform->clone();
+        Names needed_names;
+        for (const auto & column : read_from_format_info.requested_columns)
+            needed_names.push_back(column.getNameInStorage());
+        addRequestedSubcolumns(schema_transform, read_from_format_info.requested_columns, *chunk_header, context_);
+        schema_transform.removeUnusedActions(needed_names);
+        auto schema_modifying_actions = std::make_shared<ExpressionActions>(std::move(schema_transform));
+
+        /// Chunks of at most as many rows as the `Parquet` reader would produce. Without columns, the `Parquet`
+        /// reader estimates zero bytes per row, so `prefer_block_bytes` caps a chunk at that many rows (but not
+        /// less than 128).
         const auto parquet_settings = format_settings ? format_settings->parquet : getFormatSettings(context_).parquet;
         size_t rows_per_chunk = max_block_size;
         if (parquet_settings.max_block_size > 0)
             rows_per_chunk = std::min<size_t>(rows_per_chunk, parquet_settings.max_block_size);
         if (parquet_settings.prefer_block_bytes > 0)
             rows_per_chunk = std::min<size_t>(rows_per_chunk, std::max<size_t>(parquet_settings.prefer_block_bytes, 128));
-        builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
-            std::make_shared<const Block>(read_from_format_info.format_header.cloneEmpty()),
-            *num_rows_from_data_lake_metadata,
-            std::max<size_t>(1, rows_per_chunk))));
 
-        /// As in the reading path below: keep the columns in storage, the requested subcolumns are extracted from them.
-        auto schema_transform = object_info->data_lake_metadata->schema_transform->clone();
-        Names needed_names;
-        for (const auto & column : read_from_format_info.requested_columns)
-            needed_names.push_back(column.getNameInStorage());
-        addRequestedSubcolumns(schema_transform, read_from_format_info.requested_columns, builder.getHeader(), context_);
-        schema_transform.removeUnusedActions(needed_names);
-        auto schema_modifying_actions = std::make_shared<ExpressionActions>(std::move(schema_transform));
+        /// The reader of the object produces a chunk per row group at most, but these chunks can combine the rows
+        /// of many row groups, and the constant partition and virtual columns are materialized later
+        /// (e.g. by `convertToFullColumnIfConst` in `generate`). So bound the bytes of a materialized chunk too.
+        size_t bytes_per_row = 0;
+        for (const auto & column : schema_modifying_actions->getSampleBlock())
+        {
+            if (column.column && isColumnConst(*column.column))
+                bytes_per_row += assert_cast<const ColumnConst &>(*column.column).getDataColumn().byteSize();
+            else if (column.type->haveMaximumSizeOfValue())
+                bytes_per_row += column.type->getMaximumSizeOfValueInMemory();
+        }
+        bytes_per_row += read_from_format_info.requested_virtual_columns.size() * object_info->getPath().size();
+        const size_t max_chunk_bytes = parquet_settings.prefer_block_bytes > 0 ? parquet_settings.prefer_block_bytes : DBMS_DEFAULT_BUFFER_SIZE * 16;
+        if (bytes_per_row > 0)
+            rows_per_chunk = std::min<size_t>(rows_per_chunk, max_chunk_bytes / bytes_per_row);
+
+        builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
+            chunk_header, *num_rows_from_data_lake_metadata, std::max<size_t>(1, rows_per_chunk))));
         builder.addSimpleTransform([&](const SharedHeader & header)
         {
             return std::make_shared<ExpressionTransform>(header, schema_modifying_actions);
