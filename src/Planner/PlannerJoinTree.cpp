@@ -2705,8 +2705,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// is planned on the initiator with `build_logical_plan = false`, and only the inner
                 /// body (no view) is later lowered to a logical plan on the shard.
                 ///
-                /// Also skip when the caller asks for the columns only (`FetchColumns`): it runs the rest
-                /// of the query itself, so there is nothing to push down.
+                /// Also skip at `FetchColumns`: the caller runs the rest of the query itself.
                 const auto * view = (is_single_table_expression
                                      && settings[Setting::optimize_trivial_view_pushdown_to_distributed]
                                      && !settings[Setting::distributed_group_by_no_merge]
