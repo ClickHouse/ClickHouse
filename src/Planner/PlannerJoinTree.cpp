@@ -1215,7 +1215,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(QueryTreeNodePtr table_expres
                 auto parallel_replicas_enabled_for_storage = [](const StoragePtr & current_storage, const Settings & query_settings)
                 {
                     const auto * mv = typeid_cast<const StorageMaterializedView *>(current_storage.get());
-                    const auto * table_ptr = current_storage.get();
+                    /// Must own the table: some databases, e.g. `SQLite`, create a new table object on every lookup.
+                    StoragePtr table = current_storage;
                     if (mv)
                     {
                         if (!query_settings[Setting::parallel_replicas_allow_materialized_views])
@@ -1225,13 +1226,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(QueryTreeNodePtr table_expres
                         if (mv->isRefreshable())
                             return false;
 
-                        table_ptr = mv->getTargetTable().get();
+                        table = mv->getTargetTable();
                     }
 
-                    if (!table_ptr->isMergeTree())
+                    if (!table->isMergeTree())
                         return false;
 
-                    if (!table_ptr->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
+                    if (!table->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
                         return false;
 
                     return true;
