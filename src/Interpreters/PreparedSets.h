@@ -18,6 +18,7 @@
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/callOnce.h>
 
 namespace DB
@@ -242,6 +243,10 @@ public:
     /// built, see `Set::fillSetElements`.
     void buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits = {});
 
+    /// The sets that `source` reads and an outer plan builds; an in-place build of this set builds them first.
+    void setInplaceBuildPrerequisites(VectorWithMemoryTracking<std::shared_ptr<FutureSetFromSubquery>> sets) { inplace_build_prerequisites = std::move(sets); }
+    [[nodiscard]] const VectorWithMemoryTracking<std::shared_ptr<FutureSetFromSubquery>> & getInplaceBuildPrerequisites() const { return inplace_build_prerequisites; }
+
     [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }
     void setQueryPlan(std::unique_ptr<QueryPlan> source_);
@@ -285,6 +290,10 @@ private:
     /// See `markShippedAsValues`.
     bool shipped_as_values = false;
     QueryTreeNodePtr query_tree;
+
+    VectorWithMemoryTracking<std::shared_ptr<FutureSetFromSubquery>> inplace_build_prerequisites;
+
+    bool buildInplaceBuildPrerequisites(const ContextPtr & context);
 
     /// Why the destructive in-place build in `buildOrderedSetInplace` failed after it consumed `source`.
     /// The set can never be built once that happened, so `build` rethrows this instead of returning a null

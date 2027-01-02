@@ -3,6 +3,8 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <utility>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/Joins.h>
@@ -350,67 +352,8 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
         return false;
 
     auto * step = node->step.get();
-    if (const auto * filter = typeid_cast<const FilterStep *>(step))
-    {
-        if (predicate(filter->getExpression()))
-            return true;
-    }
-    else if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
-    {
-        if (predicate(expression->getExpression()))
-            return true;
-    }
-    else if (const auto * join = typeid_cast<const JoinStepLogical *>(step))
-    {
-        /// `JoinStepLogical::serialize` writes this one DAG; `join_operator` (the `ON` conditions and the
-        /// residual filter) and `actions_after_join` are only node ids into it. An `ON` conjunct which reads
-        /// the preserved side of an outer join stays here instead of being pushed down to that side - see
-        /// `canPushDownFromOn` - so this is where such a set is found.
-        if (predicate(join->getActionsDAG()))
-            return true;
-    }
-    else if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(step))
-    {
-        /// A fragment never holds the outer query's `HAVING` - it ends at the partial aggregation, and
-        /// `HAVING` runs above the merge on the initiator. A set's subquery plan is shipped whole, though,
-        /// so `IN (SELECT ... GROUP BY ... WITH TOTALS HAVING ...)` does put one in the walked plan.
-        if (const auto * actions = totals_having->getActions())
-            if (predicate(*actions))
-                return true;
-    }
-    else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(step))
-    {
-        /// `ArrayJoinStep::serialize` writes the element filter fused into it from a `FilterStep` above.
-        if (const auto & element_filter = array_join->getElementFilter())
-            if (predicate(*element_filter))
-                return true;
-    }
-    else if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(step))
-    {
-        /// The conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL` are serialized with the step.
-        if (predicate(limit_range->getConditions()))
-            return true;
-    }
-    else if (const auto * filling = typeid_cast<const FillingStep *>(step))
-    {
-        /// The `INTERPOLATE` expressions of `WITH FILL` are serialized with the step.
-        if (const auto & interpolate = filling->getInterpolateDescription())
-            if (predicate(interpolate->actions))
-                return true;
-    }
-    else if (const auto * source_with_filter = dynamic_cast<const SourceStepWithFilter *>(step))
-    {
-        /// Both are serialized with the read (`ReadFromMergeTree::serialize` writes `row_level_filter` and
-        /// `prewhere_info`), and index analysis builds the sets of both in place, so either can carry a set
-        /// whose plan is gone. A row policy (`USING k IN (SELECT ...)`) reaches the read this way.
-        if (const auto row_level_filter = source_with_filter->getRowLevelFilter())
-            if (predicate(row_level_filter->actions))
-                return true;
-
-        if (const auto prewhere_info = source_with_filter->getPrewhereInfo())
-            if (predicate(prewhere_info->prewhere_actions))
-                return true;
-    }
+    if (checkStepActionDAGs(*step, predicate))
+        return true;
 
     for (auto * child_plan : step->getChildPlans(/*for_explain=*/ false))
         if (child_plan && checkQueryPlanActionDAGs(child_plan->getRootNode(), predicate))
@@ -869,17 +812,27 @@ private:
     static void moveCreatingSetsAboveFragment(QueryPlan & fragment)
     {
         PreparedSets::Subqueries sets;
+        /// The sets that read other sets of the fragment, each one after the sets that it reads.
+        PreparedSets::Subqueries dependent_sets;
         SizeLimits limits;
         PreparedSetsCachePtr cache;
         const auto take_sets = [&](DelayedCreatingSetsStep & delayed)
         {
             limits = delayed.getNetworkTransferLimits();
             cache = delayed.getPreparedSetsCache();
-            auto step_sets = delayed.detachSets();
-            std::move(step_sets.begin(), step_sets.end(), std::back_inserter(sets));
+            for (auto & set : delayed.detachSets())
+            {
+                auto & target = set->getInplaceBuildPrerequisites().empty() ? sets : dependent_sets;
+                target.push_back(std::move(set));
+            }
         };
 
-        VectorWithMemoryTracking<QueryPlan::Node *> stack{fragment.getRootNode()};
+        auto * root = fragment.getRootNode();
+        auto * root_delayed = typeid_cast<DelayedCreatingSetsStep *>(root->step.get());
+        if (root_delayed)
+            take_sets(*root_delayed);
+
+        VectorWithMemoryTracking<QueryPlan::Node *> stack{root};
         while (!stack.empty())
         {
             auto * node = stack.back();
@@ -895,8 +848,21 @@ private:
             }
         }
 
+        const auto add_step = [&](PreparedSets::Subqueries step_sets)
+        {
+            auto step = std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(step_sets), limits, cache);
+            /// The root has no sets anymore, so the lowest of the new steps takes its place.
+            if (std::exchange(root_delayed, nullptr))
+                root->step = std::move(step);
+            else
+                fragment.addStep(std::move(step));
+        };
+
+        /// A step builds its sets in parallel, before the steps below it build theirs, so a set that reads another set needs a step of its own.
+        for (auto & set : dependent_sets | std::views::reverse)
+            add_step({std::move(set)});
         if (!sets.empty())
-            fragment.addStep(std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(sets), limits, cache));
+            add_step(std::move(sets));
     }
 
     std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
