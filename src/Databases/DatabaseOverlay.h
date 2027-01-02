@@ -55,6 +55,7 @@ public:
 
     String getTableDataPath(const String & table_name) const override;
     String getTableDataPath(const ASTCreateQuery & query) const override;
+    String getObjectMetadataPath(const String & table_name) const override;
 
     UUID getUUID() const override;
     UUID tryGetTableUUID(const String & table_name) const override;
@@ -62,6 +63,10 @@ public:
     void drop(ContextPtr context) override;
 
     void alterTable(ContextPtr local_context, const StorageID & table_id, const StorageInMemoryMetadata & metadata, bool validate_new_create_query) override;
+
+    bool canAlterTableDefinition() const override;
+    void alterTableDefinition(
+        ContextPtr local_context, const StorageID & table_id, const CreateQueryModifier & modifier, const ASTPtr & loaded_definition) override;
 
     std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & local_context) const override;
 

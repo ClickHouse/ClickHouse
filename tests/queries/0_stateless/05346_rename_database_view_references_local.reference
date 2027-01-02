@@ -1,0 +1,54 @@
+-- clickhouse-local, a view in the default (Overlay) database
+1
+1
+2
+2
+0
+-- views that are deeper than the parser limits of the server
+default.v	1
+default.target	1
+detached table default.v refers to it
+ext.v	1
+ext.target	1
+detached table ext.v refers to it
+-- table function arguments that the rename cannot rewrite
+index_v: NOT_IMPLEMENTED
+loop_v: NOT_IMPLEMENTED
+qualified_loop_v: NOT_IMPLEMENTED
+quoted_dictionary_v: NOT_IMPLEMENTED
+quoted_loop_v: NOT_IMPLEMENTED
+remote_loop_v: NOT_IMPLEMENTED
+ts_literal_v: NOT_IMPLEMENTED
+ts_selector_named_qualified_v: NOT_IMPLEMENTED
+ts_selector_named_v: NOT_IMPLEMENTED
+ts_selector_qualified_v: NOT_IMPLEMENTED
+ts_selector_v: NOT_IMPLEMENTED
+param_v: NOT_IMPLEMENTED
+1
+1
+-- a parameterized view call and a dictionary name that are one quoted name or string
+the names in ext.centroid_header_v
+7	8	9	1
+7	8	9	1
+-- the right side of IN is a column, or becomes one with the new name
+alias_v: AMBIGUOUS_IDENTIFIER
+cte_v: AMBIGUOUS_IDENTIFIER
+function_v: AMBIGUOUS_IDENTIFIER
+lambda_v: AMBIGUOUS_IDENTIFIER
+nested_v: AMBIGUOUS_IDENTIFIER
+new_alias_v: AMBIGUOUS_IDENTIFIER
+path_v: AMBIGUOUS_IDENTIFIER
+table_v: AMBIGUOUS_IDENTIFIER
+alias_v	1
+cte_v	1
+function_v	1
+lambda_v	[1]
+nested_v	1
+new_alias_v	0
+path_v	1
+table_v	1
+set_v	5
+unambiguous_v	5
+1
+-- a TimeSeries table of a newer version is not altered
+INCOMPATIBLE_SCHEMA

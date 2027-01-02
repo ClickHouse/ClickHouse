@@ -1,4 +1,9 @@
+#include <Backups/BackupUtils.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTRenameQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Databases/DatabaseOnDisk.h>
+#include <Databases/DDLRenamingVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
@@ -6,8 +11,10 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
 #include <Access/Common/AccessRightsElement.h>
@@ -18,11 +25,16 @@
 #include <Access/RowPolicy.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Databases/DatabaseReplicated.h>
+
+#include <algorithm>
+#include <map>
+#include <set>
 
 
 namespace DB
@@ -31,6 +43,8 @@ namespace Setting
 {
     extern const SettingsBool check_table_dependencies;
     extern const SettingsBool check_referential_table_dependencies;
+    extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsUInt64 max_query_size;
 }
 
 namespace ErrorCodes
@@ -39,6 +53,8 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
+    extern const int QUERY_IS_TOO_LARGE;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int UNFINISHED;
     extern const int TABLE_UUID_MISMATCH;
 }
@@ -267,6 +283,334 @@ void checkNoRowPolicyForRenamedTables(
         /// The two tables get the names of each other.
         if (rename.exchange)
             check_with_inner_tables(to_database_name, elem.to.getTable(), stays_in_database);
+    }
+}
+
+std::vector<StoragePtr> getAttachedInnerTables(const IStorage & table, const ContextPtr & context)
+{
+    std::vector<StoragePtr> res;
+    for (const auto & inner_table_id : getInnerTables(table, context))
+        if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, context))
+            res.push_back(std::move(inner_table));
+    return res;
+}
+
+/// `definition` with the query `table` runs. Loading qualifies table names that the stored query can leave without a database.
+ASTPtr withLoadedQuery(ASTPtr definition, const IStorage & table, const ContextPtr & context)
+{
+    auto metadata = table.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+    const auto & query = metadata->getSelectQuery();
+    /// A view that is not materialized keeps only `inner_query`.
+    auto & create = definition->as<ASTCreateQuery &>();
+    if (const auto & select = query.select_query ? query.select_query : query.inner_query; create.select && select)
+        create.set(create.select, select->clone());
+    return definition;
+}
+
+/// A stored definition is parsed without limits: a session with higher parser limits than the server's can create one.
+ContextPtr withoutParserLimits(const ContextPtr & context)
+{
+    auto res = Context::createCopy(context);
+    res->setSetting("max_parser_depth", UInt64(0));
+    res->setSetting("max_parser_backtracks", UInt64(0));
+    return res;
+}
+
+/// Temporary views belong to their sessions and keep their definitions.
+Databases getDatabasesWithViewsToRename()
+{
+    auto databases = DatabaseCatalog::instance().getDatabases({.with_datalake_catalogs = false, .with_remote_databases = false});
+    databases.erase(DatabaseCatalog::TEMPORARY_DATABASE);
+    return databases;
+}
+
+/// Rewrites the definitions of the views and TimeSeries tables of all databases that refer to tables of a renamed
+/// database by its name. Every refusal happens in `prepare`, before anything is changed.
+class ViewDefinitionsRenaming
+{
+public:
+    ViewDefinitionsRenaming(String old_database_name_, String new_database_name_, const ContextPtr & context_)
+        : old_database_name(std::move(old_database_name_)), new_database_name(std::move(new_database_name_)), context(withoutParserLimits(context_))
+    {
+    }
+
+    /// Takes the locks and stages the new definitions. Called before the database is renamed,
+    /// with the old database name held by `getExclusiveDDLGuardForDatabase`.
+    void prepare();
+
+    /// Publishes the new definitions in memory, then persists them. Called after the database is renamed.
+    void commit();
+
+private:
+    struct View
+    {
+        DatabasePtr owner;
+        /// The name before the rename.
+        QualifiedTableName name;
+        StoragePtr table;
+        ASTPtr definition;
+    };
+
+    /// Returns the renamed copy of `definition`, or null if the rename does not change it.
+    ASTPtr rename(const ASTPtr & definition, const QualifiedTableName & name, std::set<QualifiedTableName> * tables_to_check) const;
+
+    /// Both return null if the table is gone.
+    [[nodiscard]] ASTPtr readDefinition(const IDatabase & database, const String & metadata_path) const;
+    [[nodiscard]] ASTPtr tryGetDefinition(const IDatabase & database, const String & table_name) const;
+
+    std::vector<View> scan(std::set<QualifiedTableName> & tables_to_check) const;
+    void checkDetachedTables() const;
+    void stage();
+
+    const String old_database_name;
+    const String new_database_name;
+    const ContextPtr context;
+
+    std::unique_lock<SharedMutex> new_database_guard;
+    std::map<QualifiedTableName, DDLGuardPtr> table_guards;
+    std::vector<IStorage::AlterLockHolder> alter_locks;
+    std::vector<View> views;
+};
+
+ASTPtr ViewDefinitionsRenaming::rename(
+    const ASTPtr & definition, const QualifiedTableName & name, std::set<QualifiedTableName> * tables_to_check) const
+{
+    auto renamed = definition->clone();
+    DatabaseRenamingInViewDefinition renaming(renamed, old_database_name, new_database_name, name);
+    renaming.apply(context->getGlobalContext());
+    renaming.checkTableFunctions();
+    if (getObjectDefinitionFromCreateQuery(renamed) == getObjectDefinitionFromCreateQuery(definition))
+        return nullptr;
+    if (tables_to_check)
+    {
+        auto tables = renaming.getTablesToCheck();
+        tables_to_check->insert(tables.begin(), tables.end());
+    }
+    return renamed;
+}
+
+ASTPtr ViewDefinitionsRenaming::readDefinition(const IDatabase & database, const String & metadata_path) const
+{
+    auto disk = database.getDisk();
+    try
+    {
+        return DatabaseOnDisk::parseQueryFromMetadata(
+            getLogger("InterpreterRenameQuery"), context, disk, metadata_path, /*throw_on_error=*/ false);
+    }
+    catch (const Exception & e)
+    {
+        /// A concurrent RENAME or DROP of the table removes its metadata file.
+        if (!disk->existsFile(metadata_path))
+            return nullptr;
+        /// The user may have no right to know that the table exists.
+        throw Exception(e.code(), "Cannot rename database {} to {}, because the definition of a table cannot be read",
+            backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name));
+    }
+}
+
+ASTPtr ViewDefinitionsRenaming::tryGetDefinition(const IDatabase & database, const String & table_name) const
+{
+    if (auto definition = database.tryGetCreateTableQuery(table_name, context))
+        return definition;
+    /// The database gives no definition that exceeds the parser limits of the server.
+    auto metadata_path = database.getObjectMetadataPath(table_name);
+    return metadata_path.empty() ? nullptr : readDefinition(database, metadata_path);
+}
+
+std::vector<ViewDefinitionsRenaming::View> ViewDefinitionsRenaming::scan(std::set<QualifiedTableName> & tables_to_check) const
+{
+    std::vector<View> res;
+    for (const auto & [database_name, database] : getDatabasesWithViewsToRename())
+    {
+        for (auto it = database->getTablesIterator(context); it->isValid(); it->next())
+        {
+            const auto & table = it->table();
+            if (!table || !(table->isView() || table->getName() == "TimeSeries"))
+                continue;
+
+            QualifiedTableName name{database_name, it->name()};
+            auto definition = tryGetDefinition(*database, name.table);
+            if (definition && rename(withLoadedQuery(definition, *table, context), name, &tables_to_check))
+                res.push_back({database, name, table, nullptr});
+        }
+    }
+    return res;
+}
+
+void ViewDefinitionsRenaming::checkDetachedTables() const
+{
+    auto & catalog = DatabaseCatalog::instance();
+    const auto timeout = std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
+    for (const auto & [database_name, database] : getDatabasesWithViewsToRename())
+    {
+        DatabaseDetachedTablesSnapshotIteratorPtr it;
+        try
+        {
+            it = database->getDetachedTablesIterator(context, {}, false);
+        }
+        catch (const Exception & e)
+        {
+            /// The engine has no detached tables.
+            if (e.code() == ErrorCodes::NOT_IMPLEMENTED)
+                continue;
+            throw;
+        }
+        for (; it->isValid(); it->next())
+        {
+            /// ATTACH rewrites the metadata of a detached table under its DDL guard.
+            DDLGuardPtr guard;
+            if (database_name != old_database_name && database_name != new_database_name)
+            {
+                guard = catalog.tryGetDDLGuard(database_name, it->table(), nullptr, timeout);
+                /// The database is being dropped, detached or renamed.
+                if (guard->databaseLockBusy())
+                    break;
+                /// The user may have no right to know that the table exists.
+                if (!guard->ownsTableLock())
+                    throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+                        "Cannot rename database {} to {}, because another DDL query holds a detached table, lock_acquire_timeout is {} ms",
+                        backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), timeout.count());
+            }
+
+            const auto metadata_path = it->metadataPath();
+            auto definition = metadata_path.empty() ? database->tryGetCreateTableQuery(it->table(), context)
+                                                    : readDefinition(*database, metadata_path);
+            if (!definition)
+                continue;
+
+            const auto & create = definition->as<ASTCreateQuery &>();
+            if ((create.isView() || create.is_time_series_table || BackupUtils::isInnerTable(database_name, it->table()))
+                && rename(definition, {database_name, it->table()}, nullptr))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot rename database {} to {}, because the detached table {}.{} refers to it. Attach or drop it before renaming",
+                    backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), backQuoteIfNeed(database_name), backQuoteIfNeed(it->table()));
+        }
+    }
+}
+
+void ViewDefinitionsRenaming::prepare()
+{
+    auto & catalog = DatabaseCatalog::instance();
+    const auto & settings = context->getSettingsRef();
+
+    /// Guards are keyed by name, so the new name is guarded until the end too.
+    new_database_guard = catalog.getExclusiveDDLGuardForDatabase(new_database_name);
+
+    checkDetachedTables();
+
+    /// The tables of other databases are guarded one by one, so scan again until no new table is found.
+    while (true)
+    {
+        std::set<QualifiedTableName> tables_to_check;
+        views = scan(tables_to_check);
+
+        bool guarded_new_table = false;
+        auto guard = [&](const StoragePtr & table)
+        {
+            auto name = table->getStorageID().getQualifiedName();
+            if (name.database == old_database_name || table_guards.contains(name))
+                return;
+            const Poco::Timespan & timeout = settings[Setting::lock_acquire_timeout];
+            auto table_guard = catalog.tryGetDDLGuardForStorage(table, timeout);
+            /// The user may have no right to know which tables a view uses.
+            if (!table_guard)
+                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+                    "Cannot rename database {} to {}, because another DDL query holds a view that refers to it or a table of such a view, "
+                    "lock_acquire_timeout is {} ms",
+                    backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), timeout.totalMilliseconds());
+            table_guards.emplace(name, std::move(table_guard));
+            guarded_new_table = true;
+        };
+
+        for (const auto & view : views)
+        {
+            guard(view.table);
+            for (const auto & inner_table : getAttachedInnerTables(*view.table, context))
+                guard(inner_table);
+        }
+        for (const auto & name : tables_to_check)
+            if (auto table = catalog.tryGetTable(StorageID{name.database, name.table}, context))
+                guard(table);
+
+        if (!guarded_new_table)
+            break;
+    }
+
+    checkDetachedTables();
+
+    std::sort(views.begin(), views.end(), [](const View & lhs, const View & rhs) { return lhs.name < rhs.name; });
+    for (const auto & view : views)
+        alter_locks.push_back(view.table->lockForAlter(settings[Setting::lock_acquire_timeout]));
+
+    stage();
+}
+
+void ViewDefinitionsRenaming::stage()
+{
+    std::vector<View> staged;
+    for (auto & view : views)
+    {
+        /// Read again: the scan may have read it before it was guarded.
+        auto stored = tryGetDefinition(*view.owner, view.name.table);
+        if (!stored)
+            continue;
+        auto definition = withLoadedQuery(stored->clone(), *view.table, context);
+        view.definition = rename(definition, view.name, nullptr);
+        if (!view.definition)
+            continue;
+
+        if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(view.table.get()))
+            checkTimeSeriesVersionIsSupported(*time_series);
+
+        auto metadata = view.table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+        DatabaseRenamingInViewDefinition(definition->clone(), old_database_name, new_database_name, view.name)
+            .check(metadata->getColumns(), context);
+
+        size_t max_query_size = context->getSettingsRef()[Setting::max_query_size];
+        auto renamed_stored = rename(stored, view.name, nullptr);
+        size_t statement_size = getObjectDefinitionFromCreateQuery(renamed_stored ? renamed_stored : stored).size();
+        if (max_query_size && statement_size > max_query_size)
+            throw Exception(ErrorCodes::QUERY_IS_TOO_LARGE,
+                "Cannot rename database {} to {}, because the definition of {} would exceed max_query_size ({} > {})",
+                backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), view.name.getFullName(), statement_size, max_query_size);
+
+        if (!view.owner->canAlterTableDefinition())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot rename database {} to {}, because {} refers to it and database engine {} cannot rewrite its definition. "
+                "Drop it or rewrite it before renaming",
+                backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), view.name.getFullName(), view.owner->getEngineName());
+
+        for (const auto & inner_table : getAttachedInnerTables(*view.table, context))
+        {
+            auto inner_table_name = inner_table->getStorageID().table_name;
+            auto inner_definition = tryGetDefinition(*view.owner, inner_table_name);
+            if (inner_definition && rename(inner_definition, {view.name.database, inner_table_name}, nullptr))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot rename database {} to {}, because the inner table {} of {} refers to it. Drop or rewrite it before renaming",
+                    backQuoteIfNeed(old_database_name), backQuoteIfNeed(new_database_name), backQuoteIfNeed(inner_table_name),
+                    view.name.getFullName());
+        }
+
+        staged.push_back(view);
+    }
+    views = std::move(staged);
+}
+
+void ViewDefinitionsRenaming::commit()
+{
+    for (const auto & view : views)
+        view.table->updateReferencedTables(view.definition->as<ASTCreateQuery &>(), context);
+
+    for (const auto & view : views)
+    {
+        auto modifier = [&](const ASTPtr & create_query)
+        {
+            DatabaseRenamingInViewDefinition(create_query, old_database_name, new_database_name, view.name).apply(context->getGlobalContext());
+        };
+        /// The dependencies of the definition are resolved against the database of the view, not the current one.
+        auto view_context = Context::createCopy(context);
+        view_context->setCurrentDatabase(view.owner->getDatabaseName());
+        view.owner->alterTableDefinition(view_context, view.table->getStorageID(), modifier, view.definition);
     }
 }
 
@@ -577,10 +921,14 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery & rename,
 
         catalog.assertDatabaseDoesntExist(new_name);
 
-        /// Views from the same database are checked too: their stored query keeps the old database name.
+        /// Views from the same database are checked too.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
+        ViewDefinitionsRenaming view_definitions(old_name, new_name, getContext());
+        view_definitions.prepare();
+        catalog.assertDatabaseDoesntExist(new_name);
         db->renameDatabase(getContext(), new_name);
+        view_definitions.commit();
     }
 
     return {};

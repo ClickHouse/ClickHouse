@@ -137,6 +137,13 @@ Renames databases.
 RENAME DATABASE atomic_database1 TO atomic_database2 [,...] [ON CLUSTER cluster]
 ```
 
+Since version 27.1, the stored definitions of views and `TimeSeries` tables follow the rename, in all databases of the server. The query fails and renames nothing if it finds a reference that it cannot rewrite.
+
+These keep the old name:
+
+- Other stored definitions, for example of `Distributed` and `Buffer` tables.
+- Names that an expression computes, for example `dictGet(concat('db.', 'dict'), ...)`.
+
 ## RENAME TABLE {#rename-table}
 
 Renames one or more tables.
@@ -296,7 +303,7 @@ EXCHANGE DATABASES db0 AND db1 [ON CLUSTER cluster]
 
 The query requires the same privileges as `RENAME DATABASE db0 TO db1` and `RENAME DATABASE db1 TO db0` together.
 
-Stored definitions are not rewritten, the same way as with [`RENAME DATABASE`](/reference/statements/rename#rename-database). A view that names a table as `db0.t` reads from the table that has this name after the exchange. A table that other tables or dictionaries depend on must have a table with the same name in the other database, otherwise the exchange is refused. The settings [`check_table_dependencies`](/reference/settings/session-settings/check#check_table_dependencies) and [`check_referential_table_dependencies`](/reference/settings/session-settings/check#check_referential_table_dependencies) control this check.
+Stored definitions are not rewritten, unlike the views and `TimeSeries` tables with [`RENAME DATABASE`](/reference/statements/rename#rename-database). A view that names a table as `db0.t` reads from the table that has this name after the exchange. A table that other tables or dictionaries depend on must have a table with the same name in the other database, otherwise the exchange is refused. The settings [`check_table_dependencies`](/reference/settings/session-settings/check#check_table_dependencies) and [`check_referential_table_dependencies`](/reference/settings/session-settings/check#check_referential_table_dependencies) control this check.
 
 For `Replicated` databases, run the query on every replica (for example, with `ON CLUSTER`), because the name of a database is local to a replica. The query fails on a replica that is applying the replication log of one of the databases at that moment, and can be repeated on it. A `Replicated` database or a `ReplicatedMergeTree` table whose engine arguments use the `{database}` macro cannot be exchanged. Tables that are not loaded yet because of the `lazy_load_tables` setting are loaded to check this. Detached tables are not checked.
 

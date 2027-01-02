@@ -1,0 +1,12 @@
+0
+function_v: NOT_IMPLEMENTED
+alias_v: AMBIGUOUS_IDENTIFIER
+column_v: AMBIGUOUS_IDENTIFIER
+expression_v: AMBIGUOUS_IDENTIFIER
+in_v: AMBIGUOUS_IDENTIFIER
+missing_table_v: AMBIGUOUS_IDENTIFIER
+parameter_v: AMBIGUOUS_IDENTIFIER
+subquery_v: AMBIGUOUS_IDENTIFIER
+0
+private names in the errors: 0
+1

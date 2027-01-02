@@ -1189,6 +1189,26 @@ void DatabaseOrdinary::waitDetachedTableByNameNotInUse(const String & table_name
 
 void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & table_id, const StorageInMemoryMetadata & metadata, const bool validate_new_create_query)
 {
+    auto modifier = [&](const ASTPtr & create_query)
+    {
+        applyMetadataChangesToCreateQuery(create_query, metadata, local_context, validate_new_create_query);
+    };
+    alterTableImpl(local_context, table_id, modifier, validate_new_create_query, /*loaded_definition=*/ nullptr);
+}
+
+void DatabaseOrdinary::alterTableDefinition(
+    ContextPtr local_context, const StorageID & table_id, const CreateQueryModifier & modifier, const ASTPtr & loaded_definition)
+{
+    alterTableImpl(local_context, table_id, modifier, /*validate_new_create_query=*/ true, loaded_definition);
+}
+
+void DatabaseOrdinary::alterTableImpl(
+    ContextPtr local_context,
+    const StorageID & table_id,
+    const CreateQueryModifier & modifier,
+    bool validate_new_create_query,
+    const ASTPtr & loaded_definition)
+{
     auto component_guard = Coordination::setCurrentComponent("DatabaseOrdinary::alterTable");
     auto db_disk = getDisk();
     waitDatabaseStarted();
@@ -1214,7 +1234,7 @@ void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & ta
     if (table_id.uuid != UUIDHelpers::Nil && create_query.uuid != table_id.uuid)
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Cannot alter table {}: metadata file {} has different UUID", table_id.getNameForLogs(), table_metadata_path);
 
-    applyMetadataChangesToCreateQuery(ast, metadata, local_context, validate_new_create_query);
+    modifier(ast);
 
     statement = getObjectDefinitionFromCreateQuery(ast);
 
@@ -1231,8 +1251,9 @@ void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & ta
                 max_query_size);
     }
 
-    auto ref_dependencies = getDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), ast, local_context->getCurrentDatabase());
-    auto loading_dependencies = getLoadingDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), ast);
+    const auto & definition = loaded_definition ? loaded_definition : ast;
+    auto ref_dependencies = getDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), definition, local_context->getCurrentDatabase());
+    auto loading_dependencies = getLoadingDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), definition);
     DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(table_id.getQualifiedName(), ref_dependencies.dependencies, loading_dependencies);
     writeMetadataFile(
         db_disk,
@@ -1243,7 +1264,16 @@ void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & ta
     /// The create query of the table has been just changed, we need to update dependencies too.
     DatabaseCatalog::instance().updateDependencies(table_id, ref_dependencies.dependencies, loading_dependencies, ref_dependencies.mv_from_dependency ? TableNamesSet{ref_dependencies.mv_from_dependency->getQualifiedName()} : TableNamesSet{});
 
-    commitAlterTable(table_id, table_metadata_tmp_path, table_metadata_path, statement, local_context);
+    if (loaded_definition)
+        commitAlterTableDefinition(table_id, table_metadata_tmp_path, table_metadata_path, statement, local_context);
+    else
+        commitAlterTable(table_id, table_metadata_tmp_path, table_metadata_path, statement, local_context);
+}
+
+void DatabaseOrdinary::commitAlterTableDefinition(
+    const StorageID & table_id, const String & table_metadata_tmp_path, const String & table_metadata_path, const String & statement, ContextPtr query_context)
+{
+    commitAlterTable(table_id, table_metadata_tmp_path, table_metadata_path, statement, query_context);
 }
 
 void DatabaseOrdinary::commitAlterTable(const StorageID &, const String & table_metadata_tmp_path, const String & table_metadata_path, const String & /*statement*/, ContextPtr /*query_context*/)

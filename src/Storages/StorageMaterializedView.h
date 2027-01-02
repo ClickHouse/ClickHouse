@@ -105,6 +105,8 @@ public:
 
     void renameInMemory(const StorageID & new_table_id) override;
 
+    void updateReferencedTables(const ASTCreateQuery & create, ContextPtr local_context) override;
+
     void startup() override;
     void flushAndPrepareForShutdown() override;
     bool hasBackgroundWrites() const override { return isRefreshable(); }

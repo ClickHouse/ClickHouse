@@ -337,6 +337,23 @@ def test_conflicting_name(started_cluster):
     ) == "17\n"
 
 
+def test_rename_database_keeps_configuration_dictionary(started_cluster):
+    # `test.conflicting_dictionary` is defined in the server configuration, so it does not move with the database `test`.
+    node3.query(
+        "CREATE VIEW default.config_dictionary_view AS "
+        "SELECT dictGet('test.conflicting_dictionary', 'SomeValue1', toUInt64(17)) AS x"
+    )
+    settings = {"check_table_dependencies": 0}
+    node3.query("RENAME DATABASE test TO renamed_test", settings=settings)
+    definition = node3.query("SHOW CREATE VIEW default.config_dictionary_view")
+    node3.query("RENAME DATABASE renamed_test TO test", settings=settings)
+
+    assert "test.conflicting_dictionary" in definition
+    assert "renamed_test" not in definition
+    assert node3.query("SELECT x FROM default.config_dictionary_view") == "17\n"
+    node3.query("DROP VIEW default.config_dictionary_view")
+
+
 def test_with_insert_query(started_cluster):
     try:
         node5.query(
