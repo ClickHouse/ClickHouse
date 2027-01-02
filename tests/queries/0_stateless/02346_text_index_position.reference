@@ -82,6 +82,7 @@ empty needle count	[]
 empty needle count	[]
 empty needle count	[]
 empty needle count uses no index	0
+position > 0 uses the index	1
 position > 1	[1,3]
 position > 1	[1,3]
 position > 1	[1,3]
