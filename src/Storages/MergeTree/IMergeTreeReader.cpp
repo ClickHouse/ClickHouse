@@ -39,6 +39,8 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Databases/enableAllExperimentalSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -171,6 +173,16 @@ IMergeTreeReader::IMergeTreeReader(
         if (column_and_serialization_in_part.in_place_of_dropped)
             columns_read_in_place_of_dropped.insert(column_to_read.name);
 
+        /// A missing column, or a sizes subcolumn read as the shared sizes of its `Nested` (`getStorageAndSubcolumnNameInPart`).
+        if (share_nested_offsets_setting)
+        {
+            auto nested_name = Nested::extractTableName(column.getNameInStorage());
+            if ((column_and_serialization_in_part.storage_column_missing
+                    || (column_to_read.getNameInStorage() == nested_name && isSubcolumnOffsetsOfNested(column.getNameInStorage(), column)))
+                && !tryGetNestedSizesSourcesInPart(nested_name))
+                columns_without_sizes_source.insert(column_to_read.name);
+        }
+
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions
             && (alter_conversions->isColumnDropped(column_to_read.getNameInStorage(), share_nested_offsets_setting)
@@ -231,7 +243,8 @@ IMergeTreeReader::IMergeTreeReader(
         size_t pos = 0;
         for (const auto & column : getColumns())
         {
-            size_t current_pos = pos++;
+            size_t current_pos = pos;
+            ++pos;
 
             /// Only full String and Nullable(String) columns are supported.
             if (column.isSubcolumn() || !isString(removeNullable(column.type)))
@@ -288,6 +301,31 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 const ColumnsDescription & IMergeTreeReader::getStoredColumns() const
 {
     return stored_columns_without_dropped ? *stored_columns_without_dropped : data_part_info_for_read->getColumnsDescription();
+}
+
+const NameSet * IMergeTreeReader::tryGetNestedSizesSourcesInPart(const String & nested_name)
+{
+    if (!nested_sizes_sources_in_part)
+    {
+        NameSet requested_nested_names;
+        for (const auto & column : getColumns())
+            requested_nested_names.insert(Nested::extractTableName(column.getNameInStorage()));
+
+        /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
+        auto sizes_sources = getNestedSizesSourcesInPart(
+            requested_nested_names,
+            storage_snapshot->metadata->getColumns(),
+            data_part_info_for_read->getColumnsDescription(),
+            data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get(),
+            (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
+
+        nested_sizes_sources_in_part.emplace();
+        for (auto & sizes_source : sizes_sources)
+            (*nested_sizes_sources_in_part)[Nested::extractTableName(sizes_source.name)].insert(std::move(sizes_source.name_in_part));
+    }
+
+    auto it = nested_sizes_sources_in_part->find(nested_name);
+    return it == nested_sizes_sources_in_part->end() ? nullptr : &it->second;
 }
 
 bool IMergeTreeReader::isColumnDroppedByPendingMutation(const String & name_in_part) const
@@ -411,10 +449,15 @@ void IMergeTreeReader::fillMissingColumns(
         else
         {
             NameSet partially_read_requested_columns;
+            NameSet requested_columns_without_sizes;
             auto requested_column = converted_requested_columns.begin();
             for (size_t i = 0; i < num_columns_to_read; i++, requested_column++)
+            {
                 if (partially_read_columns.contains(columns_to_read[i].name))
                     partially_read_requested_columns.insert(requested_column->name);
+                if (columns_without_sizes_source.contains(columns_to_read[i].name))
+                    requested_columns_without_sizes.insert(requested_column->name);
+            }
 
             NamesAndTypesList available_columns(columns_to_read.begin(), columns_to_read.end());
 
@@ -435,6 +478,7 @@ void IMergeTreeReader::fillMissingColumns(
                 frozen_column_names,
                 share_nested,
                 previous_step_columns,
+                requested_columns_without_sizes,
                 settings.reconcile_missing_defaults_with_shared_offsets ? &shared_offsets_of_missing_defaults : nullptr);
 
             should_evaluate_missing_defaults
@@ -484,8 +528,46 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
+ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const
+{
+    WriteBufferFromOwnString structure;
+    auto write_column = [&](const auto & column)
+    {
+        writeStringBinary(column.name, structure);
+        writeStringBinary(column.type->getName(), structure);
+    };
+
+    writeVarUInt(input.columns(), structure);
+    std::ranges::for_each(input, write_column);
+    std::ranges::for_each(requested_columns, write_column);
+
+    const String & key = structure.str();
+    auto it = missing_defaults_actions.find(key);
+    if (it != missing_defaults_actions.end())
+        return it->second;
+
+    /// The values are not passed, because constants among them would be folded into the expressions.
+    Block header = input.cloneWithoutColumns();
+    /// The analysis does not accept an empty list of columns. It drops the unused ones, so the expressions do not require the dummy.
+    if (header.empty())
+        addDummyColumnWithRowCount(header, 0);
+
+    auto context_copy = createContextForDefaultExpressions();
+    auto dag = DB::evaluateMissingDefaults(header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy);
+
+    ExpressionActionsPtr actions;
+    if (dag)
+    {
+        dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
+        actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
+    }
+
+    missing_defaults_actions.emplace(key, actions);
+    return actions;
+}
+
 void IMergeTreeReader::evaluateMissingDefaults(
-    Block additional_columns, Columns & res_columns, NameSet * columns_evaluated_from_defaults) const
+    Block additional_columns, Columns & res_columns, size_t num_rows, NameSet * columns_evaluated_from_defaults) const
 {
     try
     {
@@ -497,6 +579,27 @@ void IMergeTreeReader::evaluateMissingDefaults(
 
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
+
+        /// `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
+        const auto & combined_columns = storage_snapshot->metadata->getColumns();
+
+        /// A subcolumn with the name of an `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`) is not
+        /// that column. In the default expressions the name means the `EPHEMERAL` column, as on insert, so the subcolumn
+        /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
+        auto is_subcolumn_named_as_ephemeral = [&](const NameAndTypePair & column)
+        {
+            if (!column.isSubcolumn())
+                return false;
+            const auto * description = combined_columns.tryGet(column.name);
+            return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
+        };
+
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
+        /// column is never read, so a column with its name there is such a subcolumn.
+        /// The block may become empty, the number of rows is passed to the expressions separately.
+        for (const auto & column : combined_columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
+                additional_columns.erase(column.name);
 
         /// Columns that are materialized rather than computed from a default expression: the ones
         /// produced by earlier steps and the ones read from the part below. Only they can be used
@@ -524,6 +627,12 @@ void IMergeTreeReader::evaluateMissingDefaults(
         {
             was_missing[pos] = res_columns[pos] == nullptr;
 
+            if (res_columns[pos] && is_subcolumn_named_as_ephemeral(*it))
+            {
+                /// Already read, it is returned as is.
+                continue;
+            }
+
             if (res_columns[pos])
             {
                 /// If column is already read, request it as is.
@@ -543,25 +652,11 @@ void IMergeTreeReader::evaluateMissingDefaults(
             }
         }
 
-        auto context_copy = createContextForDefaultExpressions();
-        auto combined_columns = buildCombinedColumnsForDefaultExpressions();
-
         auto evaluate_defaults = [&](Block & block)
         {
-            auto dag = DB::evaluateMissingDefaults(
-                block,
-                full_requested_columns,
-                combined_columns,
-                context_copy);
-
-            if (dag)
-            {
-                dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-                auto actions = std::make_shared<ExpressionActions>(
-                    std::move(*dag),
-                    ExpressionActionsSettings(context_copy->getSettingsRef()));
-                actions->execute(block);
-            }
+            /// The block may have no columns to take the number of rows from, so it is passed separately.
+            if (auto actions = getMissingDefaultsActions(block, full_requested_columns))
+                actions->execute(block, num_rows);
         };
 
         const bool need_reconcile = settings.reconcile_missing_defaults_with_shared_offsets && !shared_offsets_of_missing_defaults.empty();
@@ -589,12 +684,15 @@ void IMergeTreeReader::evaluateMissingDefaults(
         /// its first value. Each round fixes at least one more column, so the loop terminates.
         if (need_reconcile)
         {
+            /// The columns of the table and the virtual columns with a default expression.
+            const auto columns_for_defaults = buildCombinedColumnsForDefaultExpressions();
+
             /// Resolves a name required by a default expression, which may be a subcolumn (`tmp.size0`,
             /// `n.b.size0`), to the longest prefix that is a column of the table.
             auto resolve_to_column = [&](const String & required_name)
             {
                 String prefix = required_name;
-                while (!combined_columns.has(prefix))
+                while (!columns_for_defaults.has(prefix))
                 {
                     auto last_dot = prefix.rfind('.');
                     if (last_dot == String::npos)
@@ -614,7 +712,7 @@ void IMergeTreeReader::evaluateMissingDefaults(
                     auto current = std::move(to_visit.back());
                     to_visit.pop_back();
 
-                    auto column_default = combined_columns.getDefault(current);
+                    auto column_default = columns_for_defaults.getDefault(current);
                     if (!column_default || !column_default->expression)
                         continue;
 
@@ -638,72 +736,6 @@ void IMergeTreeReader::evaluateMissingDefaults(
                     }
                 }
                 return false;
-            };
-
-            /// A column read from the part by this step whose stored values are computed from its
-            /// `MATERIALIZED` expression and may be computed again: the expression is deterministic
-            /// and the column is not a part of a table key.
-            /// Columns produced by earlier steps are not returned by this step, so they stay as is.
-            std::unordered_map<String, bool> recomputable_stored_columns;
-            auto is_recomputable_stored_column = [&](const String & column_name)
-            {
-                auto [cached, inserted] = recomputable_stored_columns.emplace(column_name, false);
-                if (inserted && current_step_columns.contains(column_name))
-                {
-                    const auto & storage_columns_description = storage_snapshot->metadata->getColumns();
-                    /// The merging algorithm of the table engine decides which stored columns keep their
-                    /// values; without the part there is no engine to ask, and the stored value is kept.
-                    const auto * loaded_part_info = typeid_cast<const LoadedMergeTreeDataPartInfoForReader *>(data_part_info_for_read.get());
-                    cached->second = loaded_part_info && isStoredMaterializedColumnRecomputable(
-                        column_name, storage_columns_description, *storage_snapshot->metadata,
-                        loaded_part_info->getDataPart()->storage.merging_params, context_copy);
-
-                    /// The expression is evaluated again as a whole, so every column it reads that the
-                    /// part stores must be in the block: an input that this step did not read would
-                    /// be replaced by its default and the stored value would be lost. A merge requests
-                    /// them together (see `MergeTask`); otherwise the stored value is kept.
-                    if (cached->second)
-                    {
-                        const auto all_storage_columns = storage_columns_description.getAllPhysical().getNameSet();
-                        auto column_default = storage_columns_description.getDefault(column_name);
-                        auto is_stored_in_part = [&](const String & name)
-                        {
-                            String name_in_part = name;
-                            if (alter_conversions && alter_conversions->isColumnRenamed(name))
-                                name_in_part = alter_conversions->getColumnOldName(name);
-                            return part_columns.has(name_in_part);
-                        };
-
-                        for (const auto & dependency : collectDefaultStorageDependencies(
-                                 column_default->expression, storage_columns_description, all_storage_columns))
-                        {
-                            if (dependency == column_name)
-                                continue;
-
-                            if (is_stored_in_part(dependency))
-                            {
-                                if (additional_columns.has(dependency))
-                                    continue;
-
-                                cached->second = false;
-                                break;
-                            }
-
-                            /// An input the part lacks is filled from its own default. If that default
-                            /// is non-deterministic (`r UInt64 DEFAULT rand64()`), the stored value was
-                            /// computed from a value that cannot be reproduced, and evaluating the
-                            /// expression again would replace it with a different one.
-                            if (!getNonDeterministicDefaults(
-                                     {dependency}, storage_columns_description,
-                                     [&](const String & name) { return !is_stored_in_part(name); }, context_copy).empty())
-                            {
-                                cached->second = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                return cached->second;
             };
 
             NameSet reconciled_column_names;
@@ -749,14 +781,15 @@ void IMergeTreeReader::evaluateMissingDefaults(
                     fixed_columns = std::move(changed_columns);
 
                 /// Drop the evaluated defaults computed from the values that are replaced now, so that
-                /// they are evaluated again from the reconciled values; keep all the others. So are the
-                /// stored values of a deterministic `MATERIALIZED` column read by this step (e.g. one
-                /// materialized by `ALTER TABLE ... MATERIALIZE COLUMN` from the default as is): the
-                /// new part stores the reconciled value, and the dependent must agree with it.
+                /// they are evaluated again from the reconciled values; keep all the others. The columns
+                /// read from the part, the stored values of a `MATERIALIZED` column among them, are kept
+                /// as they are: nothing proves that the current expression produced them (`MODIFY COLUMN`
+                /// replaces the expression without rewriting the data), and they already agree with the
+                /// shared offsets of the part.
                 Names columns_to_recompute;
                 for (const auto & column : additional_columns)
                 {
-                    if ((!source_column_names.contains(column.name) || is_recomputable_stored_column(column.name))
+                    if (!source_column_names.contains(column.name)
                         && !reconciled_column_names.contains(column.name)
                         && !fixed_columns.contains(column.name) && depends_on_any(column.name, fixed_columns))
                         columns_to_recompute.push_back(column.name);
@@ -778,7 +811,11 @@ void IMergeTreeReader::evaluateMissingDefaults(
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (additional_columns.has(it->name))
+            bool named_as_ephemeral = is_subcolumn_named_as_ephemeral(*it);
+            if (named_as_ephemeral && res_columns[pos])
+                continue;
+
+            if (!named_as_ephemeral && additional_columns.has(it->name))
             {
                 auto column = additional_columns.getByName(it->name).column;
 
@@ -973,6 +1010,10 @@ bool IMergeTreeReader::isNameOfNestedOffsetsTaken(const String & nested_name, co
 
 String IMergeTreeReader::getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const
 {
+    /// The columns of a `Nested` share the cache of its sizes, which such a column must not take.
+    if (!columns_without_sizes_source.empty() && columns_without_sizes_source.contains(column_in_part.name))
+        return column_in_part.name;
+
     if (column_in_part.isSubcolumn())
     {
         auto name_in_storage = column_in_part.getNameInStorage();
@@ -1225,8 +1266,10 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     if (!column_in_part)
     {
-        const bool in_place_of_dropped = stored_columns_without_dropped
-            && isColumnDroppedByPendingMutation(nested_leaf_in_part ? *nested_leaf_in_part : name_pair.first);
+        const auto & storage_name_in_part = nested_leaf_in_part ? *nested_leaf_in_part : name_pair.first;
+        const bool in_place_of_dropped = stored_columns_without_dropped && isColumnDroppedByPendingMutation(storage_name_in_part);
+        /// A subcolumn that a stored column lacks still reads the streams of that column, its sizes too.
+        const bool storage_column_missing = !getStoredColumns().hasPhysical(storage_name_in_part);
 
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
@@ -1237,7 +1280,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             if (parent_in_part && !isNested(parent_in_part->type))
             {
                 NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
-                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped};
+                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped, storage_column_missing};
             }
         }
 
@@ -1305,7 +1348,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped, storage_column_missing};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
@@ -1642,7 +1685,7 @@ void IMergeTreeReader::updateReadRequestMap(MarkRangesPtr request_map)
 }
 
 std::optional<IMergeTreeReader::ColumnForOffsets>
-IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) const
+IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column)
 {
     if (!(*storage_settings)[MergeTreeSetting::share_nested_offsets])
         return std::nullopt;
@@ -1664,6 +1707,10 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
     };
 
     auto required_name_in_storage = Nested::extractTableName(required_column.getNameInStorage());
+    const auto * sizes_sources = tryGetNestedSizesSourcesInPart(required_name_in_storage);
+    if (!sizes_sources)
+        return std::nullopt;
+
     auto required_offsets_streams = get_offsets_streams(getSerializationInPart(required_column), required_name_in_storage);
 
     size_t max_matched_streams = 0;
@@ -1674,7 +1721,7 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
     for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
-        if (name_in_storage != required_name_in_storage)
+        if (name_in_storage != required_name_in_storage || !sizes_sources->contains(part_column.name))
             continue;
 
         auto serialization = data_part_info_for_read->getSerialization(part_column);

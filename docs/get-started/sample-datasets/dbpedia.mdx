@@ -10,6 +10,8 @@ The [dbpedia dataset](https://huggingface.co/datasets/Qdrant/dbpedia-entities-op
 
 The dataset is an excellent starter dataset to understand vector embeddings, vector similarity search and Generative AI. We use this dataset to demonstrate [approximate nearest neighbor search](/reference/engines/table-engines/mergetree-family/annindexes) in ClickHouse and a simple but powerful Q&A application.
 
+For a smaller exercise, [compare exact and quantized search on the first DBpedia file](/guides/use-cases/ai-ml/vector-search#example). You can also explore text embeddings in the [Embeddings Explorer](https://embeddings.info/) and learn how to measure search accuracy in the presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/).
+
 ## Dataset details {#dataset-details}
 
 The dataset contains 26 `Parquet` files located on [huggingface.co](https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/). The files are named `0.parquet`, `1.parquet`, ..., `25.parquet`. To view some example rows of the dataset, please visit this [Hugging Face page](https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M).
@@ -141,16 +143,16 @@ Building and saving the index could take a few minutes depending on number of CP
 
 _Approximate Nearest Neighbours_ or ANN refers to group of techniques (e.g., special data structures like graphs and random forests) which compute results much faster than exact vector search. The result accuracy is typically "good enough" for practical use. Many approximate techniques provide parameters to tune the trade-off between the result accuracy and the search time.
 
-Once the vector similarity index has been built, vector search queries will automatically use the index:
+The `datasets.dbpedia` table on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) already has a vector similarity index. To try the index you just built, replace both occurrences of `datasets.dbpedia` with `dbpedia`.
 
 ```sql title="Query"
 SELECT
     id,
     title
-FROM dbpedia
+FROM datasets.dbpedia
 ORDER BY cosineDistance(vector, (
         SELECT vector
-        FROM dbpedia
+        FROM datasets.dbpedia
         WHERE id = '<dbpedia:Glacier_Express>'
     )) ASC
 LIMIT 20

@@ -59,6 +59,9 @@ public:
     static void visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements);
     static void visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget);
 
+    static ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & context);
+    static ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings_ast, const ContextPtr & context);
+
 private:
     static void visit(ASTPtr & ast, const Data & data);
     static void visit(ASTSelectQuery & ast, const Data & data);

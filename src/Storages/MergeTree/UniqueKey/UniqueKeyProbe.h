@@ -26,12 +26,12 @@ enum class UniqueKeyProbeImplementation : uint8_t;
 
 /// UNIQUE KEY — write-path probe interface.
 ///
-/// The probe answers, for a batch of keys: "does this key already live in this
-/// partition, and if so, where?" The caller (the sink) supplies an active-parts
-/// snapshot that must stay stable for the duration of the call.
+/// The probe answers, for a batch of keys: "does this key already live in the
+/// given parts, and if so, where?" The caller (the sink) supplies the parts,
+/// which can be merged away during the call.
 ///
-/// Three outcomes per key, keyed by "newest-first among active parts":
-///   `NOT_FOUND`       — no active part contains the key (caller inserts fresh).
+/// Three outcomes per key, keyed by "newest-first among the given parts":
+///   `NOT_FOUND`       — none of the given parts contains the key.
 ///   `FOUND_LIVE`      — a part has the key with a live bitmap bit; `part` /
 ///                       `row_number` point to the newest such row.
 ///   `FOUND_ALL_DEAD`  — the key exists but every occurrence is bitmap-dead.

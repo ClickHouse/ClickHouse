@@ -41,6 +41,7 @@ QueryTreeNodePtr resolveMissingDefaults(
 
 /// Create actions which adds missing defaults to block according to required_columns using columns description
 /// or substitute NULL into DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
+/// A missing member of a `Nested` structure in `nested_sizes_sources` takes the sizes from its source.
 /// Return nullptr if no actions required.
 std::optional<ActionsDAG> evaluateMissingDefaults(
     const Block & header,
@@ -48,7 +49,23 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     const ColumnsDescription & columns,
     ContextPtr context,
     bool save_unneeded_columns = true,
-    bool null_as_default = false);
+    bool null_as_default = false,
+    const NameToNameMap & nested_sizes_sources = {});
+
+/// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
+/// `available_columns`, whose defaults are inlined into the evaluation.
+NameSet getColumnsReadByDefault(
+    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns);
+
+/// For each `Nested` structure with no member in `block`, the member of `required_columns` with a `DEFAULT` or
+/// `MATERIALIZED` expression whose array sizes its members without a default take. The source must not read the
+/// missing members without a default, also through the default of a column in `block` that `null_as_default` evaluates.
+/// A structure that any default reads as a whole gets no source.
+NameToNameMap getNestedSizesSources(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
+
+/// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
@@ -66,6 +83,8 @@ NameSet getNonDeterministicDefaults(
     const std::function<bool(const String &)> & is_filled_from_default_in_some_part,
     ContextPtr context);
 
+/// The arrays of `columns_without_sizes` take no sizes from the other arrays of the block.
+///
 /// If `shared_offsets_of_missing_defaults` is passed, then for every requested column that is
 /// missing from the part but deferred to `evaluateMissingDefaults` because it has a default
 /// expression, the array offsets the part already stores for it (the shared offsets of a `Nested`
@@ -82,6 +101,7 @@ void fillMissingColumns(
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
     const NameSet & additional_available_columns = {},
+    const NameSet & columns_without_sizes = {},
     std::unordered_map<String, Columns> * shared_offsets_of_missing_defaults = nullptr);
 
 /// Reconcile a column evaluated from its default expression with the array sizes the data part

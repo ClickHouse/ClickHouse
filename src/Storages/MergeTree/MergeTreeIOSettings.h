@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <Compression/ICompressionCodec.h>
+#include <Core/Defines.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
@@ -91,6 +92,8 @@ struct MergeTreeReaderSettings
     UInt64 query_condition_cache_settings_salt = 0;
     bool enable_columns_cache_reads = false;
     bool enable_columns_cache_writes = false;
+    /// See `ColumnsCache::claimFills`.
+    bool columns_cache_wait_for_concurrent_fills = false;
     /// Identity of the schema the read runs with: a hash of the column list of the metadata
     /// snapshot of the query, computed once per read pool. It is part of every columns cache
     /// key, so that data deserialized under one schema can never be served to a read that
@@ -128,6 +131,8 @@ struct MergeTreeReaderSettings
     bool use_prefixes_deserialization_thread_pool = false;
     bool prefetch_json_shared_data_substreams = true;
     bool secondary_indices_enable_bulk_filtering = true;
+    /// The number of skip index granules that the bulk filtering path reads and evaluates at once.
+    UInt64 bulk_filtering_chunk_size = DEFAULT_BLOCK_SIZE;
     UInt64 merge_tree_min_bytes_for_seek = 0;
     UInt64 merge_tree_min_rows_for_seek = 0;
     UInt64 merge_tree_coarse_index_granularity = 8;
@@ -248,6 +253,7 @@ struct MergeTreeWriterSettings
     /// Null means no coordination is requested.
     StreamBaseManifestPtr stream_base_manifest;
     bool use_adaptive_write_buffer_for_dynamic_subcolumns{};
+    bool use_adaptive_write_buffer_for_skip_indexes{};
     size_t min_columns_to_activate_adaptive_write_buffer{};
     size_t adaptive_write_buffer_initial_size{};
     float max_memory_ratio_to_activate_adaptive_write_buffer{};
@@ -255,6 +261,9 @@ struct MergeTreeWriterSettings
     bool compress_per_substream_in_compact_parts{};
     bool apply_adaptive_codec = false;
     UInt64 adaptive_codec_selection_period = 1;
+    /// A patch or a projection part keeps only the generic and encryption codecs declared for the values of a column.
+    bool only_generic_codecs = false;
+    bool is_patch_part = false;
 };
 
 /// Write settings for a part produced by a merge or a mutation.
