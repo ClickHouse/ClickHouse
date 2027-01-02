@@ -1,3 +1,4 @@
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <Processors/NegativeLimitTransform.h>
 #include <Processors/Port.h>
@@ -233,15 +234,17 @@ bool NegativeLimitTransform::sortKeysEqual(const Chunk & lhs, UInt64 lhs_row, co
         const size_t pos = sort_column_positions[i];
         const auto & desc = description[i];
         const auto & lhs_col = *lhs_cols[pos];
-        const auto & rhs_col = *rhs_cols[pos];
+
+        /// The chunks can hold the key in different representations, and a full column compares only with a full one.
+        const auto rhs_key = removeSpecialRepresentations(rhs_cols[pos]->cut(rhs_row, 1));
 
         /// Compare ties using the same collation as ORDER BY, otherwise rows that are equal
         /// according to the collation would be treated as distinct and the tie run would be cut short.
         int res = 0;
         if (desc.collator && lhs_col.isCollationSupported())
-            res = lhs_col.compareAtWithCollation(lhs_row, rhs_row, rhs_col, desc.nulls_direction, *desc.collator);
+            res = lhs_col.compareAtWithCollation(lhs_row, 0, *rhs_key, desc.nulls_direction, *desc.collator);
         else
-            res = lhs_col.compareAt(lhs_row, rhs_row, rhs_col, desc.nulls_direction);
+            res = lhs_col.compareAt(lhs_row, 0, *rhs_key, desc.nulls_direction);
 
         if (res != 0)
             return false;
