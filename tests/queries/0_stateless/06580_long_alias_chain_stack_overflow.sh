@@ -7,11 +7,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The thread fuzzer makes the analysis of long queries too slow.
 unset "${!THREAD_FUZZER_@}"
 
-# WITH <first> AS f0, f0 AS f1, f1 AS f2, ... SELECT f<length><suffix>
+# WITH <first> AS f0, f0 AS f1, f1 AS f2, ... SELECT <select>
 function alias_chain()
 {
-    local first=$1 length=$2 suffix=$3
-    echo "WITH ${first} AS f0$(seq 1 "${length}" | awk '{ printf ", f%d AS f%d", $1 - 1, $1 }') SELECT f${length}${suffix}"
+    local first=$1 length=$2 select=$3
+    echo "WITH ${first} AS f0$(seq 1 "${length}" | awk '{ printf ", f%d AS f%d", $1 - 1, $1 }') SELECT ${select}"
 }
 
 # A long chain is rejected with TOO_DEEP_RECURSION instead of overflowing the stack.
@@ -30,9 +30,12 @@ function check_long_chain()
     fi
 }
 
-check_long_chain '1' 5000 ''
-check_long_chain 'x -> 1' 5000 '(0)'
+check_long_chain '1' 5000 'f5000'
+check_long_chain 'x -> 1' 5000 'f5000(0)'
+# `if` and `multiIf` ignore the exception of an argument that is not chosen, but not this one. Otherwise the next use of the alias would read the column.
+check_long_chain '1' 5000 'if(1, 1, f5000), f5000 FROM (SELECT 42 AS f5000)'
+check_long_chain '1' 5000 'multiIf(1, 1, f5000), f5000 FROM (SELECT 42 AS f5000)'
 
 # A short one still works.
-alias_chain '1' 20 '' | ${CLICKHOUSE_LOCAL}
-alias_chain 'x -> x + 1' 20 '(1)' | ${CLICKHOUSE_LOCAL}
+alias_chain '1' 20 'f20' | ${CLICKHOUSE_LOCAL}
+alias_chain 'x -> x + 1' 20 'f20(1)' | ${CLICKHOUSE_LOCAL}
