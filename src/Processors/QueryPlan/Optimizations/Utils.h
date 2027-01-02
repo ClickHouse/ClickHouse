@@ -71,6 +71,10 @@ bool isPassthroughActions(const ActionsDAG & actions_dag);
 namespace QueryPlanOptimizations
 {
 
+/// Whether another node of `dag` has the result name of `node`. The reader and the PREWHERE read steps find columns by
+/// name, so another node under the same name would be taken for this one.
+[[nodiscard]] bool hasResultNameClash(const ActionsDAG & dag, const ActionsDAG::Node * node);
+
 enum class FilterResult
 {
     UNKNOWN,

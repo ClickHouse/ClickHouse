@@ -762,6 +762,14 @@ bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & s
     return isUniqueByColumns(side_node, std::move(key_columns));
 }
 
+bool hasResultNameClash(const ActionsDAG & dag, const ActionsDAG::Node * node)
+{
+    for (const auto & other : dag.getNodes())
+        if (&other != node && other.result_name == node->result_name)
+            return true;
+    return false;
+}
+
 bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel)
 {
     for (size_t peeled = 0; peeled < max_peel; ++peeled)

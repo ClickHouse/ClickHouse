@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/CacheBase.h>
+#include <Core/Block_fwd.h>
 
 namespace DB
 {
@@ -43,6 +44,28 @@ struct HashJoinStatsCollectingParams
     StatsCollectingParams match;
 };
 
+namespace MultiPassTopKImpl
+{
+struct TopKMemo;
+}
+
+/// Candidate keys vary in size. Evict them independently of the fixed-size aggregation statistics.
+struct TopKCandidateEntry
+{
+    /// Copies the candidate keys into server-owned columns if the entry fits in the cache.
+    [[nodiscard]] static std::optional<TopKCandidateEntry> tryCreate(const Block & keys, bool learned, size_t max_weight);
+
+    [[nodiscard]] bool shouldBeUpdated(const TopKCandidateEntry &) const { return true; }
+    [[nodiscard]] std::string dump() const;
+    [[nodiscard]] size_t weight() const;
+
+    ConstBlockPtr keys;
+
+    /// These keys came from the full aggregation or its fallback. If they need another fallback,
+    /// subsequent runs use the ordinary aggregation.
+    bool learned = false;
+};
+
 struct AggregationEntry
 {
     [[nodiscard]] bool shouldBeUpdated(const AggregationEntry & new_entry) const
@@ -51,7 +74,8 @@ struct AggregationEntry
             || median_size < new_entry.median_size || new_entry.sum_of_sizes_with_empty_string < sum_of_sizes_with_empty_string / 2
             || sum_of_sizes_with_empty_string < new_entry.sum_of_sizes_with_empty_string
             || new_entry.adaptive_several_producers_staging_repeat_dominated != adaptive_several_producers_staging_repeat_dominated
-            || new_entry.adaptive_lone_producer_staging_repeat_dominated != adaptive_lone_producer_staging_repeat_dominated;
+            || new_entry.adaptive_lone_producer_staging_repeat_dominated != adaptive_lone_producer_staging_repeat_dominated
+            || new_entry.top_k != top_k;
     }
 
     [[nodiscard]] std::string dump() const
@@ -105,6 +129,9 @@ struct AggregationEntry
     /// thaws and marks only its one-producer runs, and its later runs with 16 threads still freeze.
     bool adaptive_several_producers_staging_repeat_dominated = false;
     bool adaptive_lone_producer_staging_repeat_dominated = false;
+
+    /// Stores the decision even when candidate caching is disabled.
+    std::shared_ptr<MultiPassTopKImpl::TopKMemo> top_k{};
 };
 
 struct HashJoinEntry
@@ -193,7 +220,18 @@ template <typename Entry>
 class HashTablesStatistics
 {
 public:
-    using Cache = DB::CacheBase<UInt64, Entry>;
+    struct Weight
+    {
+        size_t operator()(const Entry & entry) const
+        {
+            if constexpr (requires { entry.weight(); })
+                return entry.weight();
+            else
+                return 1;
+        }
+    };
+
+    using Cache = DB::CacheBase<UInt64, Entry, std::hash<UInt64>, Weight>;
     using CachePtr = std::shared_ptr<Cache>;
     using Params = StatsCollectingParams;
 
@@ -202,6 +240,9 @@ public:
 
     /// Collection and use of the statistics should be enabled. An entry with `merge` is merged into the stored one, under one lock.
     void update(const Entry & new_entry, const Params & params);
+
+    /// The largest entry the cache can hold, in the units of `Weight`. A disabled cache holds none.
+    [[nodiscard]] size_t maxEntryWeight(const Params & params);
 
     std::optional<DB::HashTablesCacheStatistics> getCacheStats() const;
 

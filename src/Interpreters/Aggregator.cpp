@@ -699,10 +699,8 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
           CurrentMetrics::AggregatorThreadsScheduled,
           params.settings.max_threads))
 {
-    /// The execute path measures memory usage via a dedicated Thread-level tracker created under the
-    /// current query tracker.
-    // The merge path can't use this because it recieves pre-allocated state that can not be covered by
-    // the memory tracker, so it falls back to the delta in query memory.
+    /// The execute path tracks the memory of its own tables, including the keys it seeds by merging.
+    /// A merge-only step receives preallocated states, so it measures the change in query memory.
     memory_usage_before_aggregation = getCurrentQueryMemoryUsage();
     if (!params.only_merge)
         memory_tracker = tryCreateMemoryTrackerUnderCurrentQuery();
@@ -7002,9 +7000,11 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
         /// hundreds of milliseconds on machines with many cores, dominating short aggregation
         /// queries whose states crossed `group_by_two_level_threshold_bytes` mid-scan
         /// (https://github.com/ClickHouse/ClickHouse/issues/114640).
-        /// `convertToTwoLevel` keeps both hash tables alive while copying. Restrict the parallel
-        /// path to small hash tables and use a small fixed worker limit. This bounds the
-        /// additional copy memory independently of the number of query threads.
+        /// `convertToTwoLevel` keeps both hash tables alive while copying, so the parallel path is
+        /// restricted to small hash tables: the additional copy memory is at most a small table per
+        /// worker. The cost of a conversion is mostly the allocation of its 256 bucket tables, so it
+        /// takes as many workers as the query has threads: on many cores, the variants of the threads
+        /// that never grew past a small table are many.
         constexpr size_t max_rows_for_parallel_two_level_conversion = 1 << 14;
         const bool are_all_variants_small = std::ranges::all_of(
             variants_to_convert,
@@ -7012,7 +7012,6 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
         if (variants_to_convert.size() > 1 && params.settings.max_threads > 1 && are_all_variants_small)
         {
-            constexpr size_t max_parallel_two_level_conversions = 4;
             std::atomic<size_t> next_variant_to_convert = 0;
             auto converter = [&variants_to_convert, &next_variant_to_convert]()
             {
@@ -7026,7 +7025,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
             };
 
             ThreadPoolCallbackRunnerLocal<void> runner(*thread_pool, ThreadName::AGGREGATOR_POOL);
-            const size_t threads = std::min({params.settings.max_threads, variants_to_convert.size(), max_parallel_two_level_conversions});
+            const size_t threads = std::min(params.settings.max_threads, variants_to_convert.size());
             /// Reserve the tracking slots before scheduling: otherwise `enqueueAndKeepTrack` could throw after the pool
             /// has accepted a job, and nothing would wait for that job while it uses `converter` by reference.
             runner.reserve(threads - 1);
@@ -7396,6 +7395,14 @@ bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_over
     /// `result` will destroy the states of aggregate functions in the destructor
     result.aggregator = this;
 
+    /// Charge a fresh seed to the same tracker as the rows added in `executeOnBlock`. Otherwise
+    /// read buffers can trigger conversion of a small table to two levels. A rebuild replaces
+    /// states already charged to the table's tracker, so it must not charge them again.
+    std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
+    MemoryTracker * aggregator_tracker = nullptr;
+    if (result.kept_keys_rebuild_in_progress && !result.memory_tracker)
+        aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
+
     /// How to perform the aggregation?
     if (result.empty())
     {
@@ -7435,8 +7442,9 @@ bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_over
     size_t result_size = result.sizeWithoutOverflowRow();
     Int64 current_memory_usage = getCurrentQueryMemoryUsage();
 
-    /// Here all the results in the sum are taken into account, from different threads.
-    auto result_size_bytes = current_memory_usage - memory_usage_before_aggregation;
+    const Int64 result_size_bytes = aggregator_tracker && params.settings.use_aggregation_memory_tracker
+        ? aggregator_tracker->get()
+        : current_memory_usage - memory_usage_before_aggregation;
 
     bool worth_convert_to_two_level
         = params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));

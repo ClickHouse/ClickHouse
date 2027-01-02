@@ -1252,6 +1252,15 @@ void optimizeTreeSecondPass(
     /// After every pass that merges, splits or moves expression steps.
     disableCompilationOverAtMostOneRow(root);
 
+    /// Runs after the passes above: the aggregation copies its input as they left it. The copy does not serialize, and
+    /// the multi-pass top-K aggregation reads the table locally in every pass. The pass below only marks remote reads,
+    /// which the strategy never copies.
+    if (optimization_settings.adaptive_aggregator_top_k && !optimization_settings.make_distributed_plan
+        && !optimization_settings.serialize_query_plan)
+    {
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { tryEnableMultiPassTopKAggregation(frame_node); });
+    }
+
     /// Last: it reads the final consumers of every remote read.
     allowReadingShardsFromSeveralReplicas(root);
 }

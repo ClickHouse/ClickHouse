@@ -5890,6 +5890,8 @@ Enables the adaptive `GROUP BY` algorithm: every thread aggregates into its loca
 If the frequent keys change during the scan, a thread can start a new local hash table.
 
 The settings `max_bytes_before_external_group_by` and `max_bytes_ratio_before_external_group_by` control when the adaptive aggregator spills staged records and local hash tables to disk.
+
+For `GROUP BY ... ORDER BY <aggregate> DESC LIMIT n`, the adaptive aggregator can aggregate only the groups that may enter the top (see [adaptive_aggregator_top_k](#adaptive_aggregator_top_k)).
 )", 0, \
         {"26.8", false, true, "New setting to enable adaptive `GROUP BY` aggregation that freezes each thread's local hash table once it reaches `adaptive_aggregator_freeze_threshold` keys, so frequent keys keep aggregating in the small local tables while rare keys are routed by their hash into per-bucket backlogs and aggregated exactly once, inside the bucket-parallel merge; this stores and processes rare keys once instead of once per thread."}) \
     DECLARE(UInt64, adaptive_aggregator_freeze_threshold, 16384, R"(
@@ -5911,6 +5913,40 @@ Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of 
 )", 0, adaptive_aggregator_combine_arg_min_max, \
         {"27.1", true, true, "Renamed from `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it, because the setting also combines the rows of other aggregate functions that do not need them on their own, as with any, count, or uniq of repeated values."}, \
         {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column. At the time the setting was named `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it."}) \
+    DECLARE(Bool, adaptive_aggregator_top_k, true, R"(
+Enables the multi-pass top-K strategy of the adaptive aggregator (see [enable_adaptive_aggregator](#enable_adaptive_aggregator)) for `GROUP BY ... ORDER BY <aggregate> DESC LIMIT n` over a `MergeTree` table, where the aggregate is `count`, `uniqExact` or `uniqExactIf`.
+
+Each pass must assign a row to the same group and apply the same filters. If an expression evaluated before aggregation calls `dictGet` or `joinGet`, the query uses ordinary aggregation because the lookup can change between passes.
+
+The strategy collects the results of all candidate groups together. Other aggregates in the query must also be counts of the kinds above, or return a number and accept an empty group, such as `sum` or `avg`. Queries with `groupArray` or `mannWhitneyUTest`, for example, use ordinary aggregation.
+
+The ordinary aggregation builds a state for every key, although the query returns only the top `n`. The strategy instead finds the keys that may enter the top, aggregates only their rows, and checks that no other key can enter the top. The result is always exact.
+
+To find these keys, the strategy first aggregates a sample of the table. It then reads the table again and aggregates only the rows of the keys that stand out in the sample. When the check fails, one more pass aggregates the keys it could not rule out.
+
+The strategy needs `_part_index` and `_part_granule_offset` to identify the sampled granules. If a column or alias in the input conflicts with either name, the query uses ordinary aggregation.
+
+Wide keys can make even a small sample expensive. If the input to the sample aggregation exceeds a quarter of the memory available when sampling starts, or the sampled groups would retain more than 32 MiB, the query discards the sample and runs ordinary aggregation.
+
+The sample does not always show the top, for example when the rows of each key value are stored together, as in a table sorted by one of the keys. When the query groups by several keys and one of them is an integer column of the table, the strategy then bounds the groups by that column instead. A group never has more rows than its value of that column. So the strategy first makes a quick pass that reads that column over the whole table, to bound how many rows each of its values has. It then aggregates all the keys, but only for the rows of the values that may have enough rows to hold a group of the top.
+
+For remote data that the filesystem cache cannot keep, the first run uses the ordinary aggregation. If candidate caching is enabled, it remembers the top keys. A later run can prove them in one read. If that proof fails, the query reads the remaining groups and subsequent runs use the ordinary aggregation again.
+
+Reading the table again can cost less than aggregating many distinct keys, so the strategy pays off for queries with many keys. It applies only to reads of at least 1024 granules, and when the sample shows that it would not pay off, the query runs the ordinary aggregation.
+
+The strategy may read the table up to four times, so it applies only when the limits of the query allow that. For example, [max_rows_to_read](#max_rows_to_read) must be at least four times the rows that the query reads. A read limit with the `break` overflow mode keeps the ordinary aggregation because it would cut a pass short.
+
+A pass that learns candidate keys can sort more groups than the final `LIMIT` needs. The query uses ordinary aggregation if [max_bytes_to_sort](#max_bytes_to_sort) is set or if [max_rows_to_sort](#max_rows_to_sort) is set below the number of rows selected for reading.
+
+With [collect_hash_table_stats_during_aggregation](#collect_hash_table_stats_during_aggregation), the next runs of the same query start from what an earlier run found and skip the sample (see also [adaptive_aggregator_top_k_cache_candidates](#adaptive_aggregator_top_k_cache_candidates)).
+
+Takes effect only with [query_plan_enable_optimizations](#query_plan_enable_optimizations).
+)", 0, \
+        {"27.1", false, true, "New setting to enable the multi-pass top-K strategy of the adaptive aggregator, which aggregates only the rows of the keys that may enter a top-K by `count` or `uniqExact`."}) \
+    DECLARE(Bool, adaptive_aggregator_top_k_cache_candidates, true, R"(
+Lets the next runs of a query that uses the multi-pass top-K strategy (see [adaptive_aggregator_top_k](#adaptive_aggregator_top_k)) reuse the candidate keys that an earlier run found, instead of sampling the table again. Every run still checks its own result, so the setting changes only the speed. Requires [collect_hash_table_stats_during_aggregation](#collect_hash_table_stats_during_aggregation), which identifies the repeated runs of a query.
+)", 0, \
+        {"27.1", false, true, "New setting to keep the candidate keys of the multi-pass top-K strategy of the adaptive aggregator for the next runs of a query."}) \
     DECLARE(Bool, read_in_order_use_buffering, true, R"(
 Use buffering before merging while reading in order of primary key. It increases the parallelism of query execution
 )", 0, \

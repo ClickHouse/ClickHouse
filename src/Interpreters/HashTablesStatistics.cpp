@@ -1,10 +1,58 @@
 #include <Interpreters/HashTablesStatistics.h>
 
-#include <Poco/Logger.h>
+#include <Columns/IColumn.h>
+#include <Core/Block.h>
+#include <DataTypes/IDataType.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/logger_useful.h>
+#include <base/unit.h>
+#include <Poco/Logger.h>
+
+#include <algorithm>
+#include <limits>
+
+namespace CurrentMetrics
+{
+    extern const Metric HashTableStatsTopKCandidateBytes;
+}
 
 namespace DB
 {
+
+std::optional<TopKCandidateEntry> TopKCandidateEntry::tryCreate(const Block & keys, bool learned, size_t max_weight)
+{
+    /// Skip a large copy that cannot fit. The new columns may reserve extra space, so check their
+    /// actual weight too before an oversized entry can evict other queries' candidates.
+    if (sizeof(TopKCandidateEntry) + keys.bytes() > max_weight)
+        return {};
+
+    /// A range insertion can share a dictionary with the query. Copy the keys into fresh columns
+    /// while charging their storage to the server, which also owns their final release.
+    ServerOwnedMemoryScope scope;
+    auto copy = makeServerOwned<Block>();
+    for (const auto & key : keys)
+    {
+        auto column = key.type->createColumn();
+        for (size_t i = 0; i < key.column->size(); ++i)
+            column->insertFrom(*key.column, i);
+        copy->insert({std::move(column), key.type, key.name});
+    }
+
+    TopKCandidateEntry entry{std::move(copy), learned};
+    if (entry.weight() > max_weight)
+        return {};
+    return entry;
+}
+
+std::string TopKCandidateEntry::dump() const
+{
+    return fmt::format("candidates={}, bytes={}, learned={}", keys->rows(), weight(), learned);
+}
+
+size_t TopKCandidateEntry::weight() const
+{
+    return sizeof(TopKCandidateEntry) + keys->allocatedBytes();
+}
 
 namespace ErrorCodes
 {
@@ -45,7 +93,7 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
     // We'll maintain the maximum among all the observed values until another prediction is much lower (that should indicate some change)
     if (!hint || hint->shouldBeUpdated(new_entry))
     {
-        auto entry = std::make_shared<Entry>(new_entry);
+        auto entry = makeServerOwned<Entry>(new_entry);
         if constexpr (requires { hint->merge(new_entry); })
         {
             if (hint)
@@ -54,6 +102,13 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
         LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, entry->dump());
         cache->set(params.key, entry);
     }
+}
+
+template <typename Entry>
+size_t HashTablesStatistics<Entry>::maxEntryWeight(const Params & params)
+{
+    const auto cache = getHashTableStatsCache(params);
+    return cache ? cache->maxSizeInBytes() : 0;
 }
 
 template <typename Entry>
@@ -85,8 +140,18 @@ HashTablesStatistics<Entry>::CachePtr HashTablesStatistics<Entry>::getHashTableS
         if (params.max_entries_for_hash_table_stats == 0)
             return nullptr;
 
-        /// Each entry weighs 1, so the capacity is a number of entries.
-        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
+        const size_t capacity = params.max_entries_for_hash_table_stats;
+        if constexpr (std::is_same_v<Entry, TopKCandidateEntry>)
+        {
+            /// Budget a thousand 64-bit keys per entry on average. A longer list or wider keys
+            /// can use the space of several short lists, subject to the same entry limit.
+            constexpr size_t bytes_per_entry = 8_KiB;
+            const size_t bytes = std::min(capacity, std::numeric_limits<size_t>::max() / bytes_per_entry) * bytes_per_entry;
+            hash_table_stats = makeServerOwned<Cache>(CurrentMetrics::HashTableStatsTopKCandidateBytes, CurrentMetrics::end(), bytes, capacity);
+        }
+        else
+            hash_table_stats = makeServerOwned<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), capacity);
+        hash_table_stats->markServerOwned();
     }
     return hash_table_stats;
 }
@@ -94,30 +159,20 @@ HashTablesStatistics<Entry>::CachePtr HashTablesStatistics<Entry>::getHashTableS
 std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics()
 {
     HashTablesCacheStatistics res{};
-    if (auto aggr_stats = getHashTablesStatistics<AggregationEntry>().getCacheStats())
+    auto add = [&](const std::optional<HashTablesCacheStatistics> & stats)
     {
-        res.entries += aggr_stats->entries;
-        res.hits += aggr_stats->hits;
-        res.misses += aggr_stats->misses;
-    }
-    if (auto hash_join_stats = getHashTablesStatistics<HashJoinEntry>().getCacheStats())
-    {
-        res.entries += hash_join_stats->entries;
-        res.hits += hash_join_stats->hits;
-        res.misses += hash_join_stats->misses;
-    }
-    if (auto hash_join_match_stats = getHashTablesStatistics<HashJoinMatchEntry>().getCacheStats())
-    {
-        res.entries += hash_join_match_stats->entries;
-        res.hits += hash_join_match_stats->hits;
-        res.misses += hash_join_match_stats->misses;
-    }
-    if (auto radix_uniq_exact_stats = getHashTablesStatistics<RadixUniqExactEntry>().getCacheStats())
-    {
-        res.entries += radix_uniq_exact_stats->entries;
-        res.hits += radix_uniq_exact_stats->hits;
-        res.misses += radix_uniq_exact_stats->misses;
-    }
+        if (stats)
+        {
+            res.entries += stats->entries;
+            res.hits += stats->hits;
+            res.misses += stats->misses;
+        }
+    };
+    add(getHashTablesStatistics<AggregationEntry>().getCacheStats());
+    add(getHashTablesStatistics<TopKCandidateEntry>().getCacheStats());
+    add(getHashTablesStatistics<HashJoinEntry>().getCacheStats());
+    add(getHashTablesStatistics<HashJoinMatchEntry>().getCacheStats());
+    add(getHashTablesStatistics<RadixUniqExactEntry>().getCacheStats());
     return res;
 }
 
@@ -163,6 +218,7 @@ std::optional<HashJoinMatchEntry> getHashJoinMatchHint(const DB::StatsCollecting
 }
 
 template class HashTablesStatistics<AggregationEntry>;
+template class HashTablesStatistics<TopKCandidateEntry>;
 template class HashTablesStatistics<HashJoinEntry>;
 template class HashTablesStatistics<HashJoinMatchEntry>;
 template class HashTablesStatistics<RadixUniqExactEntry>;

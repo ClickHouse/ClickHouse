@@ -20,6 +20,7 @@
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 #include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -523,6 +524,8 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(
     if (params.only_merge)
         return "the step only merges";
 
+    if (top_k_candidates)
+        return "the aggregation is the candidate pass of a multi-pass top-K";
 
     /// TODO (nihalzp): Support the break and any overflow modes and the overflow row.
     if (params.settings.max_rows_to_group_by != 0 && params.settings.group_by_overflow_mode != OverflowMode::THROW)
@@ -712,6 +715,13 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
 
     transformPipelineImpl(pipeline, settings);
 
+    if (multi_pass_top_k_input)
+    {
+        QueryPipelineProcessorsCollector collector(pipeline, this);
+        addMultiPassTopK(pipeline, *this, multi_pass_top_k_input, storage_has_evenly_distributed_read);
+        multi_pass_top_k = collector.detachProcessors();
+    }
+
     if (forget_buckets)
     {
         QueryPipelineProcessorsCollector collector(pipeline, this);
@@ -820,6 +830,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// counts of the final conversion, so a partial aggregation with it would drop groups.
     chassert(final || !params.bucket_top_k.getLimit());
     auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, params, final);
+    transform_params->top_k_candidates = top_k_candidates;
 
     if (use_uniq_exact_in_order)
     {
@@ -1209,6 +1220,17 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 
     description.explain(settings);
 
+    if (multi_pass_top_k_input)
+    {
+        const auto & rank = description.aggregates[rankIndexOf(*multi_pass_top_k_input)].column_name;
+        settings.out << prefix << "Multi-pass top-K: by "
+                     << (settings.pretty ? QueryPlanFormat::formatColumnPretty(rank, settings.pretty_names) : rank);
+        if (const auto key = boundingKeyOf(*multi_pass_top_k_input))
+            settings.out << ", bounding key " << (settings.pretty ? QueryPlanFormat::formatColumnPretty(*key, settings.pretty_names) : *key);
+        settings.out << '\n';
+    }
+
+
     if (inOrder())
     {
         settings.out << prefix << "Order: ";
@@ -1244,6 +1266,16 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     description.explain(map);
+
+    if (multi_pass_top_k_input)
+    {
+        auto multi_pass_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
+        multi_pass_top_k_map->add("Rank", description.aggregates[rankIndexOf(*multi_pass_top_k_input)].column_name);
+        if (const auto key = boundingKeyOf(*multi_pass_top_k_input))
+            multi_pass_top_k_map->add("Bounding Key", *key);
+        map.add("Multi-Pass Top-K", std::move(multi_pass_top_k_map));
+    }
+
     if (inOrder())
         map.add("Order", dumpSortDescription(getNamedInputSortDescription()));
     if (hints.uniq_exact_in_order)
@@ -1279,6 +1311,7 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
 
 void AggregatingStep::describePipeline(FormatSettings & settings) const
 {
+    IQueryPlanStep::describePipeline(multi_pass_top_k, settings);
     if (!aggregating.empty())
     {
         IQueryPlanStep::describePipeline(aggregating, settings);

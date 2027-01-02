@@ -3,6 +3,7 @@
 #include <Core/Block.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK_fwd.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/AggregationDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
@@ -104,6 +105,12 @@ public:
     /// Whether the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`) may compute this aggregation.
     /// Shared by the plan optimization that stamps the statistics key and by `transformPipeline`.
     [[nodiscard]] bool canUseRadixUniqExact() const;
+
+    /// The last plan pass supplies a repeatable input for a final aggregation that feeds a descending top-K.
+    void enableMultiPassTopK(MultiPassTopKInputPtr input) { multi_pass_top_k_input = std::move(input); }
+
+    /// A candidate pass aggregates only the keys in the seed and counts rows in the other hash cells.
+    void setTopKCandidates(TopKCandidatesPtr candidates) { top_k_candidates = std::move(candidates); }
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
     void enableBucketTopK(const BucketTopK & selection) { hints.bucket_top_k = selection; }
@@ -292,6 +299,9 @@ private:
     size_t temporary_data_merge_threads;
     bool storage_has_evenly_distributed_read;
 
+    TopKCandidatesPtr top_k_candidates;
+    MultiPassTopKInputPtr multi_pass_top_k_input;
+    Processors multi_pass_top_k;
     Processors aggregating_in_order;
     Processors aggregating_sorted;
     Processors finalizing;
