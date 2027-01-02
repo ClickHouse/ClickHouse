@@ -7,6 +7,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
 
 #include <Parsers/ASTFunction.h>
@@ -233,6 +234,38 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
     }
 }
 
+/// The columns of a table function are not known here, as those of a real table. The exceptions are `view` and `obfuscate`, which
+/// take only a query and expose its columns, and the functions that have the columns of the table function in one argument.
+/// In any other argument `view` can be a scalar function, e.g. a user-defined one.
+void collectNamesExposedByTableFunction(
+    const String & function_name, const ListNode & arguments, const String & name, BoundNames & bound_names)
+{
+    checkStackSize();
+
+    const auto & argument_nodes = arguments.getNodes();
+    const FunctionNode * nested_table_function = nullptr;
+    if (function_name == "view" || function_name == "obfuscate")
+    {
+        for (const auto & argument : argument_nodes)
+            collectProjectionNames(argument, name, bound_names);
+    }
+    else if (function_name == "loop")
+    {
+        if (argument_nodes.size() == 1)
+            nested_table_function = argument_nodes[0]->as<FunctionNode>();
+    }
+    else if (function_name == "remote" || function_name == "remoteSecure" || function_name == "cluster"
+        || function_name == "clusterAllReplicas" || function_name == "viewIfPermitted")
+    {
+        if (argument_nodes.size() > 1)
+            nested_table_function = argument_nodes[1]->as<FunctionNode>();
+    }
+
+    if (nested_table_function)
+        collectNamesExposedByTableFunction(
+            nested_table_function->getFunctionName(), nested_table_function->getArguments(), name, bound_names);
+}
+
 /// The names a join tree binds: the aliases of its table expressions, which are qualifiers only,
 /// and the columns exposed by the subqueries it selects from and the aliases of `ARRAY JOIN`
 /// expressions, which bind a bare identifier. The
@@ -264,6 +297,21 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
                 bound_names.expression |= join_expression->getAlias() == name;
 
         collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names, false /*is_root*/);
+        return;
+    }
+
+    /// The `ON` condition is not a table expression: a subquery in it exposes no columns to this query.
+    if (const auto * join_node = node->as<JoinNode>())
+    {
+        collectNamesBoundInJoinTree(join_node->getLeftTableExpressionNode(), name, bound_names);
+        collectNamesBoundInJoinTree(join_node->getRightTableExpressionNode(), name, bound_names);
+        return;
+    }
+
+    if (const auto * table_function_node = node->as<TableFunctionNode>())
+    {
+        collectNamesExposedByTableFunction(
+            table_function_node->getTableFunctionName(), table_function_node->getArguments(), name, bound_names);
         return;
     }
 
