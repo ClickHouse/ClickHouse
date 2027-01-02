@@ -87,3 +87,63 @@ run "SELECT p, count() FROM deltaLakeLocal('${REL}') GROUP BY p ORDER BY p SETTI
 
 echo '-- a column of the data files'
 run "SELECT p, sum(x) FROM deltaLakeLocal('${REL}') GROUP BY p ORDER BY p"
+
+echo '-- deletion vectors: the rows of a data file are not its numRecords'
+GOLDEN="$CUR_DIR/data_delta_lake/kernel_golden/dv-partitioned-with-checkpoint"
+$CLICKHOUSE_LOCAL -q "
+    SELECT
+        (SELECT groupArray((part, c)) FROM (SELECT part, count() AS c FROM deltaLakeLocal('$GOLDEN/delta') GROUP BY part ORDER BY part
+            SETTINGS optimize_count_from_files = 1))
+        = (SELECT groupArray((part, c)) FROM (SELECT part, count() AS c FROM file('$GOLDEN/expected/*.parquet', Parquet) GROUP BY part ORDER BY part))"
+
+# A table of a single data file of 60000 rows in row groups of 1000 rows, with a long partition value.
+# `make_table <directory> <data file name>`
+make_table()
+{
+    mkdir -p "$1/_delta_log"
+    $CLICKHOUSE_LOCAL -q "
+        INSERT INTO FUNCTION file('$1/data.parquet', Parquet, 'x UInt64') SELECT number FROM numbers(60000)
+        SETTINGS output_format_parquet_row_group_size = 1000"
+    # A plain `Parquet` file under the given name, which may imply a codec (the writer would apply it).
+    [ "$2" = "data.parquet" ] || mv "$1/data.parquet" "$1/$2"
+    python3 - "$1" "$2" <<'PYEOF'
+import json, os, sys
+
+table_dir, path = sys.argv[1], sys.argv[2]
+actions = [
+    {"protocol": {"minReaderVersion": 1, "minWriterVersion": 2}},
+    {"metaData": {"id": "133705-chunks",
+                  "format": {"provider": "parquet", "options": {}},
+                  "schemaString": json.dumps({"type": "struct", "fields": [
+                      {"name": "p", "type": "string", "nullable": True, "metadata": {}},
+                      {"name": "x", "type": "long", "nullable": True, "metadata": {}}]}),
+                  "partitionColumns": ["p"],
+                  "configuration": {}}},
+    {"add": {"path": path, "partitionValues": {"p": "x" * 1024},
+             "size": os.path.getsize(os.path.join(table_dir, path)),
+             "modificationTime": 1600000000000, "dataChange": True,
+             "stats": json.dumps({"numRecords": 60000})}},
+]
+with open(os.path.join(table_dir, "_delta_log", "00000000000000000000.json"), "w") as log:
+    for action in actions:
+        log.write(json.dumps(action) + "\n")
+PYEOF
+}
+
+echo '-- the chunks are bounded by the bytes of the materialized partition values'
+make_table "$DIR/chunks" "data.parquet"
+for optimize in 0 1
+do
+    $CLICKHOUSE_LOCAL -q "
+        SELECT length(p), count() FROM deltaLakeLocal('$DIR/chunks') GROUP BY p
+        SETTINGS max_threads = 1, max_memory_usage = 60000000, use_cache_for_count_from_files = 0, optimize_count_from_files = $optimize"
+done
+
+echo '-- a codec derived from the name of the data file is left to the reader'
+make_table "$DIR/gz" "part.gz"
+for optimize in 0 1
+do
+    $CLICKHOUSE_LOCAL -q "
+        SELECT length(p), count() FROM deltaLakeLocal('$DIR/gz') GROUP BY p
+        SETTINGS use_cache_for_count_from_files = 0, optimize_count_from_files = $optimize" 2>&1 | grep -o -m1 'CANNOT_DECOMPRESS'
+done

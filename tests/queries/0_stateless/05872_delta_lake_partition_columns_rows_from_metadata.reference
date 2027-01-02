@@ -22,3 +22,11 @@ objects read: 3
 1	13
 2	21
 objects read: 3
+-- deletion vectors: the rows of a data file are not its numRecords
+1
+-- the chunks are bounded by the bytes of the materialized partition values
+1024	60000
+1024	60000
+-- a codec derived from the name of the data file is left to the reader
+CANNOT_DECOMPRESS
+CANNOT_DECOMPRESS
