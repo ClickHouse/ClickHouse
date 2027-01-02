@@ -42,7 +42,8 @@ public:
     explicit PlannerActionsVisitor(
       const PlannerContextPtr & planner_context_,
       const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-      bool use_column_identifier_as_action_node_name_ = true);
+      bool use_column_identifier_as_action_node_name_ = true,
+      bool expand_unregistered_alias_columns_ = false);
 
     /** Add actions necessary to calculate expression node into expression dag.
       * Necessary actions are not added in actions dag output.
@@ -54,6 +55,7 @@ private:
     const PlannerContextPtr planner_context;
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     bool use_column_identifier_as_action_node_name = true;
+    bool expand_unregistered_alias_columns = false;
 };
 
 /** Calculate query tree expression node action dag name and add them into node to name map.

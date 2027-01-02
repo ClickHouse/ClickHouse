@@ -1,5 +1,5 @@
 -- Tags: long
--- long: a flaky check runs copies of the test against each other, which makes its 75 queries take up to 114s
+-- long: a flaky check runs copies of the test against each other, which made 75 of its queries take up to 114s
 -- (`amd_asan_ubsan`) against about 2s elsewhere, and more than the 180s of its verdict with s3 storage under ASan.
 
 -- The plan with parallel replicas comes from a second analysis of the query, and it takes over the index analysis
@@ -10,15 +10,19 @@
 DROP TABLE IF EXISTS t_autopr_hint_inner;
 DROP TABLE IF EXISTS t_autopr_hint_outer;
 DROP TABLE IF EXISTS t_autopr_hint_named;
+DROP TABLE IF EXISTS t_autopr_hint_identifier;
 
 CREATE TABLE t_autopr_hint_inner (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 128;
 CREATE TABLE t_autopr_hint_outer (k String, j String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 CREATE TABLE t_autopr_hint_named (`__table1.k` String, `__table2.k` String, j String)
 ENGINE = MergeTree ORDER BY `__table1.k` SETTINGS index_granularity = 128;
+CREATE TABLE t_autopr_hint_identifier (k String, `__table3.k` String, j String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 
 INSERT INTO t_autopr_hint_inner SELECT leftPad(toString(number), 4, '0') FROM numbers(10000);
 INSERT INTO t_autopr_hint_outer SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0') FROM numbers(10000);
 INSERT INTO t_autopr_hint_named SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0'), leftPad(toString(9999 - number), 4, '0')
+FROM numbers(10000);
+INSERT INTO t_autopr_hint_identifier SELECT leftPad(toString(number), 4, '0'), leftPad(toString(9999 - number), 4, '0'), leftPad(toString(9999 - number), 4, '0')
 FROM numbers(10000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
@@ -101,6 +105,18 @@ WHERE indexHint(if(second, o.`__table2.k`, o.`__table1.k`) < '05')
 SETTINGS log_comment = 'named_{{ i }}';
 {% endfor %}
 
+-- The column `__table3.k` is named like the identifier of the column `k` of `o`, and the query reads both. The hints on them
+-- are different conditions: over `k` the query reads the 500 rows below `0500` and at most 128 rows more, over `__table3.k` every row.
+{% for i in range(10) -%}
+{%- set choice = 'cityHash64(generateRandomStructure()) % 2 = 1' if i < 8 else '1' %}
+WITH {{ choice }} AS second
+SELECT if(second, count() = 10000, countIf(o.k < '05') = 500 AND max(toUInt16(o.k)) < 628) AND max(toUInt16(o.`__table3.k`)) = 9999
+FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_hint_inner GROUP BY p) AS a
+JOIN t_autopr_hint_identifier AS o ON a.p = left(o.j, 2)
+WHERE indexHint(if(second, o.`__table3.k`, o.k) < '05')
+SETTINGS log_comment = 'identifier_{{ i }}';
+{% endfor %}
+
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
@@ -111,7 +127,7 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
   AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%' OR log_comment LIKE 'shared\\_%' OR log_comment LIKE 'prewhere\\_%'
-       OR log_comment LIKE 'named\\_%')
+       OR log_comment LIKE 'named\\_%' OR log_comment LIKE 'identifier\\_%')
   AND query_id = initial_query_id
 GROUP BY group
 ORDER BY group;
@@ -119,3 +135,4 @@ ORDER BY group;
 DROP TABLE t_autopr_hint_inner;
 DROP TABLE t_autopr_hint_outer;
 DROP TABLE t_autopr_hint_named;
+DROP TABLE t_autopr_hint_identifier;
