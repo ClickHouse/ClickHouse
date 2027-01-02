@@ -7582,7 +7582,6 @@ The setting does not apply to:
 - NaN values inside arguments of other types, such as `Array`, `Tuple`, `Map` and `Variant`, so `sumArray`, `sumForEach` and `sumMap` are not affected.
 - The functions that process `NULL` values instead of skipping them, such as `any_respect_nulls`.
 - Aggregate functions calculated in other places than `GROUP BY` and window functions of a query: `arrayReduce`, `initializeAggregation`, merges of `SummingMergeTree` and `AggregatingMergeTree` tables, `TTL` with `GROUP BY`, aggregate projections (an aggregate function that skips NaN values is not calculated from a projection), and queries in PromQL.
-- Queries executed without the analyzer (`enable_analyzer = 0`).
 
 Possible values:
 
