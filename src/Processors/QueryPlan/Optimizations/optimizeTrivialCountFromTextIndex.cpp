@@ -59,15 +59,15 @@ std::optional<String> matchBareCount(const AggregatingStep & aggregating)
     if (!aggregating.canUseProjection())
         return {};
 
-    const auto & params = aggregating.getParams();
-    if (!params.keys.empty() || params.aggregates.size() != 1)
+    const auto & description = aggregating.getDescription();
+    if (!description.keys.empty() || description.aggregates.size() != 1)
         return {};
 
     /// Also set for constant `GROUP BY` keys; the count source would emit a `0` row instead of no row.
-    if (params.empty_result_for_aggregation_by_empty_set)
+    if (aggregating.getSettings().empty_result_for_aggregation_by_empty_set)
         return {};
 
-    const auto & desc = params.aggregates.front();
+    const AggregateDescription desc = aggregating.getAggregateDescriptions().front();
 
     /// count(col) counts non-nulls of a column; only argument-less count() qualifies.
     if (!desc.argument_names.empty())
@@ -200,7 +200,7 @@ bool guardsHold(const ReadFromMergeTree & reading)
     /// (it needs an execution-lifetime holder we cannot keep) and when the read exceeds `max_partitions_to_read`
     /// (the reader would then throw `TOO_MANY_PARTITIONS`); an under-limit read still uses the optimization.
     {
-        const auto & data_settings = *reading.getMergeTreeData().getSettings();
+        const auto & data_settings = *reading.getDataSettings();
 
         if (data_settings[MergeTreeSetting::max_concurrent_queries] > 0)
             return false;

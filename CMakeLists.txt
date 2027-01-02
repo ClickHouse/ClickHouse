@@ -96,7 +96,6 @@ if (ENABLE_FUZZING)
     message (STATUS "Fuzzing instrumentation enabled")
     set (FUZZER "libfuzzer")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -nostdlib++")
-    set (ENABLE_SSL 1)
     set (ENABLE_EXAMPLES 0)
     set (ENABLE_UTILS 0)
     set (ENABLE_THINLTO 0)
@@ -112,7 +111,6 @@ if (ENABLE_FUZZING)
 endif()
 
 if (ENABLE_BUZZHOUSE)
-    set (ENABLE_SSL 1)
     set (ENABLE_PROTOBUF 1)
 endif()
 
@@ -508,6 +506,12 @@ if (NOT OS_DARWIN AND NOT OS_SUNOS AND NOT OS_WINDOWS AND (ARCH_AMD64 OR ARCH_AA
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fstack-clash-protection")
 endif ()
 
+# LLVM before 24 sinks copies into exception landing pads after register allocation, which can overwrite the
+# exception pointer, so `_Unwind_Resume` crashes (https://github.com/llvm/llvm-project/issues/224802).
+if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 24)
+    set (COMPILER_FLAGS "${COMPILER_FLAGS} -mllvm -disable-postra-machine-sink")
+endif ()
+
 # Trap when a value-returning C++ function reaches its end without a `return`. Not in sanitizer and fuzzer builds (the
 # UBSan ones report it), nor with Emscripten, which links its UBSan runtime for any UBSan check.
 if (NOT SANITIZE AND NOT ENABLE_FUZZING AND NOT OS_WASM)
@@ -738,6 +742,10 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set(THINLTO_TRAP_UNREACHABLE_FLAGS "-Wl,-mllvm,-trap-unreachable -Wl,-mllvm,-no-trap-after-noreturn")
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
         set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
+        # ThinLTO generates code in the linker, which does not see -mllvm -disable-postra-machine-sink either.
+        if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS 24)
+            set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-disable-postra-machine-sink")
+        endif ()
         # Merge the functions that are identical after the optimization: the `MergeFunctions` pass of LLVM at the end
         # of the ThinLTO backend of every module. These are mostly the instances of a template for types of the same
         # representation. The linker folds identical code as well (`--icf=all` above), but lld never folds a function
@@ -1014,7 +1022,7 @@ endif ()
 # their own groups instead of next to their translation units all over `.text`. Startup then reads a few
 # hundred contiguous pages instead of thousands scattered over the binary, which matters most when the
 # binary is not in the page cache. Supported by lld and mold; same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,keep-text-section-prefix")
 endif ()
 
@@ -1257,7 +1265,7 @@ if (FUZZER)
         file (CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/src/Fuzzers/fuzzer_targets.h" CONTENT "${fuzzer_targets_header}" @ONLY)
         file (CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/programs/clickhouse-fuzzers.list" CONTENT "${fuzzer_targets_list}\n" @ONLY)
 
-        clickhouse_add_executable (clickhouse-fuzzers src/Fuzzers/main.cpp)
+        clickhouse_add_executable (clickhouse-fuzzers src/Fuzzers/main.cpp src/Fuzzers/LogicalErrorReporter.cpp)
         target_include_directories (clickhouse-fuzzers PRIVATE "${CMAKE_BINARY_DIR}/src/Fuzzers")
         target_include_directories (clickhouse-fuzzers SYSTEM PRIVATE "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/compiler-rt/lib/fuzzer")
         target_link_libraries (clickhouse-fuzzers PRIVATE ch_contrib::fuzzer_no_main ${fuzzer_targets})

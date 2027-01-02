@@ -121,7 +121,11 @@ String dumpQueryPipeline(const QueryPlan & query_plan)
     return query_pipeline_buffer.str();
 }
 
-Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUnionMode union_mode, bool use_variant_as_common_type)
+Block buildCommonHeaderForUnion(
+    const SharedHeaders & queries_headers,
+    SelectUnionMode union_mode,
+    bool use_variant_as_common_type,
+    const UnionNode * union_node)
 {
     size_t num_selects = queries_headers.size();
     Block common_header = *queries_headers.front();
@@ -146,6 +150,18 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
                             queries_headers[query_number]->dumpNames());
     }
 
+    NamesAndTypes declared_columns;
+    if (union_node)
+    {
+        declared_columns = union_node->computeProjectionColumns();
+        if (declared_columns.size() != columns_size)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "The plan of {} has {} columns, but the query tree has {}",
+                            toString(union_mode),
+                            columns_size,
+                            declared_columns.size());
+    }
+
     VectorWithMemoryTracking<const ColumnWithTypeAndName *> columns(num_selects);
 
     for (size_t column_number = 0; column_number < columns_size; ++column_number)
@@ -154,7 +170,8 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
             columns[i] = &queries_headers[i]->getByPosition(column_number);
 
         ColumnWithTypeAndName & result_element = common_header.getByPosition(column_number);
-        result_element = getLeastSuperColumn(columns, use_variant_as_common_type);
+        result_element = union_node ? getSuperColumn(columns, declared_columns[column_number].type)
+                                    : getLeastSuperColumn(columns, use_variant_as_common_type);
     }
 
     return common_header;
@@ -745,8 +762,8 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
                 storage.supportsReplication());
 
             auto dummy_table_node = std::make_shared<TableNode>(std::move(storage_dummy), context);
-            if (table_node && table_node->hasTableExpressionModifiers())
-                dummy_table_node->getTableExpressionModifiers() = table_node->getTableExpressionModifiers();
+            dummy_table_node->getTableExpressionModifiers()
+                = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
             if (result_replacement_map)
                 result_replacement_map->emplace(table_expression, dummy_table_node);
@@ -974,6 +991,7 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             matcher->formatForErrorMessage(),
             filter_expression->formatForErrorMessage());
 
+    /// Whether the names of the filter are lower-cased is decided by `query_context`: for a row policy the setting is off in it.
     auto filter_query_tree = buildQueryTree(filter_expression, query_context);
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
@@ -1202,11 +1220,11 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         }
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
-            const auto & params = aggregation->getParams();
-            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            const auto & aggregation_settings = aggregation->getSettings();
+            bool keyless_one_row = aggregation->getDescription().keys.empty() && !aggregation_settings.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            if (is_correlated && (keyless_one_row || aggregation_settings.max_rows_to_group_by != 0))
             {
                 ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
@@ -1214,7 +1232,7 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
             /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
             /// but an ignored step above could have removed that row.
             bool always_one_row = keyless_one_row
-                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                || (!aggregation_settings.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
                     && std::ranges::any_of(
                         aggregation->getGroupingSetsParamsList(),
                         [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
