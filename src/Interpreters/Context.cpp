@@ -3509,6 +3509,13 @@ void Context::addScalar(const String & name, const Block & block)
 }
 
 
+void Context::clearScalars()
+{
+    std::lock_guard lock(mutex);
+    scalars.clear();
+}
+
+
 void Context::addClientScalar(const String & name, const Block & block)
 {
     if (isGlobalContext())
