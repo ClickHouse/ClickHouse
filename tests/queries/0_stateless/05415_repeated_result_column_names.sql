@@ -131,6 +131,14 @@ SELECT '-- Aliases read in the query that defines them';
 SELECT 1 AS x, 2 AS x, x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT number AS x, number + 2 AS x FROM numbers(2) ORDER BY x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT 1 AS x, 2 AS x WHERE x = 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT 'by a definition of an alias that is read';
+WITH a + 1 AS b, x + 1 AS b SELECT b, 1 AS a, 1 AS x, 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+WITH x + 1 AS b, a + 1 AS b SELECT b, 1 AS a, 1 AS x, 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+WITH 1 + 1 AS b, a + 1 AS b SELECT b, 1 AS a, 2 AS a; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+WITH 1 + 1 AS b, a + 1 AS b SELECT b, 1 AS a, 1 AS a;
+WITH toUInt8(2) AS c, toUInt8(b + 1) AS c, toUInt8(1) AS b, toUInt8(a) AS b SELECT c, 1 AS a, 2 AS a; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+WITH toUInt8(2) AS c, toUInt8(b + 1) AS c, toUInt8(1) AS b, toUInt8(a) AS b SELECT c, 1 AS a, 1 AS a;
+SELECT 'in USING and INTERPOLATE';
 SELECT a + 1 AS b, a + 2 AS b FROM (SELECT 1 AS a) AS t1 JOIN (SELECT 2 AS b) AS t2 USING (b) SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT n AS k, n + 1 AS k FROM (SELECT 1 AS k, 1 AS n) AS a JOIN (SELECT 1 AS k) AS b USING (k) SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT number AS n, 1 AS x, 2 AS x FROM numbers(2) ORDER BY n WITH FILL TO 4 INTERPOLATE (x); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }

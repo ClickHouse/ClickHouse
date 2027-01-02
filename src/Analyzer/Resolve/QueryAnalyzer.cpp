@@ -9313,11 +9313,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// The same for an alias of a result column, if its definitions differ and one of them is not a result column.
     bool has_unused_projection_aliases = false;
 
-    /// The definitions below are resolved only to compare them, and this adds the aliases that they read to the set of the scope.
-    /// The query itself does not read these aliases.
-    const auto used_alias_names = scope.used_alias_names;
-
-    for (const auto & [node_alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
+    auto compare_definitions = [&](const std::string & node_alias, const QueryTreeNodes & other_definitions, bool is_used)
     {
         for (auto node : other_definitions)
         {
@@ -9342,7 +9338,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * column: only if they differ, different expressions can get one name that is built from this alias.
               * If all of them are result columns, they are compared after this loop.
               */
-            const bool is_used = used_alias_names.contains(node_alias);
             if (!is_used)
             {
                 if (!projection_alias_names.contains(node_alias))
@@ -9429,7 +9424,26 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
             node->removeAlias();
         }
+    };
+
+    /// The definitions of a used alias are compared first: the aliases that they read are used too.
+    /// Each alias is compared once, because a second resolution of a lambda call in a definition would use up more `_subquery_N` names.
+    NameSet compared_aliases;
+    size_t num_used_aliases = 0;
+    while (num_used_aliases != scope.used_alias_names.size())
+    {
+        num_used_aliases = scope.used_alias_names.size();
+        for (const auto & [alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
+            if (scope.used_alias_names.contains(alias) && compared_aliases.insert(alias).second)
+                compare_definitions(alias, other_definitions, true /*is_used*/);
     }
+
+    /// The definitions of an unused alias are resolved only to compare them, and this adds the aliases that they read to the set of the scope.
+    /// The query itself does not read these aliases.
+    const auto used_alias_names = scope.used_alias_names;
+    for (const auto & [alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
+        if (!used_alias_names.contains(alias))
+            compare_definitions(alias, other_definitions, false /*is_used*/);
 
     /// Result names that explicit aliases give to different columns.
     NameSet conflicting_aliases;

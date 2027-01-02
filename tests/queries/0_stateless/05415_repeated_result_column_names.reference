@@ -156,6 +156,10 @@ redefined
 1
 3
 -- Aliases read in the query that defines them
+by a definition of an alias that is read
+2	1	1
+2	1	1
+in USING and INTERPOLATE
 -- DISTINCT
 x	x
 0	0
