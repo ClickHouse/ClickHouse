@@ -100,14 +100,15 @@ struct ReverseIndexHashTableCell
 
     /// Special case when we want to compare with something not in index_column.
     /// When we compare something inside column default keyEquals checks only that row numbers are equal.
-    [[nodiscard]] bool keyEquals(std::string_view object, size_t hash_, const State & state) const
+    [[nodiscard]] bool ALWAYS_INLINE keyEquals(std::string_view object, size_t hash_, const State & state) const
     {
         auto index = key;
         if constexpr (has_base_index)
             index -= state.base_index;
 
+        /// In namespace `DB`, `==` of two `std::string_view` is the standard library operator, which calls `bcmp`.
         if constexpr (string_hash)
-            return hash_ == (*state.saved_hash_column)[index] && object == state.index_column->getDataAt(index);
+            return hash_ == (*state.saved_hash_column)[index] && bitEquals(object, state.index_column->getDataAt(index));
         else
             return object == state.index_column->getDataAt(index);
     }

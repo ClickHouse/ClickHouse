@@ -586,7 +586,12 @@ std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const Colum
 {
     if (null_map && (*null_map)[row])
         return getNullValueIndex();
-    if (src.getDataAt(row) == getRawColumnPtr()->getDataAt(getNestedTypeDefaultValueIndex()))
+
+    const std::string_view value = src.getDataAt(row);
+    const std::string_view default_value = getRawColumnPtr()->getDataAt(getNestedTypeDefaultValueIndex());
+    /// The size of a number is a compile-time constant, so `==` is already inline.
+    constexpr bool is_numeric = ReverseIndex<UInt64, ColumnType>::is_numeric_column;
+    if (is_numeric ? value == default_value : bitEquals(value, default_value))
         return getNestedTypeDefaultValueIndex();
     return std::nullopt;
 }
