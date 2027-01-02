@@ -2061,6 +2061,7 @@ void registerStorageGenerateRandom(StorageFactory & factory)
     {
         .supports_settings = true,
         .has_builtin_setting_fn = GenerateRandomSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<GenerateRandomSettings>,
         .stores_no_table_data = true,
     },
     Documentation{

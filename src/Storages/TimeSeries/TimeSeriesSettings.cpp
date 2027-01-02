@@ -11,6 +11,7 @@
 #include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Storages/enumerateSettingsFromImpl.h>
 
 #include <limits>
 #include <unordered_set>
@@ -180,6 +181,8 @@ bool TimeSeriesSettings::hasMinTimeAndMaxTimeInTagsSortingKey() const
 {
     return hasMinTimeAndMaxTimeInTagsTable() && !(*this)[TimeSeriesSetting::aggregate_min_time_and_max_time];
 }
+
+IMPLEMENT_SETTINGS_ENUMERATION(TimeSeriesSettings)
 
 void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
 {

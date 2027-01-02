@@ -447,6 +447,7 @@ void registerStorageElasticsearch(StorageFactory & factory)
             .source_access_type = AccessTypeObjects::Source::ELASTICSEARCH,
             .named_collection_argument = true,
             .has_builtin_setting_fn = ElasticsearchSettings::hasBuiltin,
+            .enumerate_engine_settings_fn = enumerateCompiledDefaults<ElasticsearchSettings>,
         },
         Documentation{
             .description = R"DOCS_MD(

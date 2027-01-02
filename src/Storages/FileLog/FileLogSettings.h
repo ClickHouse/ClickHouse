@@ -4,6 +4,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
 #include <Common/SettingsChanges.h>
+#include <Storages/SettingDescription.h>
 
 namespace DB
 {
@@ -66,6 +67,7 @@ struct FileLogSettings
     [[nodiscard]] SettingsChanges getFormatSettings() const;
 
     static bool hasBuiltin(std::string_view name);
+    [[nodiscard]] SettingDescriptions enumerateSettings() const;
 
 private:
     std::unique_ptr<FileLogSettingsImpl> impl;
