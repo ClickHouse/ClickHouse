@@ -174,6 +174,7 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
+#include <Storages/MergeTree/ValuesUnderNull.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
@@ -16283,12 +16284,19 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         column = column->filter(*filter.data, -1);
     }
 
+    const PartitionKeyOfNullRows null_rows(MergeTreePartition::adjustPartitionKey(metadata_snapshot, query_context));
     size_t pos = 0;
     for (size_t i : metadata_snapshot->minmax_count_projection->partition_value_indices)
     {
         if (required_columns_set.contains(partition_minmax_count_column_names[pos]))
+        {
             for (const auto & part : real_parts)
+            {
+                if (null_rows.elementMayDiffer(i, part->partition.value, part->getMinMaxIndex()))
+                    return {};
                 partition_minmax_count_columns[pos]->insert(part->partition.value[i]);
+            }
+        }
         ++pos;
     }
 

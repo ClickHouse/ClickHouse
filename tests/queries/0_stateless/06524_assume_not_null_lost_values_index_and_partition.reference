@@ -1,0 +1,76 @@
+-- skip indexes
+set	100
+minmax	100
+bloom_filter	100
+tuple element	100
+text	50
+text preprocessor	50
+text after a merge	Default
+text after a merge	50
+text preprocessor after a merge	50
+text after a merge	Granules: 0/15
+text preprocessor after a merge	Granules: 0/15
+-- an element was added to the Tuple after the part was written
+mutations	0
+at the end	1
+at the end	Granules: 1/10
+mutations	0
+at the beginning	100
+with a mutation	1
+with a mutation	Granules: 1/10
+-- the index is used if the sparse columns are not Nullable or are not read under NULL
+f	Sparse
+g	Sparse
+k	Default
+Granules: 1/100
+-- partition key assumeNotNull(k)
+1	10
+2	10
+3	10
+pruning	10
+projection	10
+constant folding	10
+group by	0	10
+group by	1	5
+group by	2	5
+group by	3	10
+-- partition key assumeNotNull(k) % 10: only the parts with NULLs are read, and only if the default can match
+assumeNotNull(k) = 10	Parts: 3/3
+assumeNotNull(k) = 10	Parts: 2/3
+assumeNotNull(k) = 9	Parts: 3/3
+assumeNotNull(k) = 9	Parts: 0/3
+k = 10	Parts: 3/3
+k = 10	Parts: 0/3
+-- FINAL
+1000
+-- the column is omitted from the part
+['n']
+100
+-- the value was lost before a merge that wrote a dense column
+200	Default
+100
+-- partition key (p, assumeNotNull(k))
+50
+1
+-- partition key with a Tuple element
+10
+-- partition key with another column
+10
+-- partition key that throws for the default
+10
+-- float partition keys: -0. is equal to the default but has other bits
+-0	100
+constant folding	100
+projection	0	100
+(1,(-0,0))	100
+constant folding	100
+projection	(0,0)	100
+-- a function below assumeNotNull: the value under a NULL depends on the other rows in the block
+0	100
+pruning	50
+constant folding	50
+projection	0	50
+projection	1	50
+in a lambda	50
+-- the projection is used for NULLs with the default under them
+1

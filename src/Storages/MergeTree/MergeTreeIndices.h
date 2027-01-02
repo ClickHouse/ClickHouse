@@ -313,11 +313,7 @@ using MergeTreeIndexPtr = std::shared_ptr<const IMergeTreeIndex>;
 
 struct IMergeTreeIndex
 {
-    IMergeTreeIndex(StorageMetadataPtr metadata_snapshot_, const IndexDescription & index_)
-        : metadata_snapshot(std::move(metadata_snapshot_))
-        , index(index_)
-    {
-    }
+    IMergeTreeIndex(StorageMetadataPtr metadata_snapshot_, const IndexDescription & index_);
 
     virtual ~IMergeTreeIndex() = default;
 
@@ -446,6 +442,7 @@ struct IMergeTreeIndex
 
     StorageMetadataPtr metadata_snapshot;
     const IndexDescription & index;
+    Names columns_read_under_null;
 };
 
 using MergeTreeIndexPtr = std::shared_ptr<const IMergeTreeIndex>;

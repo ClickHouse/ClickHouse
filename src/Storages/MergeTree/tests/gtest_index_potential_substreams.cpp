@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
+#include <Storages/StorageInMemoryMetadata.h>
 
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/ActionsDAG.h>
@@ -69,7 +70,7 @@ TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone
     MergeTreeIndexTextParams params;
     params.enable_positions = false;
 
-    MergeTreeIndexText index(nullptr, description, params, nullptr, nullptr);
+    MergeTreeIndexText index(std::make_shared<StorageInMemoryMetadata>(), description, params, nullptr, nullptr);
 
     EXPECT_FALSE(hasSubstream(index.getSubstreams(), MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"));
 

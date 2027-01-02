@@ -1,10 +1,12 @@
 #pragma once
 
+#include <optional>
 #include <unordered_map>
 
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/MergeTree/ValuesUnderNull.h>
 
 namespace DB
 {
@@ -36,13 +38,25 @@ public:
     const KeyCondition & getKeyCondition() const { return partition_condition; }
 
 private:
+    struct Verdict
+    {
+        bool can_match = false;
+        bool null_rows_can_match = false;
+    };
+
+    Verdict checkPartition(const IMergeTreeDataPart & part) const;
+    bool mayBeTrue(const Row & partition_value) const;
+
     /// Cache already analyzed partitions.
-    mutable std::unordered_map<String, bool> partition_filter_map;
+    mutable std::unordered_map<String, Verdict> partition_filter_map;
 
     /// partition_key is adjusted here (with substitution from modulo to moduloLegacy).
     KeyDescription partition_key;
 
     KeyCondition partition_condition;
+
+    /// Set if both the partition key and the filter read values under NULL.
+    std::optional<PartitionKeyOfNullRows> null_rows;
 
     bool useless = false;
 };

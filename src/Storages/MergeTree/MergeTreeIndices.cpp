@@ -16,6 +16,7 @@
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/ValuesUnderNull.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
 #include <Common/ServerOwnedMemory.h>
@@ -461,9 +462,21 @@ MergeTreeIndexFormat getDeserializedFormatImpl(
     if (!isPartTypeCompatibleImpl(skip_index, part))
         return {0 /*unknown*/, {}};
 
+    /// The part does not store the values under NULL that the granules may have been calculated from.
+    if (hasSparseNullable(part.getSerializationInfos(), part.getColumns(), skip_index.columns_read_under_null))
+        return {0 /*unknown*/, {}};
+
     return format;
 }
 
+}
+
+IMergeTreeIndex::IMergeTreeIndex(StorageMetadataPtr metadata_snapshot_, const IndexDescription & index_)
+    : metadata_snapshot(std::move(metadata_snapshot_))
+    , index(index_)
+    , columns_read_under_null(
+          index.expression ? getColumnsReadUnderNull(index.expression->getActionsDAG(), metadata_snapshot->getColumns()) : Names{})
+{
 }
 
 bool IMergeTreeIndex::isPartTypeCompatible(const IMergeTreeDataPartInfoForReader & part_info) const

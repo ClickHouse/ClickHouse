@@ -50,6 +50,7 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/ValuesUnderNull.h>
 
 #include <base/EnumReflection.h>
 #include <base/arithmeticOverflow.h>
@@ -3143,6 +3144,9 @@ MergeTreeIndexText::MergeTreeIndexText(
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
     , normalized_index_column_name(getNormalizedIndexColumnName(index_, *preprocessor))
 {
+    /// The preprocessor is not in `index.expression`.
+    const auto names = getColumnsReadUnderNull(preprocessor->getActionsDAG(), metadata_snapshot->getColumns());
+    columns_read_under_null.insert(columns_read_under_null.end(), names.begin(), names.end());
 }
 
 MergeTreeIndexSubstreams MergeTreeIndexText::getSubstreams() const
