@@ -1,6 +1,7 @@
-<!-- Inserts from separate clients into a `UNIQUE KEY` table of 1 000 000 rows, with merges on; 10 rows per insert unless
-     said otherwise. Every run recreates the table, sends a fixed number of statements, checks that no insert is lost and
-     no key is duplicated, and drops the table, so that its merges do not run while the other server is measured. -->
+<!-- Inserts and deletes from separate clients in a `UNIQUE KEY` table of 1 000 000 rows, with merges on and 10 rows per
+     statement unless said otherwise. Every run recreates the table, sends a fixed number of statements, checks that no
+     insert or delete is lost and no key is duplicated, and drops the table, so that its merges do not run while the other
+     server is measured. -->
 <test max_query_seconds="60">
 
 <tags><tag>long</tag></tags>
@@ -25,7 +26,7 @@
         DROP TABLE concurrent_clients SYNC"
 ]]></query>
 
-<!-- 32 clients; each case below changes one thing of this one -->
+<!-- 32 clients; each case below except the last changes one thing of this one -->
 <query type="shell"><![CDATA[
     ${CLICKHOUSE_CLIENT} --enable_unique_key 1 --query "
         DROP TABLE IF EXISTS concurrent_clients SYNC;
@@ -190,6 +191,23 @@
 
     ${CLICKHOUSE_CLIENT} --query "
         SELECT throwIf((count(), uniqExact(k), countIf(v != 0)) != (1160000, 1000000, 160000)) FROM concurrent_clients;
+        DROP TABLE concurrent_clients SYNC"
+]]></query>
+
+<!-- `DELETE` only. No merges: every `DELETE` adds an empty part, and the time of the `DROP` would depend on whether it has
+     to wait for a merge of them. -->
+<query type="shell"><![CDATA[
+    ${CLICKHOUSE_CLIENT} --enable_unique_key 1 --query "
+        DROP TABLE IF EXISTS concurrent_clients SYNC;
+        CREATE TABLE concurrent_clients (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k UNIQUE KEY (k) SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0;
+        INSERT INTO concurrent_clients SELECT number, 0 FROM numbers(1000000)"
+
+    for i in {00000..99750..250}; do
+        echo "DELETE FROM concurrent_clients WHERE k IN (0$i, 1$i, 2$i, 3$i, 4$i, 5$i, 6$i, 7$i, 8$i, 9$i)"
+    done | ${CLICKHOUSE_BINARY} benchmark --host ${CLICKHOUSE_HOST} --port ${CLICKHOUSE_PORT_TCP} --delay 0 -c 32 -i 400 > /dev/null
+
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT throwIf((count(), uniqExact(k)) != (996000, 996000)) FROM concurrent_clients;
         DROP TABLE concurrent_clients SYNC"
 ]]></query>
 
