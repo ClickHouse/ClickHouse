@@ -127,6 +127,19 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
             built_sets->sets.emplace(hash, set_and_key);
 }
 
+/// runs the IN subqueries of the plan that no earlier plan of the statement ran
+void buildSubquerySets(QueryPlan & plan, const ContextPtr & context, const BuiltSetsByHashPtr & built_sets)
+{
+    reuseBuiltSets(plan, built_sets);
+    forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
+    {
+        set.buildOrderedSetInplace(context);
+        if (const auto set_and_key = set.getSetAndKey(); set_and_key && set_and_key->set && set_and_key->set->isCreated())
+            built_sets->sets.emplace(set.getHash(), set_and_key);
+        return false;
+    });
+}
+
 /// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step, and the context of its SELECT
 std::pair<std::shared_ptr<MergeTreeData>, ContextPtr> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
 {
@@ -714,6 +727,15 @@ WhatIfResult estimateHypotheticalObjects(
         scan_budget.rows_read += read_now.read_rows - before.read_rows;
         scan_budget.bytes_read += read_now.read_bytes - before.read_bytes;
     };
+    /// a query runs its IN subqueries first, so a read limit must not meet them after the scans of the estimates
+    if (settings.empirical && !scan_budget.read_limits.empty() && !(hypo_indexes.empty() && hypo_projections.empty()))
+    {
+        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
+        interpreter.applyDistributedPlanFallbackIfNeeded();
+        const auto sets_context = interpreter.getContext();
+        auto sets_plan = std::move(interpreter).extractQueryPlan();
+        buildSubquerySets(sets_plan, sets_context, built_sets);
+    }
     count_reads_since(read_at_start);
     scan_budget.rows_before = scan_budget.rows_read;
 

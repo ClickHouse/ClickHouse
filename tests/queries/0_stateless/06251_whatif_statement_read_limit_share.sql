@@ -153,9 +153,9 @@ FROM (EXPLAIN WHATIF SELECT a FROM t_no_granules WHERE b = 3 AND c = 77
 WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason|sampled_marks):');
 DROP TABLE t_no_granules;
 
--- without PREWHERE the baseline does not need the set of the IN subquery: the plan of p1 with its scenario builds it after the scan of p1,
--- and the 600 rows of 8 bytes of the set count for the scan of p2. A scan reads 1000 rows of 16 bytes, or a sample of 500 rows
-SELECT '-- the reads of a set that the estimates build count';
+-- without PREWHERE the baseline does not need the set of the IN subquery: the statement builds it before the estimates, as the query does,
+-- and its 600 rows of 8 bytes count for the scans of p1 and p2. A scan reads 1000 rows of 16 bytes
+SELECT '-- the reads of a set that only the estimates need count before the estimates';
 DROP TABLE IF EXISTS t_sets;
 CREATE TABLE t_sets (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,

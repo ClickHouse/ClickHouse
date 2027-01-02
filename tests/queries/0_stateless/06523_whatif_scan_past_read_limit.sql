@@ -40,4 +40,17 @@ SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
 FROM (EXPLAIN WHATIF SELECT a FROM t_past_limit WHERE b = 42 SETTINGS max_bytes_to_read = 1000, read_overflow_mode = 'break')
 WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
 
+-- the scan reads 160000 bytes and the set 480, and without PREWHERE only the estimate needs the set: it comes first as in the query
+SELECT '-- projection with an IN subquery, throw';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a FROM t_past_limit WHERE a < 6000 AND b IN (SELECT number FROM numbers(60))
+      SETTINGS max_bytes_to_read = 160200, optimize_move_to_prewhere = 0, rewrite_in_to_join = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
+
+SELECT '-- projection with an IN subquery, break';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a FROM t_past_limit WHERE a < 6000 AND b IN (SELECT number FROM numbers(60))
+      SETTINGS max_bytes_to_read = 160200, read_overflow_mode = 'break', optimize_move_to_prewhere = 0, rewrite_in_to_join = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
+
 DROP TABLE t_past_limit;
