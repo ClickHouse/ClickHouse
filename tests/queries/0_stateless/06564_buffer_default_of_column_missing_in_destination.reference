@@ -1,0 +1,62 @@
+-- { echoOn }
+
+SELECT k, x FROM buf ORDER BY k;
+1	101
+2	101
+3	201
+SELECT x FROM buf ORDER BY x;
+101
+101
+201
+SELECT k, y, m FROM buf ORDER BY k;
+1	111	102
+2	111	102
+3	211	202
+SELECT k, x FROM buf PREWHERE a = 100 ORDER BY k;
+1	101
+2	101
+SELECT k, z FROM buf ORDER BY k;
+1	6
+2	6
+3	2
+-- `s` has another type in the destination.
+SELECT k, l FROM buf ORDER BY k;
+1	3
+2	3
+3	1
+SELECT k, s, l FROM buf ORDER BY k;
+1	[1,2,3]	3
+2	[1,2,3]	3
+3	[4]	1
+SELECT k, r.size0 FROM buf ORDER BY k;
+1	2
+2	2
+3	4
+-- The `EPHEMERAL` column `j.e` is not visible on read.
+SELECT k, j.e.x FROM buf ORDER BY k;
+1	1
+2	1
+3	1
+-- The default of `w` uses an alias that the default of `v` declares too.
+SELECT k, v FROM buf ORDER BY k;
+1	3
+2	4
+3	5
+SELECT k, v, w FROM buf ORDER BY k;
+1	3	3
+2	4	3
+3	5	3
+-- The destination has `b`, so the default of `b` is not used, and `e` is the column, not the alias in that default.
+SELECT k, u FROM buf ORDER BY k;
+1	30
+2	30
+3	70
+SELECT k, b, e, u FROM buf ORDER BY k;
+1	10	20	30
+2	10	20	30
+3	30	40	70
+CREATE ROW POLICY p ON buf USING a = 100 TO ALL;
+SELECT k, x FROM buf ORDER BY k;
+1	101
+2	101
+DROP ROW POLICY p ON buf;
