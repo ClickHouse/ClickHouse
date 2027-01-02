@@ -1,0 +1,6 @@
+-- threshold 0: stays registered between polls
+registered: 1
+-- threshold 500 < polling interval 1000: unregisters after each idle poll
+registered: 0
+-- threshold 5000 > polling interval 1000: stays registered again
+registered: 1
