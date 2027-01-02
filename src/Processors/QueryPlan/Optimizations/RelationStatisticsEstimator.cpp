@@ -3,12 +3,14 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnConst.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Planner/PlannerContext.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
@@ -272,6 +274,45 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
         return std::ranges::any_of(node->children, prunesNothingAtPlanTime);
 
     return false;
+}
+
+/// The condition `arr.size0 != 0` which the planner adds for an `ARRAY JOIN` of `arr`.
+bool isArrayJoinFilter(const ActionsDAG::Node * node, const NameSet & array_join_filter_columns)
+{
+    node = node->getWithoutAlias();
+    if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base || node->function_base->getName() != "notEquals")
+        return false;
+
+    const auto * size_column = node->children.at(0)->getWithoutAlias();
+    const auto * zero = node->children.at(1);
+    return size_column->type == ActionsDAG::ActionType::INPUT && array_join_filter_columns.contains(size_column->result_name)
+        && zero->column && zero->column->isDefaultAt(0);
+}
+
+/// `filter` and `prewhere` without the filters of `ARRAY JOIN`s, which the planner adds even if no array is empty.
+std::vector<RPNBuilderTreeNode> getMergeTreeConditionsToEstimate( // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ConditionSelectivityEstimator::estimateRelationProfile` takes std::vector
+    const ReadFromMergeTree & reading, const ActionsDAG::Node * filter, const ActionsDAG::Node * prewhere)
+{
+    NameSet array_join_filter_columns;
+    const auto & query_info = reading.getQueryInfo();
+    if (query_info.planner_context && query_info.table_expression)
+        if (const auto * table_expression_data = query_info.planner_context->getTableExpressionDataOrNull(query_info.table_expression))
+            array_join_filter_columns = table_expression_data->getArrayJoinFilterColumns();
+
+    std::vector<RPNBuilderTreeNode> conditions; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned to `estimateRelationProfile`, which takes std::vector
+    for (const auto * condition : {filter, prewhere})
+    {
+        if (!condition)
+            continue;
+
+        auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(condition->getWithoutAlias());
+        if (!std::erase_if(atoms, [&](const auto * atom) { return isArrayJoinFilter(atom, array_join_filter_columns); }))
+            conditions.emplace_back(condition, reading.getContext());
+        else if (!std::ranges::all_of(atoms, prunesNothingAtPlanTime))
+            for (const auto * atom : atoms)
+                conditions.emplace_back(atom, reading.getContext());
+    }
+    return conditions;
 }
 
 /// The input columns of `step` whose statistics give its `required_outputs` in `estimateUnaryStepStats`.
@@ -689,7 +730,8 @@ std::optional<RelationStats> estimateDirectRelationStats(
                     break;
             }
         }
-        const bool has_filter = plan_time_filter || has_prewhere_filter;
+        const auto conditions = getMergeTreeConditionsToEstimate(*reading, plan_time_filter, prewhere_node);
+        const bool has_filter = !conditions.empty();
 
         /// Runtime-filter transport may raise its hard exact-phase row cap to this estimate. Under an
         /// unindexed plan-time filter, column statistics still produce a number, but it is only a guess
@@ -730,7 +772,7 @@ std::optional<RelationStats> estimateDirectRelationStats(
             if (auto estimator = reading->getConditionSelectivityEstimator(
                     statistics_columns, analyzed_result, /*allow_without_column_statistics=*/ true))
             {
-                auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
+                auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), conditions);
                 RelationStats stats{
                     .estimated_rows = relation_profile.rows,
                     .column_stats = relation_profile.column_stats,

@@ -4026,10 +4026,27 @@ JoinTreeQueryPlan buildQueryPlanForArrayJoinNode(const QueryTreeNodePtr & array_
             QueryProcessingStage::toString(join_tree_query_plan.stage));
 
     auto plan = std::move(join_tree_query_plan.query_plan);
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+
+    if (const auto & filter = planner_context->getTableExpressionDataOrThrow(array_join_table_expression).getArrayJoinFilter())
+    {
+        const auto & header = plan.getCurrentHeader();
+        auto [filter_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
+            filter, header->getColumnsWithTypeAndName(), planner_context, empty_correlated_columns_set);
+        correlated_subtrees.assertEmpty("in ARRAY JOIN");
+
+        String filter_column_name;
+        const auto * filter_output = filter_dag.getOutputs().at(0);
+        const bool remove_filter_column = makeFilterKeepHeader(filter_dag, *header, filter_output, filter_column_name);
+
+        auto filter_step = std::make_unique<FilterStep>(header, std::move(filter_dag), filter_column_name, remove_filter_column);
+        filter_step->setStepDescription("ARRAY JOIN implied filter");
+        plan.addStep(std::move(filter_step));
+    }
+
     auto plan_output_columns = plan.getCurrentHeader()->getColumnsWithTypeAndName();
 
     ActionsDAG array_join_action_dag(plan_output_columns);
-    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
     std::unordered_set<std::string> array_join_expressions_output_nodes;
 
@@ -4464,7 +4481,11 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
         else if (table_expression_type == QueryTreeNodeType::CROSS_JOIN)
             collectTopLevelColumnIdentifiers(table_expression, planner_context, current_outer_scope_columns);
         else if (table_expression_type == QueryTreeNodeType::ARRAY_JOIN)
+        {
             collectTopLevelColumnIdentifiers(table_expression, planner_context, current_outer_scope_columns);
+            if (const auto & filter = planner_context->getTableExpressionDataOrThrow(table_expression).getArrayJoinFilter())
+                collectTopLevelColumnIdentifiers(filter, planner_context, current_outer_scope_columns);
+        }
     }
 
     std::vector<JoinTreeQueryPlan> query_plans_stack;

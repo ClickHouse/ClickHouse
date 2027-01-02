@@ -9079,6 +9079,19 @@ This is an expert-level setting which should only be used for debugging by devel
 </Note>
 )", 0, \
         {"26.9", false, true, "New optimization to fuse a filter on ARRAY JOINed columns into the ARRAY JOIN step, enabled by default."}) \
+    DECLARE(Bool, query_plan_derive_filter_from_array_join, true, R"(
+Toggles an optimization for queries with an ordinary `ARRAY JOIN` of one stored `Array` or `Map` column `arr` above a join.
+Such an `ARRAY JOIN` returns no rows for an empty array. The optimization adds the filter `arr.size0 != 0`, so rows with an empty array are dropped before the join, usually in `PREWHERE`.
+
+The filter is added only if there are joins below the `ARRAY JOIN` and all of them are `INNER ALL`, `LEFT ALL` or `CROSS` joins. It is not added for `LEFT ARRAY JOIN`, for several arrays, for computed arrays, for tables read with `FINAL`, and for the right table of a join if [join_algorithm](#join_algorithm) is only `direct`.
+Only takes effect if the settings [query_plan_enable_optimizations](#query_plan_enable_optimizations), [query_plan_filter_push_down](#query_plan_filter_push_down), [query_plan_merge_filters](#query_plan_merge_filters), [query_plan_convert_outer_join_to_inner_join](#query_plan_convert_outer_join_to_inner_join), and [optimize_functions_to_subcolumns](#optimize_functions_to_subcolumns) are 1, and [join_use_nulls](#join_use_nulls) is 0.
+Available since version 27.1.
+
+<Note>
+This is an expert-level setting which should only be used for debugging by developers. The setting may change in future in backward-incompatible ways or be removed.
+</Note>
+)", 0, \
+        {"27.1", false, true, "New optimization: an ordinary ARRAY JOIN of one stored array above a join adds the filter that drops rows with an empty array before the join."}) \
     DECLARE(Bool, query_plan_filter_push_down, true, R"(
 Toggles a query-plan-level optimization which moves filters down in the execution plan.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.

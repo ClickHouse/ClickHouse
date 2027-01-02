@@ -2261,4 +2261,25 @@ void FunctionToSubcolumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPt
     second_visitor.visit(query_tree_node);
 }
 
+QueryTreeNodePtr tryBuildNotEmptyFromArraySizes(const QueryTreeNodePtr & column_node, const ContextPtr & context)
+{
+    const auto type = column_node->getResultType();
+    if (!isArray(type) && !isMap(type))
+        return nullptr;
+
+    auto not_empty_node = std::make_shared<FunctionNode>("notEmpty");
+    not_empty_node->getArguments().getNodes().push_back(column_node->clone());
+    resolveOrdinaryFunctionNodeByName(*not_empty_node, "notEmpty", context);
+
+    QueryTreeNodePtr node = not_empty_node;
+    SubcolumnSupportCache subcolumn_support_cache;
+    auto [function_node, stored_column_node, column_source] = getTypedNodesForOptimization(node, context, subcolumn_support_cache);
+    if (!function_node || columnSourceHasFinal(column_source))
+        return nullptr;
+
+    ColumnContext column_context{stored_column_node->getColumn(), column_source, context, subcolumn_support_cache};
+    optimizeFunctionEmpty<false>(node, *function_node, column_context);
+    return function_node->getFunctionName() == "notEquals" ? node : nullptr;
+}
+
 }
