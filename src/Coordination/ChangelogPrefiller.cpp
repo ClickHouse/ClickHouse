@@ -59,7 +59,8 @@ ChangelogPrefiller::ChangelogPrefiller(std::string directory_, size_t max_size_,
     , zeros(1_MiB, '\0')
     , next_prefill_size(last_file_size_ ? nextPrefillSize(*last_file_size_, max_size_ + overallocate_size_) : max_size_)
 {
-    thread = std::make_unique<ThreadFromGlobalPool>([this] { run(); });
+    /// A permanent thread: it takes a slot of the global pool, so that it cannot hold a worker that a queued job waits for.
+    thread = std::make_unique<ThreadFromGlobalPool>(ThreadFromGlobalPoolScheduleMode::FailIfNoWorker, [this] { run(); });
 }
 
 ChangelogPrefiller::~ChangelogPrefiller()
