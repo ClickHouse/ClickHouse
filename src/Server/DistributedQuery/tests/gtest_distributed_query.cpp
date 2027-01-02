@@ -642,14 +642,14 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
 
     auto plan_nodes = [&](const String & cluster, UInt64 workers_num) -> size_t
     {
-        return getCascadesPlanningNodeCount(make_query_context(cluster, workers_num));
+        return getCascadesPlanningNodeCount(make_query_context(cluster, workers_num), /*execute_locally=*/ false, /*local_workers=*/ 0);
     };
 
     auto expect_rejected = [&](const String & cluster, int expected_code)
     {
         try
         {
-            getCascadesPlanningNodeCount(make_query_context(cluster, 5));
+            getCascadesPlanningNodeCount(make_query_context(cluster, 5), /*execute_locally=*/ false, /*local_workers=*/ 0);
             FAIL() << "expected planning to reject cluster '" << cluster << "'";
         }
         catch (const DB::Exception & e)
@@ -683,7 +683,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         auto query_ctx = make_query_context("pair", 5);
         auto ambient_ctx = Context::createCopy(query_ctx);
         ambient_ctx->setSetting("distributed_plan_worker_cluster", String("stat"));
-        EXPECT_EQ(getCascadesPlanningNodeCount(ambient_ctx), 2u);
+        EXPECT_EQ(getCascadesPlanningNodeCount(ambient_ctx, /*execute_locally=*/ false, /*local_workers=*/ 0), 2u);
     }
 
     /// A named default: the flat block is reachable both by an empty value and by its `default_cluster_name`.
