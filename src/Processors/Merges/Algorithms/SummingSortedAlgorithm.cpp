@@ -1006,7 +1006,8 @@ SummingSortedAlgorithm::SummingSortedAlgorithm(
     const String & sum_function_map_name,
     bool remove_default_values,
     bool aggregate_all_columns,
-    bool allow_tuple_element_aggregation_)
+    bool allow_tuple_element_aggregation_,
+    UInt64 limit_)
     : IMergingAlgorithmWithDelayedChunk(header_, num_inputs, std::move(description_))
     , columns_definition(
           defineColumns(*header_, description, column_names_to_sum, partition_and_sorting_required_columns, sum_function_name, sum_function_map_name, remove_default_values, aggregate_all_columns, allow_tuple_element_aggregation_))
@@ -1014,6 +1015,8 @@ SummingSortedAlgorithm::SummingSortedAlgorithm(
 {
     columns_definition.origin_header = header_;
     columns_definition.origin_description = description;
+    if (limit_)
+        merged_data.setLimit(limit_);
 }
 
 void SummingSortedAlgorithm::initialize(Inputs inputs)
@@ -1081,6 +1084,14 @@ IMergingAlgorithm::Status SummingSortedAlgorithm::merge()
             if (merged_data.isGroupStarted())
                 /// Write the data for the previous group.
                 merged_data.finishGroup();
+
+            /// Check limit first — signal finished so the pipeline terminates
+            /// without relying on downstream closing the port.
+            if (merged_data.reachedLimit())
+            {
+                last_key.reset();
+                return Status(merged_data.pull(), true);
+            }
 
             if (merged_data.hasEnoughRows())
             {
