@@ -368,9 +368,7 @@ public:
 
     void text(const ChartScene::Text & text)
     {
-        const auto * data = reinterpret_cast<const UInt8 *>(text.text.data());
-        size_t size = text.text.size();
-        auto text_width = static_cast<Float64>(UTF8::computeWidth(data, size));
+        auto text_width = static_cast<Float64>(UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.text.data()), text.text.size()));
 
         Float64 start = text.x;
         if (text.anchor == Anchor::Middle)
@@ -386,30 +384,31 @@ public:
         bool bold = text.role == TextRole::Title;
         Cell * previous = nullptr;
 
-        for (size_t pos = 0; pos < size;)
+        const auto append_to_previous = [&](std::string_view bytes)
         {
-            size_t length = std::min(UTF8::seqLength(data[pos]), size - pos);
-            auto code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(data + pos), length);
-            auto character_width = static_cast<Int64>(UTF8::computeWidth(data + pos, length));
-            std::string_view bytes(text.text.data() + pos, length);
-            pos += length;
+            if (!previous || bytes.empty())
+                return;
+            if (!previous->combining)
+            {
+                combining_characters.emplace_back();
+                previous->combining = static_cast<UInt32>(combining_characters.size());
+            }
+            combining_characters[previous->combining - 1] += bytes;
+        };
 
+        UTF8::forEachCharacter(text.text, [&](std::string_view bytes, size_t columns)
+        {
+            const std::string_view first = bytes.substr(0, UTF8::seqLength(static_cast<UInt8>(bytes[0])));
+            auto code_point = UTF8::convertUTF8ToCodePoint(first.data(), first.size());
             if (!code_point)
-                continue;
+                return;
 
+            const auto character_width = static_cast<Int64>(columns);
             if (character_width == 0)
             {
-                /// A combining character belongs to the cell of the previous character.
-                if (previous)
-                {
-                    if (!previous->combining)
-                    {
-                        combining_characters.emplace_back();
-                        previous->combining = static_cast<UInt32>(combining_characters.size());
-                    }
-                    combining_characters[previous->combining - 1] += bytes;
-                }
-                continue;
+                /// A character of zero width, e.g. a combining mark, belongs to the cell of the previous character.
+                append_to_previous(bytes);
+                return;
             }
 
             if (column >= 0 && column + character_width <= width)
@@ -417,6 +416,7 @@ public:
                 auto & cell = cells[row * width + column];
                 cell = Cell{.character = *code_point, .bold = bold};
                 previous = &cell;
+                append_to_previous(bytes.substr(first.size()));
                 for (Int64 i = 1; i < character_width; ++i)
                     cells[row * width + column + i] = Cell{.continuation = true};
             }
@@ -424,7 +424,7 @@ public:
                 previous = nullptr;
 
             column += character_width;
-        }
+        });
     }
 
     void write(WriteBuffer & out) const
