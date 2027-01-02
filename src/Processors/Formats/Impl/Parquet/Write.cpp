@@ -15,6 +15,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnObject.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Deflate/Checksums.h>
 #include <IO/DeflateOneShot.h>
@@ -822,16 +823,30 @@ struct ConverterNumberAsFixedString
     using Statistics = StatisticsFixedStringCopy<sizeof(T), /*SIGNED=*/ false>;
 
     const ColumnVector<T> & column;
-    PODArray<FixedLenByteArray> buf;
+    PODArray<uint8_t> data_buf;
+    PODArray<FixedLenByteArray> ptr_buf;
 
     explicit ConverterNumberAsFixedString(const ColumnPtr & c) : column(assert_cast<const ColumnVector<T> &>(*c)) {}
 
     const FixedLenByteArray * getBatch(size_t offset, size_t count)
     {
-        buf.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            buf[i].ptr = reinterpret_cast<const uint8_t *>(column.getData().data() + offset + i);
-        return buf.data();
+        ptr_buf.resize(count);
+        /// `IPv6` is an array of bytes.
+        if constexpr (std::endian::native == std::endian::little || std::is_same_v<T, IPv6>)
+        {
+            for (size_t i = 0; i < count; ++i)
+                ptr_buf[i].ptr = reinterpret_cast<const uint8_t *>(column.getData().data() + offset + i);
+        }
+        else
+        {
+            data_buf.resize(count * sizeof(T));
+            for (size_t i = 0; i < count; ++i)
+            {
+                unalignedStoreLittleEndian<T>(data_buf.data() + i * sizeof(T), column.getData()[offset + i]);
+                ptr_buf[i].ptr = data_buf.data() + i * sizeof(T);
+            }
+        }
+        return ptr_buf.data();
     }
 
     size_t fixedStringSize() { return sizeof(T); }
@@ -1982,8 +1997,18 @@ void writeColumnImpl(
         {
             def_size = encodeRepDefLevelsRLE(s.def.data() + def_offset, def_count, s.max_def, /*length_prefix*/ !data_page_v2, encoded);
 
-            for (size_t i = def_offset; i < def_offset + def_count; ++i)
-                ++s.column_chunk.meta_data.size_statistics.definition_level_histogram[s.def[i]];
+            auto & histogram = s.column_chunk.meta_data.size_statistics.definition_level_histogram;
+            if (s.max_def == 1 && s.max_rep == 0)
+            {
+                /// The page counts already distinguish nulls from present values.
+                histogram[0] += static_cast<Int64>(def_count - data_count);
+                histogram[1] += static_cast<Int64>(data_count);
+            }
+            else
+            {
+                for (size_t i = def_offset; i < def_offset + def_count; ++i)
+                    ++histogram[s.def[i]];
+            }
         }
 
         /// Append the values, and reset the encoder for the next page.
@@ -2754,7 +2779,7 @@ static void flushBloomFilters(FileWriteState & file, WriteBuffer & out)
 
             size_t header_size = serializeThriftStruct(indexes.bloom_filter_header, out);
             size_t data_size = indexes.bloom_filter_data.size() * sizeof(indexes.bloom_filter_data[0]);
-            out.write(indexes.bloom_filter_data.raw_data(), data_size);
+            writeArrayLittleEndian(indexes.bloom_filter_data.data(), indexes.bloom_filter_data.size(), out);
 
             column.meta_data.__set_bloom_filter_length(Int32(header_size + data_size));
             file.offset += column.meta_data.bloom_filter_length;
@@ -2906,7 +2931,7 @@ void writeFileFooter(FileWriteState & file,
                 }
                 geo_columns_metadata.push_back({column_name, geom_meta});
             }
-            else if (options.write_geometry_logical_type && type->getCustomName() && type->getCustomName()->getName() == "Geometry")
+            else if (type->getCustomName() && type->getCustomName()->getName() == "Geometry")
             {
                 /// An empty list of geometry types means that any type can be present. Without the
                 /// metadata, readers (including older versions of ClickHouse) that rely only on the
@@ -2947,7 +2972,7 @@ void writeFileFooter(FileWriteState & file,
     if (footer_size > INT32_MAX)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Parquet file metadata too big: {}", footer_size);
 
-    writeIntBinary(static_cast<int>(footer_size), out);
+    writeBinaryLittleEndian(static_cast<Int32>(footer_size), out);
     out.write("PAR1", 4);
     file.offset += footer_size + 8;
 }
