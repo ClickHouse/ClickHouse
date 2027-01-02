@@ -208,6 +208,11 @@ bool MetadataStorageFromCacheObjectStorage::writesMetadataSnapshot() const
     return underlying->writesMetadataSnapshot();
 }
 
+void MetadataStorageFromCacheObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
+{
+    underlying->registerPathSharedWithOtherServers(path, std::move(writer));
+}
+
 bool MetadataStorageFromCacheObjectStorage::supportsHardLinks() const
 {
     return underlying->supportsHardLinks();
@@ -392,6 +397,11 @@ void MetadataStorageFromCacheObjectStorageTransaction::recordBlobsReplication(co
 StoredObjects MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBlobs()
 {
     return underlying->getSubmittedForRemovalBlobs();
+}
+
+bool MetadataStorageFromCacheObjectStorageTransaction::hasAbandonedRollback() const
+{
+    return underlying->hasAbandonedRollback();
 }
 
 void MetadataStorageFromCacheObjectStorageTransaction::createMetadataFile(const std::string & path, const StoredObjects & objects)
