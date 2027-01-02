@@ -100,8 +100,15 @@ def check_settings(
     sleep_in_send_data_ms,
     sleep_after_receiving_query_ms,
 ):
-    attempts = 0
-    while attempts < 100:
+    expected = (
+        sleep_in_send_tables_status_ms,
+        sleep_in_send_data_ms,
+        sleep_after_receiving_query_ms,
+    )
+    for attempt in range(100):
+        if attempt:
+            time.sleep(1)
+
         setting1 = NODES[node_name].http_query(
             "SELECT value FROM system.settings WHERE name='sleep_in_send_tables_status_ms'"
         )
@@ -112,16 +119,14 @@ def check_settings(
             "SELECT value FROM system.settings WHERE name='sleep_after_receiving_query_ms'"
         )
 
-        if (
-            int(setting1) == sleep_in_send_tables_status_ms
-            and int(setting2) == sleep_in_send_data_ms
-            and int(setting3) == sleep_after_receiving_query_ms
-        ):
+        actual = (int(setting1), int(setting2), int(setting3))
+        if actual == expected:
             return
-        time.sleep(1)
-        attempts += 1
 
-    assert attempts < 1000
+    raise AssertionError(
+        f"Timed out waiting for sleep settings on {node_name}: "
+        f"expected {expected}, last observed {actual}"
+    )
 
 
 def check_changing_replica_events(expected_count):
