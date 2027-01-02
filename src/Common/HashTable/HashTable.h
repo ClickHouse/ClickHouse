@@ -451,7 +451,7 @@ public:
       * without the Robin Hood mode, so it never takes more memory than it takes without that mode.
       * The mode `OnMemoryPressure` is not changed: there the growth is what the hash table avoids.
       */
-    bool onCellsShifted(size_t num_cells, size_t num_elems)
+    bool ALWAYS_INLINE onCellsShifted(size_t num_cells, size_t num_elems)
     {
         if (robin_hood_mode != RobinHoodMode::Always)
             return false;
@@ -783,30 +783,35 @@ protected:
     }
 
     /// Make the cell at place_value empty by moving it and the following elements of the collision resolution chain one cell to the right.
-    /// Not inlined to keep the code of inserts small.
-    void NO_INLINE shiftCellsRight(size_t place_value)
+    void ALWAYS_INLINE shiftCellsRight(size_t place_value)
     {
-        size_t empty_place = findEmptyCell(place_value);
+        const size_t empty_place = findEmptyCell(place_value);
 
         if constexpr (GrowerWithRobinHood<Grower>)
         {
             /// Long shifts, one after another, mean that the keys pile up, and the grower makes the hash table grow sooner.
-            const size_t num_cells = empty_place >= place_value ? empty_place - place_value : empty_place + grower.bufSize() - place_value;
-            if (grower.onCellsShifted(num_cells, m_size))
+            const size_t num_cells = grower.place(common::subIgnoreOverflow(empty_place, place_value));
+            if (grower.onCellsShifted(num_cells, m_size)) [[unlikely]]
                 ProfileEvents::increment(ProfileEvents::RobinHoodHashTableFallbacks);
         }
 
+        moveCellsRight(buf, grower.bufSize() - 1, place_value, empty_place);
+    }
+
+    /// Not inlined to keep the code of inserts small.
+    /// Static to not read the fields of the hash table: with such reads here, the speed of inserts depends on the code placement.
+    static void NO_INLINE moveCellsRight(Cell * cells, size_t last_place, size_t place_value, size_t empty_place)
+    {
         if (empty_place < place_value)
         {
             /// The chain wraps around the end of the buffer.
-            size_t last_place = grower.bufSize() - 1;
-            memmove(static_cast<void *>(&buf[1]), static_cast<const void *>(&buf[0]), empty_place * sizeof(Cell));
-            memcpy(static_cast<void *>(&buf[0]), static_cast<const void *>(&buf[last_place]), sizeof(Cell));
+            memmove(static_cast<void *>(&cells[1]), static_cast<const void *>(&cells[0]), empty_place * sizeof(Cell));
+            memcpy(static_cast<void *>(&cells[0]), static_cast<const void *>(&cells[last_place]), sizeof(Cell));
             empty_place = last_place;
         }
 
-        memmove(static_cast<void *>(&buf[place_value + 1]), static_cast<const void *>(&buf[place_value]), (empty_place - place_value) * sizeof(Cell));
-        buf[place_value].setZero();
+        memmove(static_cast<void *>(&cells[place_value + 1]), static_cast<const void *>(&cells[place_value]), (empty_place - place_value) * sizeof(Cell));
+        cells[place_value].setZero();
     }
 
     /** Reorder the elements in every collision resolution chain by their optimal positions, as required in the Robin Hood mode.
