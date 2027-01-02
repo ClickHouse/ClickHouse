@@ -52,7 +52,7 @@ function run()
     then
         echo "OK${output:+ $output}"
     else
-        message=$(grep -o 'Kafka property .*(BAD_ARGUMENTS)' <<< "$output" | sed 's/: While executing [A-Za-z]*\././' | head -1)
+        message=$(grep -o 'Kafka property .*(BAD_ARGUMENTS)' <<< "$output" | sed 's/: While executing [A-Za-z0-9]*\././' | head -1)
         echo "${message:-$output}"
     fi
 }
@@ -162,7 +162,7 @@ function run_local()
     then
         echo "OK${output:+ $output}"
     else
-        message=$(grep -o 'Kafka property .*(BAD_ARGUMENTS)' <<< "$output" | sed 's/: While executing [A-Za-z]*\././' | head -1)
+        message=$(grep -o 'Kafka property .*(BAD_ARGUMENTS)' <<< "$output" | sed 's/: While executing [A-Za-z0-9]*\././' | head -1)
         echo "${message:-$output}"
     fi
 }
