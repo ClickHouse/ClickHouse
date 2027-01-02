@@ -74,6 +74,7 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
             if (array_join_dags.empty())
             {
                 result.limit = limit_step->getLimitWithOffset();
+                result.limit_can_stop_reading = !limit_step->alwaysReadTillEnd();
 
                 /// `LIMIT 0` takes no row unless it reads till end, for totals or `exact_rows_before_limit`.
                 result.no_rows_needed = limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd();
@@ -139,6 +140,9 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
         source_step_with_filter->addFilter(std::move(filter.dag), filter.column_name);
     if (collected.limit)
         source_step_with_filter->setLimit(*collected.limit);
+    if (collected.limit_can_stop_reading)
+        if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
+            read_from_merge_tree->setLimitCanStopReading();
     /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
     if (collected.no_rows_needed && !optimization_settings.make_distributed_plan)
         if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))

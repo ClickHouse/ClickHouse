@@ -381,6 +381,8 @@ struct FiltersAndLimitOfSource
     };
     VectorWithMemoryTracking<Filter> filters;
     std::optional<size_t> limit;
+    /// The `LIMIT` does not read till the end.
+    bool limit_can_stop_reading = false;
     /// A `LIMIT 0` that does not read till the end.
     bool no_rows_needed = false;
 };
