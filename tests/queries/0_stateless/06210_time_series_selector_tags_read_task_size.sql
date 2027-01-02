@@ -85,6 +85,47 @@ WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector
 ORDER BY q.log_comment
 SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
 
+-- On remote disks without a filesystem cache, a task of the tags read also covers at least 4 MiB, unless the user set that size.
+-- The test runner can set the alias `filesystem_prefetch_min_bytes_for_single_read_task`, so it's reset first.
+SET filesystem_prefetch_min_bytes_for_single_read_task = DEFAULT;
+
+DROP TABLE IF EXISTS ts_s3;
+DROP TABLE IF EXISTS ts_s3_cache;
+DROP TABLE IF EXISTS ts_local_s3;
+
+CREATE TABLE ts_s3 ENGINE = TimeSeries TAGS INNER SETTINGS storage_policy = 's3_no_cache';
+CREATE TABLE ts_s3_cache ENGINE = TimeSeries TAGS INNER SETTINGS storage_policy = 's3_cache';
+CREATE TABLE ts_local_s3 ENGINE = TimeSeries TAGS INNER SETTINGS storage_policy = 'local_remote';
+
+INSERT INTO ts_s3 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+INSERT INTO ts_s3_cache (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+INSERT INTO ts_local_s3 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+
+SELECT count() FROM timeSeriesSelector(ts_s3, 'foo', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_s3';
+
+SELECT count() FROM timeSeriesSelector(ts_s3, 'foo', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_s3_user', filesystem_prefetch_min_bytes_for_single_read_task = 3145728;
+
+SELECT count() FROM timeSeriesSelector(ts_s3_cache, 'foo', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_s3_cache';
+
+SELECT count() FROM timeSeriesSelector(ts_local_s3, 'foo', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_local_s3';
+
+SYSTEM FLUSH LOGS query_log, text_log;
+SELECT q.log_comment, extract(t.message, 'merge_tree_min_read_task_size = (\\d+)') AS min_read_task_size,
+    extract(t.message, 'merge_tree_min_bytes_per_task_for_remote_reading = (\\d+)') AS min_bytes_per_task
+FROM system.text_log AS t
+INNER JOIN
+(
+    SELECT query_id, log_comment FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '06210r_')
+) AS q USING (query_id)
+WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector' AND startsWith(t.message, 'Will execute query:')
+ORDER BY q.log_comment
+SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
+
 DROP TABLE ts;
 DROP TABLE ts12;
 DROP TABLE ts12_nr;
@@ -92,3 +133,6 @@ DROP TABLE ts_g8192;
 DROP TABLE ts_g1024;
 DROP TABLE ts_g3000;
 DROP TABLE ts_g16384;
+DROP TABLE ts_s3;
+DROP TABLE ts_s3_cache;
+DROP TABLE ts_local_s3;

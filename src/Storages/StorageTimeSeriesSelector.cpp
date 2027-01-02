@@ -17,6 +17,7 @@
 #include <Core/Settings.h>
 #include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -1553,10 +1554,17 @@ void StorageTimeSeriesSelector::readImpl(
     {
         /// Small granules must not give a stream per granule: a task covers at least 8192 rows.
         UInt64 min_read_task_size = 1;
-        if (const auto merge_tree = castStorage<MergeTreeData>(tags_table, DeferredTable::Load))
+        const auto merge_tree = castStorage<MergeTreeData>(tags_table, DeferredTable::Load);
+        if (merge_tree)
             min_read_task_size = MergeTreeDataSelectExecutor::roundRowsOrBytesToMarks(
                 /* rows_setting = */ 8192, /* bytes_setting = */ 0, (*merge_tree->getSettings())[MergeTreeSetting::index_granularity], /* bytes_granularity = */ 0);
         tags_table_settings.emplace_back("merge_tree_min_read_task_size", Field{min_read_task_size});
+
+        /// Every task opens its own readers, so small tasks cost many requests on remote disks. Not with a filesystem cache:
+        /// there smaller tasks download more in parallel on a miss.
+        if (merge_tree && !context->getSettingsRef().isChanged("merge_tree_min_bytes_per_task_for_remote_reading")
+            && std::ranges::all_of(merge_tree->getDisks(), [](const DiskPtr & disk) { return disk->isRemote() && !disk->supportsCache(); }))
+            tags_table_settings.emplace_back("merge_tree_min_bytes_per_task_for_remote_reading", Field{UInt64{4 * 1024 * 1024}});
     }
 
     /// For 'id_tags' the tags are made and registered by the final SELECT, after the rows of a time series are reduced to one
