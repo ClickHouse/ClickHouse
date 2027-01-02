@@ -22,6 +22,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -1250,7 +1251,11 @@ namespace
 constexpr std::string_view backup_data_filename = "data.bin";
 
 /// Reads all the rows of the table from Keeper into a temporary file.
-BackupEntryPtr readKeeperMapData(const String & data_zookeeper_path, const TemporaryDataOnDiskScopePtr & tmp_data, const WithRetries & with_retries)
+BackupEntryPtr readKeeperMapData(
+    const String & data_zookeeper_path,
+    const TemporaryDataOnDiskScopePtr & tmp_data,
+    const WithRetries & with_retries,
+    const QueryStatusPtr & process_list_element)
 {
     auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
     std::vector<std::string> data_children;
@@ -1292,6 +1297,10 @@ BackupEntryPtr readKeeperMapData(const String & data_zookeeper_path, const Tempo
     auto keys_it = data_children.begin();
     while (keys_it != data_children.end())
     {
+        /// The retry loop checks this only after an error.
+        if (process_list_element)
+            process_list_element->checkTimeLimit();
+
         auto step = std::min(static_cast<UInt64>(std::distance(keys_it, data_children.end())), max_multiread_size);
         write_rows(std::span{keys_it, keys_it + step});
         keys_it = keys_it + step;
@@ -1329,15 +1338,17 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
 
         auto tmp_data = std::make_shared<TemporaryDataOnDiskScope>(backup_entries_collector.getContext()->getTempDataOnDisk(), tmp_data_settings);
 
+        auto process_list_element = backup_entries_collector.getContext()->getProcessListElement();
         WithRetries with_retries(
             getLogger(fmt::format("StorageKeeperMapBackup ({})", self->getStorageID().getNameForLogs())),
             [self] { return self->getClient(); },
             BackupKeeperSettings(backup_entries_collector.getContext()),
-            backup_entries_collector.getContext()->getProcessListElement());
+            process_list_element);
 
         /// Keeper has no snapshots, so the rows are read now, while the backup still holds the lock on the table.
         backup_entries_collector.addBackupEntry(
-            joinBackupPath(path_with_data, backup_data_filename), readKeeperMapData(self->zk_data_path, tmp_data, with_retries));
+            joinBackupPath(path_with_data, backup_data_filename),
+            readKeeperMapData(self->zk_data_path, tmp_data, with_retries, process_list_element));
     };
 
     backup_entries_collector.addPostTask(post_collecting_task);
