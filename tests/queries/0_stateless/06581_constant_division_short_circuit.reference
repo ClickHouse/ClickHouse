@@ -1,0 +1,71 @@
+CASE
+1
+1
+1
+2
+0
+0
+Both arguments are constants
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+[1]
+[1]
+(1)
+(1)
+The divisor is a constant
+1	1	1	1	1	1	1	1	1	1	[1]	[1]	(1)
+1	1	1	1	1	1	1
+Other functions
+1
+1
+1
+1
+0
+0
+2
+0
+0
+1
+0
+1
+[1,1]
+[1,1]
+0
+The result is still a constant
+10
+10
+20
+0
+1
+0
+1
+An unreachable division has no effect on the result type and on the keys
+5	3
+5	3
+x	x	x
+The value is needed
+The division that is not needed is not recorded in system.errors
+1	2
+[]

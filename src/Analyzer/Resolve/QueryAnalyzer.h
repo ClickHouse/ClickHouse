@@ -498,6 +498,9 @@ private:
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.
     bool parameterized_view_arguments_in_resolve_process = false;
 
+    /// True while an argument of `if` or `multiIf` is resolved that the constant conditions make unreachable.
+    bool unreachable_argument_in_resolve_process = false;
+
     /// The working table and the `<cte_name>_settled` table of each `USING KEY` recursive CTE whose
     /// recursive members are being resolved, with the name of the table. A scalar subquery or `EXISTS`
     /// is evaluated once during analysis, while these tables are still empty, so reading them there

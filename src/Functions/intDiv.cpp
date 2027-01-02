@@ -40,11 +40,8 @@ struct DivideIntegralByConstantImpl
                 return;
 
             /// As in the generic loop, a zero divisor fails for a row, not for an empty column.
-            if constexpr (signed_by_unsigned)
-            {
-                if (size == 0)
-                    return;
-            }
+            if (size == 0)
+                return;
 
             vectorConstant(a, *b, c, size);
         }

@@ -104,6 +104,10 @@ public:
     {
         return allow_constant_folding && implementation->isSuitableForConstantFolding();
     }
+    bool throwsForConstantArguments() const override
+    {
+        return allow_constant_folding && implementation->throwsForConstantArguments();
+    }
     ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
         return implementation->getConstantResultForNonConstArguments(arguments, result_type);
