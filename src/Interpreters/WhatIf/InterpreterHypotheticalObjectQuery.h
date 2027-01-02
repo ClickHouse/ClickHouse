@@ -48,6 +48,10 @@ void validateHypotheticalIndex(
 
 /// the description of a hypothetical projection, validated as ADD PROJECTION validates it
 ProjectionDescription buildHypotheticalProjection(
-    const ASTPtr & declaration, const MergeTreeData & merge_tree, const StorageMetadataPtr & metadata, const ContextPtr & context);
+    const ASTPtr & declaration,
+    const MergeTreeData & merge_tree,
+    const StorageMetadataPtr & metadata,
+    bool if_not_exists,
+    const ContextPtr & context);
 
 }

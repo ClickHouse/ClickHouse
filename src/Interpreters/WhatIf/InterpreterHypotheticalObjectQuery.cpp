@@ -58,9 +58,11 @@ void checkHypotheticalObjectIsAddable(
     const MergeTreeData & merge_tree,
     const StorageMetadataPtr & metadata,
     const ASTPtr & declaration,
+    bool if_not_exists,
     const ContextPtr & context)
 {
     auto command_ast = make_intrusive<ASTAlterCommand>();
+    command_ast->if_not_exists = if_not_exists;
     if (declaration->as<ASTIndexDeclaration>())
     {
         command_ast->type = ASTAlterCommand::ADD_INDEX;
@@ -91,26 +93,17 @@ BlockIO createHypotheticalProjection(
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
-    const auto & projection_ast = query.projection_decl->as<ASTProjectionDeclaration &>();
-
-    /// `IF NOT EXISTS` must short-circuit before building the descriptor, matching
-    /// `ALTER TABLE ... ADD PROJECTION IF NOT EXISTS`
-    if (query.if_not_exists)
-    {
-        for (const auto & existing : store.getProjectionsForTable(table_id))
-            if (existing.name() == projection_ast.name)
-                return {};
-        if (metadata->projections.has(projection_ast.name))
-            return {};
-    }
-
     /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`,
     /// so the stored declaration does not depend on the current database of the `EXPLAIN WHATIF` that validates it again
     ASTPtr expanded_projection_decl = expandUserDefinedSQLFunctions(query.projection_decl, context);
     AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_projection_decl);
 
-    store.addProjection(
-        table_id, buildHypotheticalProjection(expanded_projection_decl, merge_tree, metadata, context), query.if_not_exists);
+    auto projection_desc = buildHypotheticalProjection(expanded_projection_decl, merge_tree, metadata, query.if_not_exists, context);
+    /// the table has a projection with this name, so the `ALTER` would add nothing
+    if (query.if_not_exists && metadata->projections.has(projection_desc.name))
+        return {};
+
+    store.addProjection(table_id, projection_desc, query.if_not_exists);
     return {};
 }
 
@@ -169,14 +162,18 @@ void checkHypotheticalObjectTableAccess(bool is_projection, const String & datab
 /// Mirrors `ALTER TABLE ... ADD PROJECTION`: the descriptor is built and validated the same way,
 /// so EXPLAIN WHATIF can never report a benefit for a projection the user could not materialize
 ProjectionDescription buildHypotheticalProjection(
-    const ASTPtr & declaration, const MergeTreeData & merge_tree, const StorageMetadataPtr & metadata, const ContextPtr & context)
+    const ASTPtr & declaration,
+    const MergeTreeData & merge_tree,
+    const StorageMetadataPtr & metadata,
+    bool if_not_exists,
+    const ContextPtr & context)
 {
     /// `LoadingStrictnessLevel::CREATE` is what a real `ADD PROJECTION` passes, so an invalid
     /// definition is rejected here rather than silently accepted and skipped later
     auto projection_desc = ProjectionDescription::getProjectionFromAST(
         declaration, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE);
 
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
+    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, if_not_exists, context);
     return projection_desc;
 }
 
@@ -253,7 +250,7 @@ void validateHypotheticalIndex(
             fmt::join(supported_types, ", "));
 
     /// validates the arguments, which get() below reads unguarded
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
+    checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, /* if_not_exists = */ false, context);
 
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF

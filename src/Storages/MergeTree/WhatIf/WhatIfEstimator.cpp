@@ -298,7 +298,7 @@ HypotheticalObjects validateHypotheticalObjects(
     {
         validate(true, entry.name(), [&]
         {
-            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, context);
+            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, /* if_not_exists = */ false, context);
         });
         /// the estimate reads the projection's columns
         if (!entry.projection.required_columns.empty())

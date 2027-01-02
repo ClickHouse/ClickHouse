@@ -1,0 +1,6 @@
+-- an invalid declaration is rejected by both statements
+-- a valid one changes nothing
+real	p	SELECT a ORDER BY b
+hypothetical	p	SELECT a ORDER BY b
+-- the name of a real projection: no error, and nothing is stored
+0
