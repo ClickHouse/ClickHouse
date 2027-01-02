@@ -748,16 +748,16 @@ ASTPtr makeWindowCall(
 
     /// ROWS BETWEEN UNBOUNDED PRECEDING AND (CURRENT ROW | UNBOUNDED FOLLOWING).
     window->frame_is_default = false;
-    window->frame_type = WindowFrame::FrameType::ROWS;
-    window->frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+    window->frame_type = WindowFrameType::ROWS;
+    window->frame_begin_type = WindowFrameBoundaryType::Unbounded;
     window->frame_begin_preceding = true;
     if (running_frame)
     {
-        window->frame_end_type = WindowFrame::BoundaryType::Current;
+        window->frame_end_type = WindowFrameBoundaryType::Current;
     }
     else
     {
-        window->frame_end_type = WindowFrame::BoundaryType::Unbounded;
+        window->frame_end_type = WindowFrameBoundaryType::Unbounded;
         window->frame_end_preceding = false;
     }
 

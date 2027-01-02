@@ -31,6 +31,15 @@ constexpr size_t max_zero_sized_nested_states = 1048576;
 
 }
 
+std::unique_ptr<UInt8[]>
+mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end)
+{
+    auto final_flags = std::make_unique_for_overwrite<UInt8[]>(row_end - row_begin);
+    for (size_t i = row_begin; i < row_end; ++i)
+        final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+    return final_flags;
+}
+
 DataTypePtr IAggregateFunction::getStateType() const
 {
     return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters);
@@ -300,6 +309,12 @@ void IAggregateFunction::insertMergeResultInto(AggregateDataPtr __restrict place
             ErrorCodes::NOT_IMPLEMENTED, "Function {} is marked as State but method insertMergeResultInto is not implemented", getName());
 
     insertResultInto(place, to, arena);
+}
+
+void IAggregateFunction::insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const
+{
+    for (size_t i = 0; i < size; ++i)
+        insertMergeResultInto(places[i], to, arena);
 }
 
 void IAggregateFunction::addBatchSparseSinglePlace(

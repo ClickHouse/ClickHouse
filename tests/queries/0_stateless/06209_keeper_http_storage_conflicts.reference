@@ -10,3 +10,7 @@ the node holds	first
 --- a set at the version the node is at
 PUT ?version=0	200
 the node holds	third
+--- a delete of a node that has a child
+POST a child	201
+DELETE ?version=-1	409
+the node holds	third

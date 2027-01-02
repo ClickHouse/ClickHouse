@@ -71,9 +71,11 @@ SELECT count(), sum(a), sum(b), sum(c), sum(d.2) FROM t_codec_case_args;
 -- The part's default codec also compresses the packed statistics file, which a type-dependent codec such as
 -- `ALP` cannot do, so automatic statistics are turned off here; that is a pre-existing limitation of
 -- type-dependent codecs in `default_compression_codec`, not a property of the spelling.
+SET allow_suspicious_codecs = 1;
 CREATE TABLE t_codec_case_default_alp (f Float64)
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'ALP(std)', auto_statistics_types = '';
+SET allow_suspicious_codecs = 0;
 
 INSERT INTO t_codec_case_default_alp SELECT number / 8 FROM numbers(1000);
 SELECT count(), sum(f) FROM t_codec_case_default_alp;

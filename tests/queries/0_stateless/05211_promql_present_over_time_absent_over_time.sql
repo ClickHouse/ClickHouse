@@ -20,44 +20,44 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('up2', map('instance', 'host1'), [(toDateTime64(1700000000, 3), 1.0)]);
 
 SELECT 'present_over_time: 1 for every series with a sample in the window, the stale host4 is dropped';
-SELECT tags, value FROM prometheusQuery(ts, 'present_over_time(up[3m])', 1700000000) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery(ts, 'present_over_time(up[3m])', time = 1700000000) ORDER BY ALL;
 
 -- The last sample is at 1700000000, so the series are present at the steps 1700000000 and 1700000200 (the 5-minute
 -- range still reaches the samples) and absent at the steps 1700000400 and 1700000600.
 SELECT 'present_over_time, range query: only the steps whose window has samples are returned';
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
-FROM prometheusQueryRange(ts, 'present_over_time(up[5m])', 1700000000, 1700000600, 200) ORDER BY ALL;
+FROM prometheusQuery(ts, 'present_over_time(up[5m])', start_time = 1700000000, end_time = 1700000600, step = 200) ORDER BY ALL;
 
 SELECT 'absent_over_time: the metric has samples in the window, so the result is empty';
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(up[3m])', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(up[3m])', time = 1700000000);
 
 SELECT 'absent_over_time: no samples anywhere, a single synthetic series without labels';
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent_metric[5m])', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent_metric[5m])', time = 1700000000);
 
 SELECT 'absent_over_time: series differing only by the metric name do not clash in the presence grid';
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time({__name__!="",instance="host1"}[3m])', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time({__name__!="",instance="host1"}[3m])', time = 1700000000);
 
 SELECT 'absent_over_time: no series matches, the labels come from the equality matchers';
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(up{instance="nohost"}[5m])', 1700000000);
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent{job="api"}[5m])', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(up{instance="nohost"}[5m])', time = 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent{job="api"}[5m])', time = 1700000000);
 
 SELECT 'absent_over_time: a subquery never infers labels, Prometheus infers them from selectors only';
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent_metric{instance="host1"}[5m:1m])', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent_metric{instance="host1"}[5m:1m])', time = 1700000000);
 
 SELECT 'absent_over_time, range query: the synthetic series appears only at the steps where the real series is gone';
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
-FROM prometheusQueryRange(ts, 'absent_over_time(up[5m])', 1700000000, 1700000600, 200);
+FROM prometheusQuery(ts, 'absent_over_time(up[5m])', start_time = 1700000000, end_time = 1700000600, step = 200);
 
 SELECT 'absent: no series matches, the labels come from the equality matchers';
-SELECT tags, value FROM prometheusQuery(ts, 'absent(up{instance="nohost"})', 1700000000);
-SELECT tags, value FROM prometheusQuery(ts, 'absent(nonexistent{job="api"})', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent(up{instance="nohost"})', time = 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent(nonexistent{job="api"})', time = 1700000000);
 
 SELECT 'absent: a series is present, so the result is empty';
-SELECT tags, value FROM prometheusQuery(ts, 'absent(up)', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent(up)', time = 1700000000);
 
 SELECT 'absent, range query: the synthetic series appears only at the steps where the real series is gone';
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
-FROM prometheusQueryRange(ts, 'absent(up)', 1700000000, 1700000600, 200);
+FROM prometheusQuery(ts, 'absent(up)', start_time = 1700000000, end_time = 1700000600, step = 200);
 
 -- `absent` and `absent_over_time` count the present series with an aggregation without keys. Such an aggregation
 -- over an empty input returns no rows when `empty_result_for_aggregation_by_empty_set` is enabled, but an empty
@@ -66,13 +66,13 @@ FROM prometheusQueryRange(ts, 'absent(up)', 1700000000, 1700000600, 200);
 SET empty_result_for_aggregation_by_empty_set = 1;
 
 SELECT 'empty_result_for_aggregation_by_empty_set does not change the results';
-SELECT tags, value FROM prometheusQuery(ts, 'absent(up{instance="nohost"})', 1700000000);
-SELECT tags, value FROM prometheusQuery(ts, 'absent(up)', 1700000000);
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent{job="api"}[5m])', 1700000000);
-SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(up[5m])', 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent(up{instance="nohost"})', time = 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent(up)', time = 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(nonexistent{job="api"}[5m])', time = 1700000000);
+SELECT tags, value FROM prometheusQuery(ts, 'absent_over_time(up[5m])', time = 1700000000);
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
-FROM prometheusQueryRange(ts, 'absent(up)', 1700000000, 1700000600, 200);
+FROM prometheusQuery(ts, 'absent(up)', start_time = 1700000000, end_time = 1700000600, step = 200);
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
-FROM prometheusQueryRange(ts, 'absent_over_time(up[5m])', 1700000000, 1700000600, 200);
+FROM prometheusQuery(ts, 'absent_over_time(up[5m])', start_time = 1700000000, end_time = 1700000600, step = 200);
 
 DROP TABLE ts;

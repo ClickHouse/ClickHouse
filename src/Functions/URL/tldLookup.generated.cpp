@@ -120941,6 +120941,6 @@ const char * TopLevelDomainLookupHash::isValid(const char * str, size_t len)
     }
     return nullptr;
 }
-#line 5062 "tldLookup.gperf"
+#line 5063 "tldLookup.gperf"
 
 // NOLINTEND(modernize-macro-to-enum, modernize-use-nullptr)

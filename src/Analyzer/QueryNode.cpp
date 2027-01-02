@@ -6,10 +6,13 @@
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
+#include <Core/Settings.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 
@@ -37,6 +40,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -124,8 +132,10 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     if (hasInterpolate() && !getInterpolate()->as<ListNode &>().getNodes().empty())
     {
         std::unordered_set<String> used_projection_columns;
+        /// The targets are lower-cased with `enable_case_insensitive_syntax`, a projection column of `*` keeps its real name.
+        const bool ignore_case = getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
         for (const auto & projection : projection_columns)
-            used_projection_columns.insert(projection.name);
+            used_projection_columns.insert(ignore_case ? toLowerCopyASCII(projection.name) : projection.name);
 
         auto & interpolate_node = getInterpolate();
         auto & interpolate_list_nodes = interpolate_node->as<ListNode &>().getNodes();
@@ -187,7 +197,8 @@ DataTypePtr QueryNode::getResultType() const
             /// In this case, if the subquery returns a non-nullable value, it'll be evaluate to `0` for empty result set.
             /// It will lead to incorrect result, because the condition `ps.ps_availqty > 0` will be true.
             /// To avoid this, we return Null value here and the condition will evaluate to false.
-            return makeNullableOrLowCardinalityNullableSafe(projection_columns[0].type);
+            const auto & type = projection_columns[0].type;
+            return makeNullableOrLowCardinalityNullableSafe(isNullableOrLowCardinalityNullable(type) ? type : removeSimpleAggregateFunction(type));
         }
         else
             /// Reachable from plain SQL: dropping `EXISTS` from `NOT EXISTS (SELECT * FROM t WHERE t.a = o.b)`
@@ -241,6 +252,8 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
         buffer << ", is_shuffle: " << is_shuffle;
     if (is_limit_after_all)
         buffer << ", is_limit_after_all: " << is_limit_after_all;
+    if (is_removal_of_unused_columns_deferred)
+        buffer << ", is_removal_of_unused_columns_deferred: " << is_removal_of_unused_columns_deferred;
 
     std::string group_by_type;
     if (is_group_by_with_rollup)
@@ -445,10 +458,14 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         projection_column.type->updateHash(state);
     }
 
-    for (const auto & projection_alias : projection_aliases_to_override)
+    /// A resolved node has already applied these aliases to `projection_columns`.
+    if (!isResolved())
     {
-        state.update(projection_alias.size());
-        state.update(projection_alias);
+        for (const auto & projection_alias : projection_aliases_to_override)
+        {
+            state.update(projection_alias.size());
+            state.update(projection_alias);
+        }
     }
 
     state.update(is_materialized);
@@ -514,6 +531,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_limit_by_all = is_limit_by_all;
     result_query_node->is_shuffle = is_shuffle;
     result_query_node->is_limit_after_all = is_limit_after_all;
+    result_query_node->is_removal_of_unused_columns_deferred = is_removal_of_unused_columns_deferred;
     result_query_node->cte_name = cte_name;
     result_query_node->projection_columns = projection_columns;
     result_query_node->settings_changes = settings_changes;

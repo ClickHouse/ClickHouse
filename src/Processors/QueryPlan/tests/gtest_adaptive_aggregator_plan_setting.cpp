@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <Core/BaseSettings.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -13,13 +15,13 @@ namespace DB
 namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
-    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows;
 }
 }
 
 using namespace DB;
 
-/// `adaptive_aggregator_combine_arg_min_max`, a name of a later query-plan serialization version, may go on the wire
+/// `adaptive_aggregator_combine_rows`, a name of a later query-plan serialization version, may go on the wire
 /// only towards a peer that knows it.
 ///
 /// The reader of `QueryPlanSerializationSettings` in a peer that predates the name throws on a name it does not
@@ -31,41 +33,37 @@ namespace
 {
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-constexpr UInt64 pre_combine_arg_min_max_version
-    = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX - 1;
+constexpr UInt64 pre_combine_rows_version
+    = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS - 1;
 
 QueryPlanSerializationSettings serializeAggregatingStep(
-    bool enable_adaptive_aggregator, UInt64 version, bool disable_thaw = false, bool combine_arg_min_max = false)
+    bool enable_adaptive_aggregator, UInt64 version, bool disable_thaw = false, bool combine_rows = false)
 {
     auto type = make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
 
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    params.enable_adaptive_aggregator = enable_adaptive_aggregator;
-    params.adaptive_aggregator_freeze_threshold = 4096;
-    params.adaptive_aggregator_freeze_threshold_bytes = 4096;
-    params.adaptive_aggregator_disable_thaw = disable_thaw;
-    params.adaptive_aggregator_combine_arg_min_max = combine_arg_min_max;
-
     AggregatingStep step(
-        std::make_shared<const Block>(header),
-        std::move(params),
-        GroupingSetsParamsList{},
-        /*final=*/true,
-        /*max_block_size=*/65536,
+        AggregationDescription(
+            std::make_shared<const Block>(header),
+            Names{"k"},
+            AggregateDescriptions{},
+            /*grouping_sets=*/{},
+            {.final = true, .only_merge = true},
+            {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .enable_adaptive_aggregator = enable_adaptive_aggregator,
+            .adaptive_aggregator_freeze_threshold = 4096,
+            .adaptive_aggregator_freeze_threshold_bytes = 4096,
+            .adaptive_aggregator_disable_thaw = disable_thaw,
+            .adaptive_aggregator_combine_rows = combine_rows,
+            .max_threads = 1,
+        },
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
         /*sort_description_for_merging=*/SortDescription{},
         /*group_by_sort_description=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number=*/false,
@@ -112,7 +110,7 @@ TEST(AdaptiveAggregatorPlanSetting, DisableThawCarriedTowardsAPeerThatKnowsTheNa
     }
 }
 
-TEST(AdaptiveAggregatorPlanSetting, CombineArgMinMaxCarriedTowardsAPeerThatKnowsTheName)
+TEST(AdaptiveAggregatorPlanSetting, CombineRowsCarriedTowardsAPeerThatKnowsTheName)
 {
     /// The value is written for a peer at the current version whichever way it is set, and reaches the remote
     /// aggregation as it was set.
@@ -120,22 +118,43 @@ TEST(AdaptiveAggregatorPlanSetting, CombineArgMinMaxCarriedTowardsAPeerThatKnows
     {
         const auto settings = serializeAggregatingStep(
             /*enable_adaptive_aggregator=*/true, current_version, /*disable_thaw=*/false,
-            /*combine_arg_min_max=*/keep);
-        EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_combine_arg_min_max")) << "keep = " << keep;
-        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max], keep);
+            /*combine_rows=*/keep);
+        EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_combine_rows")) << "keep = " << keep;
+        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows], keep);
     }
 }
 
-TEST(AdaptiveAggregatorPlanSetting, CombineArgMinMaxNotCarriedTowardsAPeerThatPredatesTheName)
+TEST(AdaptiveAggregatorPlanSetting, CombineRowsNotCarriedTowardsAPeerThatPredatesTheName)
 {
     /// A peer that knows the other adaptive names but not this one receives them without it, and stages every
     /// missed row, which changes only the speed and the memory.
     for (bool keep : {false, true})
     {
         const auto settings = serializeAggregatingStep(
-            /*enable_adaptive_aggregator=*/true, pre_combine_arg_min_max_version, /*disable_thaw=*/false,
-            /*combine_arg_min_max=*/keep);
-        EXPECT_FALSE(wireCarries(settings, "adaptive_aggregator_combine_arg_min_max")) << "keep = " << keep;
+            /*enable_adaptive_aggregator=*/true, pre_combine_rows_version, /*disable_thaw=*/false,
+            /*combine_rows=*/keep);
+        EXPECT_FALSE(wireCarries(settings, "adaptive_aggregator_combine_rows")) << "keep = " << keep;
         EXPECT_TRUE(wireCarries(settings, "enable_adaptive_aggregator")) << "keep = " << keep;
+    }
+}
+
+TEST(AdaptiveAggregatorPlanSetting, CombineRowsReadUnderItsOldName)
+{
+    /// Release 26.12 writes the setting as `adaptive_aggregator_combine_arg_min_max`, an alias of
+    /// `adaptive_aggregator_combine_rows`, so a newer worker takes the value that such an initiator
+    /// sends. The stream has the layout of `QueryPlanSerializationSettings::write`: the name, the flags
+    /// and the value of each setting, and an empty name at the end.
+    for (bool keep : {false, true})
+    {
+        WriteBufferFromOwnString out;
+        BaseSettingsHelpers::writeString("adaptive_aggregator_combine_arg_min_max", out);
+        BaseSettingsHelpers::writeFlags(BaseSettingsHelpers::Flags{}, out);
+        BaseSettingsHelpers::writeString(keep ? "1" : "0", out);
+        BaseSettingsHelpers::writeString(std::string_view{}, out);
+
+        ReadBufferFromString in(out.str());
+        QueryPlanSerializationSettings settings;
+        settings.read(in);
+        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows], keep) << "keep = " << keep;
     }
 }

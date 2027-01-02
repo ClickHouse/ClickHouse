@@ -2727,7 +2727,7 @@ def test_column_pruning(started_cluster):
         )
     )
     # Metadata reading by delta-kernel is not counted in the metric.
-    assert 105580 <= bytes_read <= 105689
+    assert 105568 <= bytes_read <= 105677
 
 
 def test_concurrent_reads(started_cluster):
@@ -3518,7 +3518,9 @@ def list_delta_data_files(started_cluster, storage_type, path):
     return sorted(
         name
         for name in names
-        if name.endswith("parquet") and not name.endswith("snappy.parquet")
+        if name.endswith("parquet")
+        and not name.endswith("snappy.parquet")
+        and "_delta_log/" not in name
     )
 
 
@@ -3791,11 +3793,16 @@ def test_concurrent_queries(started_cluster, partitioned):
         assert "commit conflict at version" in e
 
     s3_objects = list(minio_client.list_objects(bucket, result_file, recursive=True))
+    object_names = {obj.object_name for obj in s3_objects}
+    assert f"{result_file}/_delta_log/00000000000000000010.checkpoint.parquet" in object_names, object_names
+    assert f"{result_file}/_delta_log/_last_checkpoint" in object_names, object_names
     file_names = []
     for obj in s3_objects:
         print(f"File: {obj.object_name}")
-        if obj.object_name.endswith("parquet") and not obj.object_name.endswith(
-            "snappy.parquet"
+        if (
+            obj.object_name.endswith("parquet")
+            and not obj.object_name.endswith("snappy.parquet")
+            and "_delta_log/" not in obj.object_name
         ):
             file_names.append(obj.object_name)
     if partitioned:
@@ -6352,11 +6359,11 @@ def test_delta_kernel_rebuild_on_credentials_rotation(started_cluster):
     )
 
 
-def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster):
+def test_delta_kernel_retry_on_stale_token_via_catalog_provider(started_cluster):
     """Simulate delta-kernel reporting an `ExpiredToken` during snapshot init. The
     `delta_kernel_force_stale_token_error` failpoint throws the kernel error exactly
-    once; `object_storage_force_refresh_callback_success` short-circuits the catalog
-    refresh callback to succeed without an actual catalog. The retry path must rebuild
+    once; `delta_kernel_force_credentials_refresh_success` short-circuits the catalog
+    refresh to succeed without an actual catalog. The retry path must rebuild
     the snapshot and return the correct row count.
     """
     instance = started_cluster.instances["node1"]
@@ -6375,7 +6382,7 @@ def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster)
     assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
 
     retry_query_id = f"{TABLE_NAME}_retry"
-    instance.query("SYSTEM ENABLE FAILPOINT object_storage_force_refresh_callback_success")
+    instance.query("SYSTEM ENABLE FAILPOINT delta_kernel_force_credentials_refresh_success")
     # Drift the fingerprint so initOrUpdateSnapshot enters its rebuild branch; the
     # stale-token failpoint then trips inside the KernelSnapshotState ctor and the
     # retry path takes over.
@@ -6388,7 +6395,7 @@ def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster)
         )) == 100
     finally:
         instance.query("SYSTEM DISABLE FAILPOINT delta_kernel_force_credentials_fingerprint_drift")
-        instance.query("SYSTEM DISABLE FAILPOINT object_storage_force_refresh_callback_success")
+        instance.query("SYSTEM DISABLE FAILPOINT delta_kernel_force_credentials_refresh_success")
         # delta_kernel_force_stale_token_error is FIU_ONETIME and self-disables, but
         # disable defensively in case the retry path never reached it.
         instance.query("SYSTEM DISABLE FAILPOINT delta_kernel_force_stale_token_error")
@@ -6398,10 +6405,10 @@ def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster)
         "SELECT count() FROM system.text_log "
         f"WHERE query_id = '{retry_query_id}' "
         "  AND message ILIKE '%stale credentials during snapshot init; rebuilding%'"
-        "  AND message ILIKE '%refreshed via callback: true%'"
+        "  AND message ILIKE '%refreshed by the catalog provider: true%'"
     ).strip())
     assert retry_hits >= 1, (
-        f"Expected the catalog-callback retry log line to fire for query {retry_query_id}, "
+        f"Expected the catalog-provider retry log line to fire for query {retry_query_id}, "
         f"found {retry_hits} hits — the stale-token retry path was not exercised."
     )
 

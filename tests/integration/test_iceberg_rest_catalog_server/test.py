@@ -417,6 +417,11 @@ def fake_snapshot(snapshot_id, sequence_number):
     }
 
 
+# Format version 3 snapshot also carries its row id range.
+def fake_v3_snapshot(snapshot_id, sequence_number, first_row_id, added_rows):
+    return {**fake_snapshot(snapshot_id, sequence_number), "first-row-id": first_row_id, "added-rows": added_rows}
+
+
 def append_updates(snapshot):
     return [
         {"action": "add-snapshot", "snapshot": snapshot},
@@ -535,6 +540,7 @@ def test_config(started_cluster):
         "POST /v1/{prefix}/namespaces/{namespace}/register",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
+        "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials",
     ]
 
     response = catalog_request("GET", "/v1/config", expected_code=400)
@@ -999,6 +1005,9 @@ def test_table_ddl_rejects_readonly(started_cluster):
     # A schema update changes the columns, so `allow_ddl = 0` blocks it.
     schema_update = [{"action": "set-current-schema", "schema-id": 0}]
     commit_table(ns, "existing", [], schema_update, auth=("no_ddl_user", ""), expected_code=403)
+    # Format version upgrade needs DDL access too.
+    upgrade = [{"action": "upgrade-format-version", "format-version": 3}]
+    commit_table(ns, "existing", [], upgrade, auth=("no_ddl_user", ""), expected_code=403)
     change = [table_change(ns, "existing", [], schema_update)]
     commit_transaction(change, auth=("no_ddl_user", ""), expected_code=403)
 
@@ -1598,6 +1607,7 @@ def test_malformed_create_table(started_cluster):
     bad_spec = {"fields": [{"source-id": 9, "field-id": 1000, "name": "p", "transform": "identity"}]}
     unknown_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": True, "type": "bogus"}]}
     unknown_v3_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": False, "type": "unknown"}]}
+    nested_v3_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": False, "type": {"type": "list", "element-id": 2, "element-required": False, "element": "variant"}}]}
     numeric_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": True, "type": 123}]}
     bad_element_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": True, "type": {"type": "list", "element-id": 2, "element-required": True, "element": "bogus"}}]}
     bad_transform_spec = {"fields": [{"source-id": 1, "name": "p", "transform": "bogus"}]}
@@ -1612,6 +1622,7 @@ def test_malformed_create_table(started_cluster):
         {"name": "t", "schema": duplicate_ids},
         {"name": "t", "schema": unknown_type},
         {"name": "t", "schema": unknown_v3_type},
+        {"name": "t", "schema": nested_v3_type},
         {"name": "t", "schema": numeric_type},
         {"name": "t", "schema": bad_element_type},
         {"name": "t", "schema": optional_identifier},
@@ -1623,7 +1634,7 @@ def test_malformed_create_table(started_cluster):
         {"name": "t", "schema": DEFAULT_SCHEMA, "write-order": bad_transform_order},
         {"name": "t", "schema": DEFAULT_SCHEMA, "write-order": bad_direction_order},
         {"name": "t", "schema": DEFAULT_SCHEMA, "write-order": bad_null_order},
-        {"name": "t", "schema": DEFAULT_SCHEMA, "properties": {"format-version": "3"}},
+        {"name": "t", "schema": DEFAULT_SCHEMA, "properties": {"format-version": "4"}},
     ]
     for body in bodies:
         response = catalog_request("POST", tables_url(ns), json=body, expected_code=400)
@@ -2265,11 +2276,11 @@ def test_register_table_rejects_bad_requests(started_cluster):
     cluster.minio_client.put_object(BUCKET, key, io.BytesIO(b'{"a": 1}'), 8)
     assert_refused(f"s3://{BUCKET}/{key}", "table-uuid")
 
-    # Commits maintain version 2 metadata only, so other versions are refused.
-    data = json.dumps({**created["metadata"], "format-version": 3}).encode()
-    key = f"my_warehouse/{ns}/v3/metadata/v1.metadata.json"
+    # Only format versions 2 and 3 are supported.
+    data = json.dumps({**created["metadata"], "format-version": 1}).encode()
+    key = f"my_warehouse/{ns}/v1/metadata/v1.metadata.json"
     cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
-    assert_refused(f"s3://{BUCKET}/{key}", "Only format-version 2", error_type="UnsupportedOperationException")
+    assert_refused(f"s3://{BUCKET}/{key}", "Only format-version 2 and 3", error_type="UnsupportedOperationException")
 
     # The table location in the file must be inside the warehouse and outside the reserved directory.
     for name, location, message in [
@@ -2327,9 +2338,12 @@ def test_commit_rejected(started_cluster):
         [{"type": "assert-current-schema-id", "current-schema-id": 5}],
         [{"type": "assert-create"}],
     ]
+    conflicts_query = "SELECT sum(value) FROM system.events WHERE event = 'IcebergRESTCatalogCommitConflicts'"
+    conflicts_before = int(node.query(conflicts_query))
     for requirements in conflicts:
         response = commit_table(ns, "events", requirements, [], expected_code=409)
         assert_error_shape(response, "CommitFailedException")
+    assert int(node.query(conflicts_query)) == conflicts_before + len(conflicts)
 
     bad_updates = [
         ({"action": "no-such-action"}, "BadRequestException"),
@@ -2869,6 +2883,137 @@ def test_clickhouse_create_table(started_cluster):
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
 
+def test_format_version_3_row_lineage(started_cluster):
+    ns = f"v3_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+
+    metadata = create_table(ns, "events", properties={"format-version": "3"}).json()["metadata"]
+    assert metadata["format-version"] == 3
+    assert metadata["next-row-id"] == 0
+
+    # Each append moves `next-row-id` past its rows.
+    first = commit_table(ns, "events", assert_main_at(None), append_updates(fake_v3_snapshot(100, 1, 0, 5))).json()
+    assert first["metadata"]["next-row-id"] == 5
+    second = commit_table(ns, "events", assert_main_at(100), append_updates(fake_v3_snapshot(200, 2, 5, 2))).json()
+    assert second["metadata"]["next-row-id"] == 7
+    assert [s["first-row-id"] for s in second["metadata"]["snapshots"]] == [0, 5]
+
+    # Snapshot must have its row id range.
+    response = commit_table(ns, "events", assert_main_at(200), append_updates(fake_snapshot(300, 3)), expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    # Row ids below `next-row-id` are taken. Client reloads and retries.
+    response = commit_table(ns, "events", assert_main_at(200), append_updates(fake_v3_snapshot(300, 3, 6, 1)), expected_code=409)
+    assert_error_shape(response, "CommitFailedException")
+    assert load_table(ns, "events")["metadata"]["next-row-id"] == 7
+    # Row id range must fit in Int64.
+    response = commit_table(ns, "events", assert_main_at(200), append_updates(fake_v3_snapshot(300, 3, 2**63 - 1, 1)), expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+    # Staged create keeps format version. Its first snapshot moves `next-row-id` too.
+    staged = stage_create_table(ns, "staged", properties={"format-version": "3"}).json()["metadata"]
+    assert staged["format-version"] == 3
+    assert staged["next-row-id"] == 0
+    committed = commit_table(
+        ns, "staged", ASSERT_CREATE, create_updates_from_metadata(staged) + append_updates(fake_v3_snapshot(100, 1, 0, 4))
+    ).json()
+    assert committed["metadata"]["format-version"] == 3
+    assert committed["metadata"]["next-row-id"] == 4
+
+
+def test_format_version_3_types(started_cluster):
+    ns = f"v3_types_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+
+    v3_fields = [
+        {"id": 1, "name": "id", "required": True, "type": "long"},
+        {"id": 2, "name": "payload", "required": False, "type": "variant"},
+        {"id": 3, "name": "ts", "required": False, "type": "timestamp_ns"},
+        {"id": 4, "name": "nothing", "required": False, "type": "unknown"},
+    ]
+    v3_schema = {"type": "struct", "fields": v3_fields}
+    typed = create_table(ns, "typed", schema=v3_schema, properties={"format-version": "3"}).json()["metadata"]
+    assert [f["type"] for f in typed["schemas"][0]["fields"]] == ["long", "variant", "timestamp_ns", "unknown"]
+
+    # Schema evolution accepts version 3 types too.
+    new_field = {"id": 5, "name": "ts_tz", "required": False, "type": "timestamptz_ns"}
+    updates = [
+        {"action": "add-schema", "schema": {"type": "struct", "fields": v3_fields + [new_field]}},
+        {"action": "set-current-schema", "schema-id": -1},
+    ]
+    evolved = commit_table(ns, "typed", [], updates).json()["metadata"]
+    assert evolved["schemas"][-1]["fields"][-1]["type"] == "timestamptz_ns"
+
+    # Type `unknown` holds only nulls, so it must be optional.
+    required_unknown = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": True, "type": "unknown"}]}
+    response = create_table(ns, "bad", schema=required_unknown, properties={"format-version": "3"}, expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+
+def test_upgrade_format_version(started_cluster):
+    ns = f"upgrade_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    commit_table(ns, "events", assert_main_at(None), append_updates(fake_snapshot(100, 1)))
+
+    def upgrade_to(format_version):
+        return [{"action": "upgrade-format-version", "format-version": format_version}]
+
+    # Row lineage starts at upgrade. Earlier snapshot has no row ids.
+    upgraded = commit_table(ns, "events", [], upgrade_to(3)).json()["metadata"]
+    assert upgraded["format-version"] == 3
+    assert upgraded["next-row-id"] == 0
+    assert "first-row-id" not in upgraded["snapshots"][0]
+    appended = commit_table(ns, "events", assert_main_at(100), append_updates(fake_v3_snapshot(200, 2, 0, 3))).json()["metadata"]
+    assert appended["next-row-id"] == 3
+
+    # Repeated upgrade keeps `next-row-id`.
+    repeated = commit_table(ns, "events", [], upgrade_to(3)).json()["metadata"]
+    assert repeated["next-row-id"] == 3
+
+    # Downgrade is rejected.
+    response = commit_table(ns, "events", [], upgrade_to(2), expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+
+def test_clickhouse_format_version_3(started_cluster):
+    ns = f"chv3_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    table = f"rest_tables_db.`{ns}.events`"
+
+    node.query(create_database_query())
+    try:
+        node.query(
+            f"CREATE TABLE {table} (id Int64, name String) ENGINE = Iceberg SETTINGS iceberg_format_version = 3",
+            settings={"allow_experimental_database_iceberg": 1},
+        )
+        metadata = load_table(ns, "events")["metadata"]
+        assert metadata["format-version"] == 3
+        assert metadata["next-row-id"] == 0
+
+        insert = f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')"
+        node.query(insert)
+        node.query(insert)
+        assert node.query(f"SELECT count() FROM {table}") == "4\n"
+        assert load_table(ns, "events")["metadata"]["next-row-id"] == 4
+
+        # Parallel inserts hit 409 on the catalog and retry.
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(lambda _: node.query(insert), range(4)))
+        assert node.query(f"SELECT count() FROM {table}") == "12\n"
+        metadata = load_table(ns, "events")["metadata"]
+        assert metadata["next-row-id"] >= 12
+        # Each snapshot starts after row ids of previous one.
+        snapshots = sorted(metadata["snapshots"], key=lambda s: s["first-row-id"])
+        for previous, snapshot in zip(snapshots, snapshots[1:]):
+            assert previous["first-row-id"] + previous["added-rows"] <= snapshot["first-row-id"]
+
+        # pyiceberg reads what ClickHouse wrote.
+        pyiceberg_table = load_pyiceberg_catalog().load_table(f"{ns}.events")
+        assert pyiceberg_table.scan().to_arrow().num_rows == 12
+    finally:
+        node.query("DROP DATABASE IF EXISTS rest_tables_db")
+
+
 def test_secure_port(started_cluster):
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     path = "/v1/config?warehouse=my_warehouse"
@@ -2994,7 +3139,7 @@ def test_stage_create_conflicts(started_cluster):
 
     # Valid updates that the server does not support yet.
     unsupported_updates = [
-        create_updates + [{"action": "upgrade-format-version", "format-version": 3}],
+        create_updates + [{"action": "upgrade-format-version", "format-version": 1}],
         create_updates + [{"action": "set-default-spec", "spec-id": 0}],
         create_updates + create_updates[2:3],  # a second add-schema
     ]
@@ -3092,15 +3237,41 @@ def test_pyiceberg_create_table_transaction(started_cluster):
 VENDING_HEADERS = {"X-Iceberg-Access-Delegation": "vended-credentials"}
 
 
-def assert_vended_credentials(result):
-    config = result["config"]
+REFRESH_ENDPOINT_PROPERTY = "client.refresh-credentials-endpoint"
+
+
+def assert_vended_keys(config):
     # The mock STS hands out the keys of `minio_user`.
     assert config["s3.access-key-id"] == sts_access_key
     assert config["s3.secret-access-key"] == sts_secret_key
     current_time_ms = time.time() * 1000
     assert int(config["s3.session-token-expires-at-ms"]) > current_time_ms
+
+
+# Iceberg Java and Trino accept only one S3 credential.
+def single_storage_credential(result):
+    storage_credentials = result["storage-credentials"]
+    assert len(storage_credentials) == 1
+    return storage_credentials[0]
+
+
+# A staged table has no `refresh_endpoint`, because the catalog has no record of it.
+def assert_vended_credentials(result, refresh_endpoint=None):
+    assert_vended_keys(result["config"])
+    assert result["config"].get(REFRESH_ENDPOINT_PROPERTY) == refresh_endpoint
+
+    credential = single_storage_credential(result)
     # The credentials are for the table location.
-    assert result["storage-credentials"] == [{"prefix": result["metadata"]["location"], "config": config}]
+    assert credential["prefix"] == result["metadata"]["location"]
+    assert_vended_keys(credential["config"])
+
+
+def credentials_endpoint(ns, table):
+    return f"v1/my_warehouse/namespaces/{ns}/tables/{table}/credentials"
+
+
+def load_credentials(endpoint, **kwargs):
+    return catalog_request("GET", f"/{endpoint}", **kwargs)
 
 
 def assert_no_credentials(result):
@@ -3114,9 +3285,10 @@ def test_vended_credentials(started_cluster):
     create_namespace([ns])
 
     # Create, stage-create and load give credentials.
-    assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json())
+    events_endpoint = credentials_endpoint(ns, "events")
+    assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json(), events_endpoint)
     assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
-    assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS))
+    assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS), events_endpoint)
 
     # A staged table at a location picked by the client gets credentials too.
     custom = f"{BASE_LOCATION}/custom/{ns}"
@@ -3131,16 +3303,41 @@ def test_vended_credentials(started_cluster):
 
     # The header can list several mechanisms.
     headers = {"X-Iceberg-Access-Delegation": "remote-signing, vended-credentials"}
-    assert_vended_credentials(load_table(ns, "events", headers=headers))
+    assert_vended_credentials(load_table(ns, "events", headers=headers), events_endpoint)
 
     # A commit response has no credentials.
-    committed = commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json()
-    assert "config" not in committed
-    assert "storage-credentials" not in committed
+    assert_no_credentials(commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json())
 
     # Register gives credentials, because clients use its response as a loaded table.
     metadata_location = unregister_table(ns, "events").json()["metadata-location"]
-    assert_vended_credentials(register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json())
+    registered = register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json()
+    assert_vended_credentials(registered, credentials_endpoint(ns, "registered"))
+
+
+def test_load_credentials(started_cluster):
+    parent = f"vended_{uuid.uuid4().hex[:8]}"
+    create_namespace([parent])
+    create_namespace([parent, "a b"])
+    table = create_table(f"{parent}\x1fa b", "my events", headers=VENDING_HEADERS).json()
+
+    # Names in the endpoint path are percent-encoded.
+    endpoint = table["config"][REFRESH_ENDPOINT_PROPERTY]
+    assert endpoint == f"v1/my_warehouse/namespaces/{parent}%1Fa%20b/tables/my%20events/credentials"
+
+    # The endpoint needs no `X-Iceberg-Access-Delegation` header.
+    result = load_credentials(endpoint).json()
+    assert list(result) == ["storage-credentials"]
+    credential = single_storage_credential(result)
+    assert credential["prefix"] == table["metadata"]["location"]
+    assert_vended_keys(credential["config"])
+
+    # A user who cannot write gets credentials too.
+    load_credentials(endpoint, auth=("readonly_user", ""))
+
+    response = load_credentials(credentials_endpoint(parent, "missing"), expected_code=404)
+    assert_error_shape(response, "NoSuchTableException")
+    response = load_credentials(credentials_endpoint("missing", "events"), expected_code=404)
+    assert_error_shape(response, "NoSuchNamespaceException")
 
 
 def test_vended_credentials_need_header(started_cluster):
@@ -3187,9 +3384,7 @@ def overwrite_metadata_file(metadata_location, metadata):
 
 
 def vended_prefix(ns, table):
-    result = load_table(ns, table, headers=VENDING_HEADERS)
-    (credential,) = result["storage-credentials"]
-    return credential["prefix"]
+    return single_storage_credential(load_table(ns, table, headers=VENDING_HEADERS))["prefix"]
 
 
 # A client with write credentials can overwrite `location` in the metadata file.
@@ -3221,7 +3416,9 @@ def test_vended_credentials_readonly_user(started_cluster):
     readonly_auth = ("readonly_user", "")
 
     # A user who cannot write gets credentials on load.
-    assert_vended_credentials(load_table(ns, "events", auth=readonly_auth, headers=VENDING_HEADERS))
+    assert_vended_credentials(
+        load_table(ns, "events", auth=readonly_auth, headers=VENDING_HEADERS), credentials_endpoint(ns, "events")
+    )
 
     response = create_table(ns, "forbidden", auth=readonly_auth, headers=VENDING_HEADERS, expected_code=403)
     assert_error_shape(response, "ForbiddenException")
