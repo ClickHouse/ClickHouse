@@ -305,6 +305,10 @@ void applyOrderedGroupByTopKToSplit(
 /// Let an aggregation's output conversion skip the keys of the groups a HAVING count() bound above it rejects
 size_t tryPushHavingPrefilterIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
+/// Let the read below a final aggregation whose HAVING bound requires a minimum count() skip the granules that cannot
+/// hold a group with that many rows, when the first primary key column is an aggregation key
+size_t tryPushHavingCountBoundIntoReading(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
+
 /// push top-k below a LEFT/RIGHT join by the sort key or its unique prefix
 size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 

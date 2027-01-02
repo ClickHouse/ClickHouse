@@ -1230,6 +1230,13 @@ void optimizeTreeSecondPass(
             stack, root, [&](auto & frame_node) { tryPushHavingPrefilterIntoAggregation(&frame_node, nodes, extra_settings); });
     }
 
+    /// Behind the pass above and the bucket top-K, whose bounds it reads.
+    if (optimization_settings.aggregation_having_count_pruning && optimization_settings.aggregation_having_prefilter)
+    {
+        traverseQueryPlan(
+            stack, root, [&](auto & frame_node) { tryPushHavingCountBoundIntoReading(&frame_node, nodes, extra_settings); });
+    }
+
     /// After every pass that changes the plan, so that the plan it measures and switches is the settled one.
     considerEnablingParallelReplicas(optimization_settings, root, query_plan);
 
