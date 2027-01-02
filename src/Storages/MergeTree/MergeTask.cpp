@@ -1839,6 +1839,27 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
+/// the projection parts keep their order only if the key reads the same values as at the write
+static bool sortingKeyReadsChangedValues(const ProjectionDescription & projection, const MergeTreeData::DataPartsVector & parts)
+{
+    /// a merge changes the layout of a dynamic column
+    if (std::ranges::any_of(projection.metadata->getSortingKey().expression->getRequiredColumnsWithTypes(),
+            [](const auto & column) { return column.type->hasDynamicStructure(); }))
+        return true;
+
+    /// an ALTER can change a type without a rewrite, and the key can depend on the type alone
+    return std::ranges::any_of(parts, [&](const auto & part)
+    {
+        auto projection_part = part->getProjectionParts().find(projection.name);
+        return projection_part != part->getProjectionParts().end()
+            && std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
+            {
+                auto stored_column = projection_part->second->tryGetColumn(column.name);
+                return stored_column && stored_column->type->getName() != column.type->getName();
+            });
+    });
+}
+
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && columns.hasAlias(identifier->name()))
@@ -2025,7 +2046,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
             && !projection.where_clause_ast
             && !some_source_column_expired
-            && global_ctx->metadata_snapshot->hasSortingKey();
+            && (global_ctx->metadata_snapshot->hasSortingKey()
+                || !sortingKeyReadsChangedValues(projection, global_ctx->future_part->parts));
 
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,
@@ -4184,11 +4206,11 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         /// If projection needs part offset mapping, add _part_index column to build this mapping.
         /// Without a sorting key the merge concatenates the source parts, so nothing is recorded:
         /// `_parent_part_offset` is shifted by the starting offset of the part (see MergeTreeSequentialSource).
-        /// Such projections are merged only if the merge cannot drop rows, see prepareProjectionsToMergeAndRebuild.
+        /// a merge that may drop rows records the mapping even then
         if (projection->with_parent_part_offset)
         {
             chassert(global_ctx->merged_part_offsets == nullptr);
-            if (global_ctx->metadata_snapshot->hasSortingKey())
+            if (global_ctx->metadata_snapshot->hasSortingKey() || global_ctx->rows_reduction != RowsReduction::None)
             {
                 chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());
                 global_ctx->merged_part_offsets = make_merged_part_offsets();
