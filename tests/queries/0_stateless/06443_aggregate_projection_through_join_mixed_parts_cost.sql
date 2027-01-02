@@ -6,6 +6,9 @@
 
 SET enable_analyzer = 1, enable_parallel_replicas = 0, optimize_use_projections = 1, optimize_use_aggregate_projections_through_join = 1,
     query_plan_use_new_logical_join_step = 1, force_optimize_projection = 0, prefer_optimize_projection = 0;
+-- The aggregation of the parts without the projection is under the join, where a limit of the number of keys would apply
+-- to other keys, so the projection is not used with such a limit (the test configuration sets one).
+SET max_rows_to_group_by = 0;
 
 DROP TABLE IF EXISTS fact_mostly_without_projection;
 DROP TABLE IF EXISTS fact_mostly_with_projection;
