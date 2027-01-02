@@ -57,7 +57,6 @@ void DarwinDirectoryWatchState::setSnapshot(Listing && new_snapshot)
     followed_files.clear();
     for (const auto & [name, state] : snapshot)
         followed_files.emplace(state.inode, name);
-    has_snapshot = true;
 }
 
 }

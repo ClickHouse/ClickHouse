@@ -4,13 +4,25 @@
 namespace DB
 {
 FileLogDirectoryWatcher::FileLogDirectoryWatcher(
-    const std::string & path_, StorageFileLog & storage_, std::unordered_map<uint64_t, std::string> read_files_, ContextPtr context_)
-    : path(path_)
+    const std::string & path_, StorageFileLog & storage_, ContextPtr context_)
+    : WithContext(context_)
+    , path(path_)
     , storage(storage_)
-    , read_files(std::move(read_files_))
     , log(getLogger("FileLogDirectoryWatcher(" + path + ")"))
-    , dw(std::make_unique<DirectoryWatcherBase>(*this, path, context_))
 {
+#if defined(OS_LINUX)
+    dw = std::make_unique<DirectoryWatcherBase>(*this, path, getContext());
+#endif
+}
+
+void FileLogDirectoryWatcher::onDirectoryListed(std::unordered_map<uint64_t, std::string> read_files_)
+{
+    read_files = std::move(read_files_);
+#if defined(OS_LINUX)
+    dw->flushEvents();
+#elif defined(OS_DARWIN)
+    dw = std::make_unique<DirectoryWatcherBase>(*this, path, getContext());
+#endif
 }
 
 FileLogDirectoryWatcher::Events FileLogDirectoryWatcher::getEventsAndReset()

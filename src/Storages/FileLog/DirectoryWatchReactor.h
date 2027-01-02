@@ -72,13 +72,27 @@ public:
     /// callback.
     void remove(DirectoryWatcherBase & watcher);
 
+#if defined(OS_LINUX)
+    /// Returns once the events queued before the call have been handed to the owner of `watcher`.
+    void flush(DirectoryWatcherBase & watcher);
+#endif
+
 private:
     static constexpr size_t max_events_per_wait = 64;
 
     struct Command
     {
+        enum class Type
+        {
+            Add,
+            Remove,
+#if defined(OS_LINUX)
+            Flush,
+#endif
+        };
+
         DirectoryWatcherBase * watcher;
-        bool is_add;
+        Type type;
         std::promise<void> done;
     };
 
@@ -136,6 +150,7 @@ private:
     void closeInotifyDescriptors();
     void attachWatcher(DirectoryWatcherBase & watcher, std::unique_ptr<WatcherRegistration> registration);
     void detachWatcher(WatcherRegistration & registration);
+    void completeFlushes();
     /// Reads the events of `inotify_fd` and hands them to the watchers.
     void dispatchEvents(int inotify_fd);
     /// Reads exactly the events that are in the queue of `inotify_fd` right now and hands them to the watchers, so
@@ -163,6 +178,8 @@ private:
     /// deadline while decoding, and the loop scans all of them for the earliest and the expired ones. On expiry the
     /// watcher is committed as it is.
     std::unordered_set<WatcherRegistration *> waiting_for_pairing;
+    /// The `Flush` commands whose watcher may still hold its events back. Used only by the reactor thread.
+    std::vector<Command> pending_flushes;
     /// The events are read here and decoded at once, so one buffer serves all the watchers.
     std::string buffer;
     /// The watchers that got events in the current read, to commit their events once per read. It is empty between

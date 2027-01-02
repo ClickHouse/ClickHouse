@@ -55,7 +55,7 @@ struct DarwinDirectoryWatchState
     /// The inode of each followed file to the name it was watched (or read) under, see `DirectoryWatcherBase::scan`.
     std::unordered_map<UInt64, std::string> followed_files;
 
-    /// The name of each file of the directory to its state, as of the last scan.
+    /// The name of each file of the directory to its state, as of the last scan (initially, the files the table reads).
     Listing snapshot;
     std::map<std::string, WatchedFd> watched_fds;
     /// The name of each descriptor of `watched_fds`, to find the file that an event of the descriptor is for.
@@ -87,10 +87,6 @@ struct DarwinDirectoryWatchState
     /// Inodes of watched files whose modification `onVnodeEvent` reported at once since the last committed scan. The
     /// scan does not report their changed fingerprint again, so a file being written does not reset the backoff.
     std::set<UInt64> reported_modifications;
-
-    /// Whether the first snapshot, the baseline of the files that already existed, has been taken. Until then
-    /// the scans only take the snapshot and emit no events.
-    bool has_snapshot = false;
 
     UInt64 milliseconds_to_wait;
 

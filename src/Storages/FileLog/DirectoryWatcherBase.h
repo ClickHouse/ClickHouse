@@ -90,6 +90,10 @@ public:
     /// Returns the directory being watched.
     [[nodiscard]] const std::string & directory() const;
 
+#if defined(OS_LINUX)
+    void flushEvents();
+#endif
+
 private:
     friend class DirectoryWatchReactor;
 

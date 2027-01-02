@@ -44,6 +44,8 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -301,6 +303,7 @@ void StorageFileLog::loadPath()
     SCOPE_EXIT({
         if (!path_loaded)
         {
+            directory_watch.reset();
             file_infos.context_by_name.clear();
             file_infos.file_names.clear();
         }
@@ -311,13 +314,9 @@ void StorageFileLog::loadPath()
     chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
     chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
 
-    if (path_is_directory)
-    {
-        std::unordered_map<UInt64, String> read_files;
-        for (const auto & [inode, meta] : file_infos.meta_by_inode)
-            read_files.emplace(inode, meta.file_name);
-        directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
-    }
+    /// An added file is read from its start, so its event has to be applied before anything is read.
+    if (directory_watch)
+        updateFileInfos();
 
     path_loaded = true;
 }
@@ -349,16 +348,17 @@ void StorageFileLog::loadFiles()
     auto absolute_path = std::filesystem::absolute(path);
     absolute_path = absolute_path.lexically_normal(); /// Normalize path.
 
-    std::vector<String> matching_files;
+    std::unique_ptr<FileLogDirectoryWatcher> watch;
+    std::map<String, UInt64> found_files;
     /// Files that the glob excludes but whose inode has a stored meta, with that inode.
-    std::vector<std::pair<String, UInt64>> rotated_files;
+    std::map<String, UInt64> rotated_files;
 
     if (std::filesystem::is_regular_file(absolute_path))
     {
         path_is_directory = false;
         root_data_path = absolute_path.parent_path();
 
-        matching_files.push_back(absolute_path.filename());
+        found_files.emplace(absolute_path.filename(), getInode(absolute_path));
     }
     else
     {
@@ -386,50 +386,62 @@ void StorageFileLog::loadFiles()
             root_data_path = directory;
         }
 
-        /// Just consider file with depth 1
-        for (const auto & dir_entry : std::filesystem::directory_iterator{root_data_path})
-        {
-            if (!dir_entry.is_regular_file())
-                continue;
-            String file_name = dir_entry.path().filename();
-            struct stat file_stat{};
-            if (fileNameMatches(file_name))
-                matching_files.push_back(std::move(file_name));
-            else if (stat(dir_entry.path().c_str(), &file_stat) == 0 && file_infos.meta_by_inode.contains(file_stat.st_ino))
-                rotated_files.emplace_back(std::move(file_name), file_stat.st_ino);
-        }
-    }
+        /// Before the listing, so that no change of the directory is missed.
+        watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, getContext());
 
-    /// Get files inode
-    std::vector<std::pair<String, UInt64>> found_files;
-    for (auto & file : matching_files)
-    {
-        auto inode = getInode(getFullDataPath(file));
-        found_files.emplace_back(std::move(file), inode);
+        std::unordered_set<UInt64> listed_inodes;
+        auto list_directory = [&]
+        {
+            found_files.clear();
+            rotated_files.clear();
+            listed_inodes.clear();
+            /// Just consider file with depth 1
+            for (const auto & dir_entry : std::filesystem::directory_iterator{root_data_path})
+            {
+                if (!dir_entry.is_regular_file())
+                    continue;
+                String file_name = dir_entry.path().filename();
+                struct stat file_stat{};
+                /// A name that is created again during the listing can be returned twice: the events tell about the second file.
+                if (fileNameMatches(file_name))
+                {
+                    const auto inode = tryGetInode(dir_entry.path());
+                    if (inode && found_files.emplace(std::move(file_name), *inode).second)
+                        listed_inodes.insert(*inode);
+                }
+                else if (stat(dir_entry.path().c_str(), &file_stat) == 0 && file_infos.meta_by_inode.contains(file_stat.st_ino))
+                {
+                    if (rotated_files.emplace(std::move(file_name), file_stat.st_ino).second)
+                        listed_inodes.insert(file_stat.st_ino);
+                }
+            }
+        };
+
+        list_directory();
+        /// A file renamed during the listing can be missed under both names: look again before its offset is dropped below.
+        if (std::ranges::any_of(file_infos.meta_by_inode, [&](const auto & meta) { return !listed_inodes.contains(meta.first); }))
+            list_directory();
     }
 
     /// A file with several names (hard links) is read under one of them: the name it was read under, if that name
     /// still has it (whether or not it matches the glob), otherwise a matching name, otherwise a non-matching one.
     /// A file renamed to a non-matching name while it was read (log rotation) keeps being read.
-    std::ranges::sort(found_files);
-    std::ranges::sort(rotated_files);
-    auto has_stored_name = [this](const std::pair<String, UInt64> & file)
+    auto has_stored_name = [this](const String & file_name, UInt64 inode)
     {
-        auto meta = file_infos.meta_by_inode.find(file.second);
-        return meta != file_infos.meta_by_inode.end() && meta->second.file_name == file.first;
+        auto meta = file_infos.meta_by_inode.find(inode);
+        return meta != file_infos.meta_by_inode.end() && meta->second.file_name == file_name;
     };
     std::unordered_set<UInt64> inodes_with_name;
-    auto add_files = [&](std::vector<std::pair<String, UInt64>> & files, bool only_stored_names)
+    auto add_files = [&](const std::map<String, UInt64> & files, bool only_stored_names)
     {
-        for (auto & file : files)
+        for (const auto & [file_name, inode] : files)
         {
-            if (only_stored_names && !has_stored_name(file))
+            if (only_stored_names && !has_stored_name(file_name, inode))
                 continue;
-            /// A name added in the first pass has its inode in the set, so it is not visited again after the move.
-            if (!inodes_with_name.insert(file.second).second)
+            if (!inodes_with_name.insert(inode).second)
                 continue;
-            file_infos.context_by_name.emplace(file.first, FileContext{.inode = file.second});
-            file_infos.file_names.push_back(std::move(file.first));
+            file_infos.context_by_name.emplace(file_name, FileContext{.inode = inode});
+            file_infos.file_names.push_back(file_name);
         }
     };
     add_files(found_files, true);
@@ -483,6 +495,15 @@ void StorageFileLog::loadFiles()
                 disk->removeFileIfExists(getFullMetaPath(meta.file_name));
         }
         file_infos.meta_by_inode.swap(valid_metas);
+    }
+
+    if (watch)
+    {
+        std::unordered_map<UInt64, String> read_files;
+        for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            read_files.emplace(inode, meta.file_name);
+        watch->onDirectoryListed(std::move(read_files));
+        directory_watch = std::move(watch);
     }
 }
 
@@ -556,12 +577,19 @@ void StorageFileLog::deserialize()
 
 UInt64 StorageFileLog::getInode(const String & file_name)
 {
+    if (const auto inode = tryGetInode(file_name))
+        return *inode;
+    throw Exception(ErrorCodes::CANNOT_STAT, "Can not get stat info of file {}", file_name);
+}
+
+std::optional<UInt64> StorageFileLog::tryGetInode(const String & file_name)
+{
     struct stat file_stat{};
-    if (stat(file_name.c_str(), &file_stat))
-    {
-        throw Exception(ErrorCodes::CANNOT_STAT, "Can not get stat info of file {}", file_name);
-    }
-    return file_stat.st_ino;
+    if (stat(file_name.c_str(), &file_stat) == 0)
+        return file_stat.st_ino;
+    if (errno == ENOENT)
+        return std::nullopt;
+    throw Exception(ErrorCodes::CANNOT_STAT, "Can not get stat info of file {}", file_name);
 }
 
 void StorageFileLog::read(
@@ -1418,8 +1446,8 @@ bool StorageFileLog::updateFileInfos()
                     break;
                 /// Check if it is a regular file, and new file may be renamed or removed.
                 /// Another name of a file that is still read here (a hard link) is not read again.
-                if (!std::filesystem::is_regular_file(file_path) || !fileNameMatches(file_name)
-                    || isReadUnderOtherName(file_name, getInode(file_path)))
+                const auto inode = std::filesystem::is_regular_file(file_path) ? tryGetInode(file_path) : std::nullopt;
+                if (!inode || !fileNameMatches(file_name) || isReadUnderOtherName(file_name, *inode))
                 {
                     name_is_read[file_name] = false;
                     /// The file read under this name, if any, was replaced by one that is not read, e.g. a file moved in
@@ -1429,9 +1457,7 @@ bool StorageFileLog::updateFileInfos()
                 }
                 else
                 {
-                    auto inode = getInode(file_path);
-
-                    onFileAppeared(file_name, inode);
+                    onFileAppeared(file_name, *inode);
 
                     /// An added file is read from offset 0, so any on-disk meta
                     /// under this name is stale. Drop it to stay consistent with
@@ -1439,10 +1465,10 @@ bool StorageFileLog::updateFileInfos()
                     /// stored offset and raises LOGICAL_ERROR.
                     disk->removeFileIfExists(getFullMetaPath(file_name));
 
-                    if (auto it = file_infos.meta_by_inode.find(inode); it != file_infos.meta_by_inode.end())
+                    if (auto it = file_infos.meta_by_inode.find(*inode); it != file_infos.meta_by_inode.end())
                         it->second = FileMeta{.file_name = file_name};
                     else
-                        file_infos.meta_by_inode.emplace(inode, FileMeta{.file_name = file_name});
+                        file_infos.meta_by_inode.emplace(*inode, FileMeta{.file_name = file_name});
                 }
                 break;
             }
@@ -1479,13 +1505,12 @@ bool StorageFileLog::updateFileInfos()
                     break;
                 /// Similar to DW_ITEM_ADDED, but if it removed from an old file
                 /// should obtain old meta file and rename meta file
-                if (std::filesystem::is_regular_file(file_path))
+                const auto inode = std::filesystem::is_regular_file(file_path) ? tryGetInode(file_path) : std::nullopt;
+                if (inode)
                 {
-                    auto inode = getInode(file_path);
-
                     /// Another name of a file that is still read here (a hard link) is not read again.
-                    if (isReadUnderOtherName(file_name, inode)
-                        || (!fileNameMatches(file_name) && !file_infos.meta_by_inode.contains(inode) && !renamed_from_read))
+                    if (isReadUnderOtherName(file_name, *inode)
+                        || (!fileNameMatches(file_name) && !file_infos.meta_by_inode.contains(*inode) && !renamed_from_read))
                     {
                         /// The file read under this name, if any, was replaced by one that is not read.
                         if (auto it = file_infos.context_by_name.find(file_name); it != file_infos.context_by_name.end())
@@ -1493,10 +1518,10 @@ bool StorageFileLog::updateFileInfos()
                         break;
                     }
 
-                    onFileAppeared(file_name, inode);
+                    onFileAppeared(file_name, *inode);
 
                     /// File has been renamed, we should also rename meta file
-                    if (auto it = file_infos.meta_by_inode.find(inode); it != file_infos.meta_by_inode.end())
+                    if (auto it = file_infos.meta_by_inode.find(*inode); it != file_infos.meta_by_inode.end())
                     {
                         auto old_name = it->second.file_name;
                         it->second.file_name = file_name;
@@ -1504,12 +1529,13 @@ bool StorageFileLog::updateFileInfos()
                         /// std::filesystem would resolve them against the process CWD and silently skip
                         /// the rename, leaving a stale meta file that collides when the name is reused
                         /// (e.g. a logrotate rename chain processed in one batch).
-                        if (disk->existsFile(getFullMetaPath(old_name)))
+                        /// The names are equal if the file was listed after the rename.
+                        if (old_name != file_name && disk->existsFile(getFullMetaPath(old_name)))
                             disk->replaceFile(getFullMetaPath(old_name), getFullMetaPath(file_name));
                     }
                     /// The rename source was not tracked, e.g. it was created and renamed within one batch
                     else
-                        file_infos.meta_by_inode.emplace(inode, FileMeta{.file_name = file_name});
+                        file_infos.meta_by_inode.emplace(*inode, FileMeta{.file_name = file_name});
                 }
                 break;
             }

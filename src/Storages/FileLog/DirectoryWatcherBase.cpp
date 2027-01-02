@@ -75,7 +75,11 @@ DirectoryWatcherBase::DirectoryWatcherBase(
         const auto & settings = owner.storage.getFileLogSettings();
         watch_state = std::make_unique<DarwinDirectoryWatchState>(
             (*settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds());
-        watch_state->followed_files = owner.read_files;
+        /// With no known time and size, the first scan reports each file as modified, and the table looks for new rows.
+        DarwinDirectoryWatchState::Listing read_files;
+        for (const auto & [inode, name] : owner.read_files)
+            read_files.emplace(name, DarwinDirectoryWatchState::FileState{.inode = inode, .mtime_ns = -1, .size = -1});
+        watch_state->setSnapshot(std::move(read_files));
 
         watch_state->dir_fd = ::open(path.c_str(), O_EVTONLY | O_CLOEXEC);
         if (watch_state->dir_fd == -1)
@@ -191,6 +195,12 @@ void DirectoryWatcherBase::onPairingTimeout()
 {
     unpaired_moves.clear();
     commitEvents();
+}
+
+void DirectoryWatcherBase::flushEvents()
+{
+    if (registered)
+        reactor->flush(*this);
 }
 
 void DirectoryWatcherBase::onWatchRemoved()
@@ -480,34 +490,7 @@ void DirectoryWatcherBase::onTimer()
 {
     const auto now = std::chrono::steady_clock::now();
 
-    /// Pre-existing files are loaded by `StorageFileLog::loadFiles`, so like inotify the first snapshot emits no events.
-    /// A transient failure is retried: an empty baseline would re-emit every pre-existing file as ADDED.
     DarwinDirectoryWatchState::Listing current_files_inodes;
-    if (!watch_state->has_snapshot)
-    {
-        try
-        {
-            if (scanFilesAndUpdateWatches(current_files_inodes))
-            {
-                watch_state->next_scan = now;
-                return;
-            }
-            /// The baseline emits no events of the listing, but the files it watches may have been modified since.
-            if (emitDeferredModifications(current_files_inodes))
-                has_uncommitted_events = true;
-            watch_state->structural_change_pending = false;
-            watch_state->reported_modifications.clear();
-            watch_state->setSnapshot(std::move(current_files_inodes));
-            watch_state->unlinked_inodes.clear();
-        }
-        catch (const std::exception & e)
-        {
-            LOG_WARNING(getLogger("FileLogDirectoryWatcher"), "Failed to take the first snapshot of watched directory {}, will retry: {}", path, e.what());
-        }
-        watch_state->next_scan = now + std::chrono::milliseconds(watch_state->milliseconds_to_wait);
-        return;
-    }
-
     const auto & settings = owner.storage.getFileLogSettings();
     auto & snapshot = watch_state->snapshot;
     auto & deleted_files = watch_state->deleted_files;
@@ -537,9 +520,8 @@ void DirectoryWatcherBase::onTimer()
 
     /// Track identities by inode so a rename is recognized even when the source is recreated in the same window
     /// (`a -> b` plus a fresh `a` stays a MOVED pair, preserving the offset). An inode is trusted for move detection
-    /// only when it maps to exactly one name on both sides (guards against hard links).
+    /// only when the snapshot has it under exactly one name. Of its current names (hard links), one is the new name.
     std::map<UInt64, size_t> snapshot_inode_count;
-    std::map<UInt64, size_t> current_inode_count;
     std::map<UInt64, std::string> snapshot_inode_name;
     std::map<UInt64, std::string> current_inode_name;
     for (const auto & [name, state] : snapshot)
@@ -548,26 +530,29 @@ void DirectoryWatcherBase::onTimer()
         snapshot_inode_name[state.inode] = name;
     }
     for (const auto & [name, state] : current_files_inodes)
-    {
-        ++current_inode_count[state.inode];
         current_inode_name[state.inode] = name;
-    }
 
-    /// True if `inode` uniquely identifies one name on each side and those names differ, i.e. it
-    /// is a rename of that inode from its old name to its new name.
+    /// True if `inode` had one name, does not have it anymore, and has another one, i.e. it is a rename of that inode
+    /// from its old name to `current_inode_name`.
     auto is_rename = [&](UInt64 inode)
     {
         auto sc = snapshot_inode_count.find(inode);
-        auto cc = current_inode_count.find(inode);
-        if (sc == snapshot_inode_count.end() || cc == current_inode_count.end() || sc->second != 1 || cc->second != 1)
+        if (sc == snapshot_inode_count.end() || sc->second != 1 || !current_inode_name.contains(inode))
             return false;
+        const auto & old_name = snapshot_inode_name.at(inode);
         /// An unlinked name is not a rename source, even when a hard link brings its inode back.
-        if (deleted_files.contains(snapshot_inode_name.at(inode)))
+        if (deleted_files.contains(old_name))
             return false;
         /// Nor is a file that lost a link and gained a name the path matches (the last scan listed all such names): it is new.
         if (unlinked_inodes.contains(inode) && owner.storage.fileNameMatches(current_inode_name.at(inode)))
             return false;
-        return snapshot_inode_name.at(inode) != current_inode_name.at(inode);
+        auto it = current_files_inodes.find(old_name);
+        return it == current_files_inodes.end() || it->second.inode != inode;
+    };
+
+    auto is_rename_target = [&](const std::string & name, UInt64 inode)
+    {
+        return is_rename(inode) && current_inode_name.at(inode) == name;
     };
 
     /// A name keeps its identity if it exists on both sides with the same inode and was not
@@ -586,7 +571,7 @@ void DirectoryWatcherBase::onTimer()
     std::vector<std::string> move_targets;
     for (const auto & [name, state] : current_files_inodes)
     {
-        if (!same_identity(snapshot, name, state.inode) && is_rename(state.inode))
+        if (is_rename_target(name, state.inode))
             move_targets.push_back(name);
     }
 
@@ -665,7 +650,7 @@ void DirectoryWatcherBase::onTimer()
     /// Arrived identities that are genuinely new (including a name whose inode was replaced).
     for (const auto & [name, state] : current_files_inodes)
     {
-        if (same_identity(snapshot, name, state.inode) || is_rename(state.inode))
+        if (same_identity(snapshot, name, state.inode) || is_rename_target(name, state.inode))
             continue;
         changed = true;
         if (eventMask() & DW_ITEM_ADDED)
@@ -681,7 +666,7 @@ void DirectoryWatcherBase::onTimer()
         const DarwinDirectoryWatchState::FileState * previous = nullptr;
         if (same_identity(snapshot, name, state.inode))
             previous = &snapshot.at(name);
-        else if (is_rename(state.inode))
+        else if (is_rename_target(name, state.inode))
             previous = &snapshot.at(snapshot_inode_name.at(state.inode));
         else
             continue;
