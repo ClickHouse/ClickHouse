@@ -6,6 +6,7 @@ namespace DB
 {
 
 class ASTAssignment;
+class ASTFunction;
 class ASTIdentifier;
 class ColumnsDescription;
 
@@ -58,5 +59,8 @@ void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data, bool 
 /// The same for the defaults of all columns, which share their aliases. Without `check` it only renames.
 /// With `skip_aliases` it does not change the expressions of `ALIAS` columns.
 void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData & data, bool check, bool skip_aliases = false);
+
+/// The argument that a TTL takes for a table (its name or a subquery): `t` of `x IN t`, the first one of `joinGet` and `dictGet`.
+const IAST * getTableArgumentOfFunctionInTTL(const ASTFunction & function);
 
 }

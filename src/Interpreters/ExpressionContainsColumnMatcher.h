@@ -5,6 +5,8 @@
 namespace DB
 {
 
+bool isColumnMatcher(const IAST & ast);
+
 /// The first column matcher (`*`, `t.*`, `COLUMNS(...)`, `t.COLUMNS(...)`) in the expression AST, or nullptr.
 ///
 /// A matcher expands into the columns of the query's table sources, so it has no meaning in an expression that

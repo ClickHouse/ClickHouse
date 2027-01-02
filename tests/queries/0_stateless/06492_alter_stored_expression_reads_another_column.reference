@@ -1,0 +1,13 @@
+a column becomes a Nested
+i	length(concat(toString(zz), o2))
+the text of the same ALTER names another column
+a qualified name
+from_tuple
+the column stays, but does not hide the Nested any more
+a column becomes a field of another column
+a field becomes a plain column
+a name with and without the table is one of two columns
+from_field	alias
+a field becomes a column of the same name
+a name in a subquery
+refused also in expressions that cannot read a whole Nested

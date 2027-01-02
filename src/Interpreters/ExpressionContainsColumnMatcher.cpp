@@ -15,14 +15,14 @@
 namespace DB
 {
 
-namespace
-{
-
 bool isColumnMatcher(const IAST & ast)
 {
     return ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>() || ast.as<ASTColumnsRegexpMatcher>()
         || ast.as<ASTColumnsListMatcher>() || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>();
 }
+
+namespace
+{
 
 const IAST * findColumnMatcherInExpressionImpl(const IAST & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {

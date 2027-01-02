@@ -120,8 +120,7 @@ bool canReferToAlias(const String & name, const String & alias)
 }
 
 /// A subquery resolves its names against its own tables, so a name in it is never the column. Neither is, in a TTL, the
-/// table of `x IN t` (`x IN (SELECT * FROM t)`) or the first argument of `joinGet` and `dictGet`:
-/// `MarkTableIdentifiersVisitor` makes them table names even when a column has that name.
+/// name of a table.
 void collectSubqueryHashes(const IAST & ast, bool is_ttl, VectorWithMemoryTracking<IASTHash> & hashes)
 {
     checkStackSize();
@@ -131,16 +130,11 @@ void collectSubqueryHashes(const IAST & ast, bool is_ttl, VectorWithMemoryTracki
         return;
     }
 
-    if (const auto * function = ast.as<ASTFunction>(); is_ttl && function && function->arguments)
+    if (const auto * function = ast.as<ASTFunction>(); is_ttl && function)
     {
-        std::optional<size_t> table_argument;
-        if (functionIsInOrGlobalInOperator(function->name))
-            table_argument = 1;
-        else if (functionIsJoinGet(function->name) || functionIsDictGet(function->name))
-            table_argument = 0;
-        const auto & arguments = function->arguments->children;
-        if (table_argument && *table_argument < arguments.size() && arguments[*table_argument]->as<ASTIdentifier>())
-            hashes.push_back(arguments[*table_argument]->getTreeHash(/*ignore_aliases=*/ false));
+        const auto * table_argument = getTableArgumentOfFunctionInTTL(*function);
+        if (table_argument && table_argument->as<ASTIdentifier>())
+            hashes.push_back(table_argument->getTreeHash(/*ignore_aliases=*/ false));
     }
 
     for (const auto & child : ast.children)
@@ -176,6 +170,22 @@ bool hasAliasOfRename(const IAST & ast, const RenameColumnData & data)
         backQuote(data.column_name), backQuote(data.rename_to), alias_in, renamed, ast.formatForErrorMessage());
 }
 
+}
+
+/// `MarkTableIdentifiersVisitor` makes these arguments table names (`x IN t` is `x IN (SELECT * FROM t)`).
+const IAST * getTableArgumentOfFunctionInTTL(const ASTFunction & function)
+{
+    if (!function.arguments)
+        return nullptr;
+
+    std::optional<size_t> position;
+    if (functionIsInOrGlobalInOperator(function.name))
+        position = 1;
+    else if (functionIsJoinGet(function.name) || functionIsDictGet(function.name))
+        position = 0;
+
+    const auto & arguments = function.arguments->children;
+    return position && *position < arguments.size() ? arguments[*position].get() : nullptr;
 }
 
 void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const

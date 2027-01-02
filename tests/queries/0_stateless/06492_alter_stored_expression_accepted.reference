@@ -1,0 +1,46 @@
+accepted: another type, or the definition is written again
+1	['a']	c
+accepted: a later command of the same ALTER adds the column
+1	x2	x3
+accepted: the definition reads the whole Nested before and after
+1	['a']	['c']
+i	length(toString(nw))
+bb	toString(nw)
+k.a	arrayMap(q -> (q.1), nw)
+m.a	nw
+z	toString(nw)
+n.b	arrayMap(q -> (q.1), nw)
+accepted: the name is not the Nested
+json_value
+ABC
+accepted: the expression reads the same field as before
+id	UInt64
+public	LowCardinality(String)
+tup	Tuple(p String)
+x	UInt8
+raw_a	raw_x
+default_a
+FIELD	FIELD
+FIELD	FIELD
+accepted: the name is a column again
+nw	DEFAULT
+accepted: the expression reads an alias
+p	SELECT toDate(ts) AS day, count() GROUP BY day
+publicpublic
+c
+d
+id
+accepted: the column keeps its name or is renamed
+i	length(public)
+i	length(public)
+i	length(tup.p)
+ALIAS	B
+accepted: APPLY gets a new column, or the definition is written again
+1	a	secret	b
+accepted: a list has its own order
+COLUMNS(c, a)
+accepted: the matcher only copies the columns, or selects the fields of a column
+1	a	m	('p','q')
+['b']
+accepted: EXCEPT and FROM do not name a column to read
+1	open	other	later
