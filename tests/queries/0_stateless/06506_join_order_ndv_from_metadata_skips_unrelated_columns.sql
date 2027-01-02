@@ -39,7 +39,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, ProfileEvents['CompressedReadBufferBlocks'] > 0
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06506_%'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06506_key', '06506_unrelated')
 ORDER BY log_comment;
 
 DROP TABLE t;
