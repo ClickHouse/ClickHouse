@@ -701,7 +701,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
 {
     /// The execute path measures memory usage via a dedicated Thread-level tracker created under the
     /// current query tracker.
-    // The merge path can't use this because it recieves pre-allocated state that can not be covered by
+    // The merge path can't use this because it receives pre-allocated state that can not be covered by
     // the memory tracker, so it falls back to the delta in query memory.
     memory_usage_before_aggregation = getCurrentQueryMemoryUsage();
     if (!params.only_merge)

@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: h3ToGeo needs binary with Uber H3 libary
+-- no-fasttest: h3ToGeo needs binary with Uber H3 library
 
 -- Test for setting 'h3togeo_lon_lat_result_order'
 
