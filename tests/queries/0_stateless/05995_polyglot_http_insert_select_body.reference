@@ -1,0 +1,25 @@
+--- deferred chunked INSERT SELECT without a body inserts (expect: 10 1) ---
+10	1
+NOT_IMPLEMENTED
+--- deferred chunked INSERT SELECT with a body is rejected (expect: 10 1) ---
+10	1
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+--- no insert when an HTTP body follows a polyglot INSERT with a foreign CTE (expect: 10 1) ---
+10	1
+--- the body of a polyglot SELECT that looks like an INSERT is not dropped (expect: NOT_IMPLEMENTED) ---
+NOT_IMPLEMENTED
+--- the same SELECT without a body (expect: 10) ---
+10
+--- the body is not dropped when the query switches its own dialect (expect: NOT_IMPLEMENTED) ---
+NOT_IMPLEMENTED
+--- the SELECT populates the query result cache (expect: 10) ---
+10
+--- the body is not dropped on a query result cache hit (expect: NOT_IMPLEMENTED) ---
+NOT_IMPLEMENTED
+--- the cache hit without a body (expect: 10) ---
+10
+--- an input() in an unused CTE does not read the body (expect: NOT_IMPLEMENTED twice, then 10 1) ---
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+10	1

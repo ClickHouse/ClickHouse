@@ -1,4 +1,6 @@
 #include <Common/DateLUTImpl.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
@@ -56,6 +58,7 @@
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 #include <Parsers/ExpressionListParsers.h>
@@ -63,6 +66,7 @@
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/hideSecretsInUnparsedQuery.h>
+#include <Parsers/ParserSetQuery.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/quoteString.h>
 #include <Parsers/toOneLineQuery.h>
@@ -328,6 +332,80 @@ namespace FailPoints
     if (data[7] == 42)
         __builtin_trap();
 #endif
+}
+
+/// Whether the inline data of `insert` points into the transpiled query text owned by the context,
+/// i.e. the statement came from a foreign SQL dialect (see the `polyglot` branch below).
+static bool hasTranspiledInlineData(const ASTInsertQuery & insert, const ContextPtr & context)
+{
+    const String & transpiled = context->getTranspiledQuery();
+    if (transpiled.empty() || !insert.data)
+        return false;
+    return insert.data >= transpiled.data() && insert.data <= transpiled.data() + transpiled.size();
+}
+
+using IdentifierCounts = UnorderedMapWithMemoryTracking<String, size_t>;
+
+static void countIdentifierNames(const IAST & ast, IdentifierCounts & counts)
+{
+    checkStackSize();
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        ++counts[identifier->name()];
+    for (const auto & child : ast.children)
+        countIdentifierNames(*child, counts);
+}
+
+static void collectWithElements(const ASTPtr & ast, VectorWithMemoryTracking<std::pair<IAST *, ASTPtr>> & elements)
+{
+    checkStackSize();
+    for (const auto & child : ast->children)
+    {
+        if (child->as<ASTWithElement>())
+            elements.emplace_back(ast.get(), child);
+        collectWithElements(child, elements);
+    }
+}
+
+/// Whether the `SELECT` of an `INSERT` reads the `input` table function, i.e. the request body, in the part of the query
+/// that is executed. An `input` in a CTE that nothing references (`WITH unused AS (SELECT * FROM input('x Int32'))
+/// INSERT INTO t SELECT 10`) is never executed and does not read the body, so unreferenced CTEs are removed from a copy
+/// of the query until none is left, and the rest is searched for `input`. A reference is approximated by an identifier
+/// with the name of the CTE anywhere outside its definition, regardless of scopes: a name that the query uses for
+/// something else keeps the CTE, which only makes the body be read (as before) instead of rejected.
+static bool insertSelectReadsInputFunction(const ASTInsertQuery & insert)
+{
+    ASTPtr select = insert.select->clone();
+    bool removed = true;
+    while (removed)
+    {
+        removed = false;
+        IdentifierCounts all_names;
+        countIdentifierNames(*select, all_names);
+
+        VectorWithMemoryTracking<std::pair<IAST *, ASTPtr>> elements;
+        collectWithElements(select, elements);
+        for (const auto & [parent, element] : elements)
+        {
+            const String & name = element->as<const ASTWithElement &>().name;
+            IdentifierCounts own_names;
+            countIdentifierNames(*element, own_names);
+            const auto all_it = all_names.find(name);
+            const auto own_it = own_names.find(name);
+            const size_t all_count = all_it == all_names.end() ? 0 : all_it->second;
+            const size_t own_count = own_it == own_names.end() ? 0 : own_it->second;
+            if (all_count > own_count)
+                continue;
+
+            /// The copy is only searched, never executed, so an emptied `WITH` list can stay in place.
+            auto & children = parent->children;
+            children.erase(std::find(children.begin(), children.end(), element));
+            removed = true;
+        }
+    }
+
+    ASTPtr input_function;
+    ASTInsertQuery::tryFindInputFunction(select, input_function);
+    return input_function != nullptr;
 }
 
 static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
@@ -2914,6 +2992,26 @@ static BlockIO executeQueryImpl(
     /// Whether the text of the query is ClickHouse SQL, read by `ParserQuery`, rather than a text in another dialect.
     bool is_clickhouse_sql = false;
 
+    bool check_external_data_after_deferred_continue = false;
+    /// `istr` is moved into `ASTInsertQuery::tail` before this callback runs, so the buffer to
+    /// inspect is remembered separately. It stays alive as long as the query AST does, except for an
+    /// `INSERT ... SELECT`, whose `tail` is reset early: then `external_data_buffer_owner` keeps it alive.
+    ReadBuffer * external_data_buffer = nullptr;
+    ReadBufferPtr external_data_buffer_owner;
+    auto check_external_data_after_deferred_continue_callback = [&]
+    {
+        if (!check_external_data_after_deferred_continue)
+            return;
+
+        check_external_data_after_deferred_continue = false;
+        if (!external_data_buffer->eof())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Processing a query in a foreign SQL dialect together with external data "
+                "(the HTTP request body) is not supported: the query is transpiled as a whole and "
+                "must carry all its data inline");
+    };
+
     /// Parse the query from string.
     try
     {
@@ -2958,18 +3056,64 @@ static BlockIO executeQueryImpl(
         }
         else if (settings[Setting::dialect] == Dialect::polyglot && use_request_dialect)
         {
-            /// Pass through to `ParserPolyglotQuery` which handles SET queries
-            /// internally (via the standard parser) even when the feature gate
-            /// is off.  This lets users recover from misconfigured profiles
-            /// (e.g. `SET dialect = 'clickhouse'`) without being locked out.
-            ParserPolyglotQuery parser(
-                max_query_size_for_query_text,
-                max_parser_depth_for_query_text,
-                max_parser_backtracks_for_query_text,
-                settings[Setting::polyglot_dialect],
-                end,
-                settings[Setting::enable_polyglot_dialect]);
-            out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+            /// A SET query is standard ClickHouse SQL and is parsed as-is, so that
+            /// `dialect`/`polyglot_dialect` can always be changed back (and before the
+            /// feature gate, to recover from a misconfigured profile). The client makes the
+            /// same decision with the same function (see `parsePolyglotNativeStatement`).
+            /// Once the input is taken as such a statement, it is parsed with the ordinary
+            /// error reporting, so e.g. `SET max_threads = 1 garbage` is a syntax error rather
+            /// than input for the transpiler. Everything else is
+            /// transpiled to ClickHouse SQL up front: the transpiled text is kept alive on
+            /// the query context, and inline INSERT data (`data`/`end`) points into that
+            /// live buffer and is processed by the normal path. `begin`/`end` (the original
+            /// query text) are deliberately left untouched, so that the logging/hashing
+            /// below still reflects what the user submitted, not the transpiled SQL.
+            bool is_native_statement = false;
+            {
+                Tokens tokens(begin, end, max_query_size_for_query_text);
+                IParser::Pos token_iterator(
+                    tokens,
+                    static_cast<uint32_t>(max_parser_depth_for_query_text),
+                    static_cast<uint32_t>(max_parser_backtracks_for_query_text));
+                ASTPtr probe;
+                Expected probe_expected;
+                is_native_statement = parsePolyglotNativeStatement(token_iterator, probe, probe_expected);
+            }
+
+            if (is_native_statement)
+            {
+                is_clickhouse_sql = true;
+                ParserPolyglotNativeStatement parser;
+                out_ast = parseQuery(
+                    parser, begin, end, "", max_query_size_for_query_text,
+                    max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+            }
+            else
+            {
+                if (!settings[Setting::enable_polyglot_dialect])
+                    throw Exception(
+                        ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Support for polyglot SQL transpiler is disabled (turn on setting 'enable_polyglot_dialect')");
+
+                const String source_dialect = settings[Setting::polyglot_dialect];
+                if (source_dialect.empty())
+                    throw Exception(
+                        ErrorCodes::SYNTAX_ERROR,
+                        "The `polyglot_dialect` setting must not be empty. "
+                        "Please specify the source SQL dialect (e.g. 'sqlite', 'mysql', 'postgresql').");
+
+                /// Keep the transpiled query alive for the whole query lifetime (see Context).
+                context->setTranspiledQuery(transpilePolyglotToClickHouse(
+                    std::string_view(begin, static_cast<size_t>(end - begin)), source_dialect, max_query_size_for_query_text));
+                const String & transpiled = context->getTranspiledQuery();
+                const char * transpiled_begin = transpiled.data();
+                const char * transpiled_end = transpiled.data() + transpiled.size();
+
+                ParserQuery parser(transpiled_end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+                out_ast = parseQuery(
+                    parser, transpiled_begin, transpiled_end, "", max_query_size_for_query_text,
+                    max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
+            }
         }
         else if (settings[Setting::dialect] == Dialect::trino && use_request_dialect)
         {
@@ -3208,12 +3352,44 @@ static BlockIO executeQueryImpl(
 #endif
         }
 
+        /// A foreign-dialect INSERT carries all of its data inline: the transpiler rewrites the
+        /// whole statement at once, so the inline data belongs to the transpiled buffer and is
+        /// parsed with ClickHouse (not foreign) syntax. External data appended after the query —
+        /// the HTTP request body for `POST /?query=INSERT ... &dialect=polyglot` — never goes
+        /// through the transpiler and does not count towards `max_query_size`, so accepting it
+        /// would mix two different parsing rules in a single INSERT. Reject it instead of
+        /// silently reading it, mirroring the client-side rule for stdin and INFILE
+        /// (see `send_query_verbatim` in ClientBase). The check uses `getInsertAST` so that an
+        /// `EXPLAIN INSERT ... VALUES`, which carries its inline data in the nested `INSERT`, is
+        /// guarded as well.
+        const char * query_begin = begin;
         const char * query_end = end;
 
         if (out_ast)
         {
-            if (const auto * insert_query = out_ast->as<ASTInsertQuery>(); insert_query && insert_query->data)
-                query_end = insert_query->data;
+            /// Cut the inline INSERT data out of the query text used for logging/processlist,
+            /// so that inserted row values are never written to `system.query_log` and friends.
+            /// `getInsertAST` also unwraps an `EXPLAIN INSERT ... VALUES`, which carries inline data
+            /// in its nested `INSERT` — the parsers locate the data boundary the same way.
+            if (const auto * insert_query = getInsertAST(out_ast); insert_query && insert_query->data)
+            {
+                if (hasTranspiledInlineData(*insert_query, context))
+                {
+                    /// Polyglot dialect: `[begin, end)` is the original foreign-dialect query, but
+                    /// the parsed AST (and thus `data`) points into the transpiled buffer owned by
+                    /// the context. The inline-data boundary cannot be mapped back onto the original
+                    /// text (transpilation rewrites the query), so log the transpiled header up to
+                    /// the data instead — it carries the INSERT target and column list but no row
+                    /// values, and reflects what was actually executed.
+                    query_begin = context->getTranspiledQuery().data();
+                    query_end = insert_query->data;
+                }
+                else if (context->getTranspiledQuery().empty())
+                {
+                    /// The usual case: `data` points into `[begin, end)` (the query buffer).
+                    query_end = insert_query->data;
+                }
+            }
         }
 
         /// Replace ASTQueryParameter with ASTLiteral for prepared statements.
@@ -3229,12 +3405,12 @@ static BlockIO executeQueryImpl(
             if (visitor.getNumberOfReplacedParameters())
                 query = out_ast->formatWithSecretsOneLine();
             else
-                query.assign(begin, query_end);
+                query.assign(query_begin, query_end);
         }
         else
         {
             /// Copy query into string. It will be written to log and presented in processlist. If an INSERT query, string will not include data to insertion.
-            query.assign(begin, query_end);
+            query.assign(query_begin, query_end);
         }
 
         /// Wipe any sensitive information (e.g. passwords) from the query.
@@ -3358,6 +3534,30 @@ static BlockIO executeQueryImpl(
                 checkQueryIsAllowedOnIntrospectionPort(*out_ast, *context);
 
             const bool run_query_in_background_before_settings_from_query = settings[Setting::run_query_in_background].value;
+            /// The dialect that parsed the text. The query's own `SETTINGS dialect = ...` changes the live setting in
+            /// `applySettingsFromQuery` below, but not the way the text was already parsed.
+            const bool parsed_with_polyglot_dialect = settings[Setting::dialect] == Dialect::polyglot;
+
+            /// A background run re-parses the original query text (see `executeQueryInBackground`) with a copy of `context`,
+            /// which by then carries the query's own `SETTINGS` clause. Remember the settings that governed the parse of the
+            /// text, so that e.g. `SELECT 1 SETTINGS enable_polyglot_dialect = 0` under the `polyglot` dialect, or
+            /// `SETTINGS dialect = 'clickhouse'` on a transpiled query, is not accepted here and then rejected or interpreted
+            /// differently by the background run.
+            SettingsChanges parse_settings_for_background;
+            if (run_query_in_background_before_settings_from_query && !flags.background)
+            {
+                static constexpr std::array parse_setting_names{
+                    "dialect",
+                    "enable_polyglot_dialect",
+                    "polyglot_dialect",
+                    "allow_settings_after_format_in_insert",
+                    "implicit_select",
+                    "max_query_size",
+                    "max_parser_depth",
+                    "max_parser_backtracks"};
+                for (const auto * name : parse_setting_names)
+                    parse_settings_for_background.emplace_back(name, settings.get(name));
+            }
 
             /// Construction settings in a non-last `UNION` arm's own `SETTINGS` clause are per-arm;
             /// wrap each such arm with its own `SELECT`/`WHERE`/`ORDER BY`/`LIMIT`/`OFFSET` and remove
@@ -3459,7 +3659,8 @@ static BlockIO executeQueryImpl(
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "A query whose data streams over the connection cannot be run in the background");
 
-                auto background_query_execution_started = executeQueryInBackground(std::string_view(begin, end), context);
+                auto background_query_execution_started
+                    = executeQueryInBackground(std::string_view(begin, end), context, parse_settings_for_background);
                 background_query_dispatched = true;
                 background_query_execution_started.get();
                 BlockIO io;
@@ -3523,6 +3724,57 @@ static BlockIO executeQueryImpl(
                 out_ast->format(buf, enforce_strict_identifier_format_settings);
             }
 
+            /// A transpiled `INSERT ... SELECT` does not read the request body either, unless it selects from `input` in the
+            /// executed part of the query (not only in a CTE that nothing references):
+            /// the body that would continue its SQL text (`WITH c AS (SELECT 1) INSERT INTO t SELECT 10` and the body
+            /// `+ 1`) is not part of the transpiled query, and must not be silently dropped.
+            const auto transpiled_insert_ignores_external_data = [&context](const ASTInsertQuery & insert)
+            {
+                if (insert.select)
+                {
+                    if (context->getTranspiledQuery().empty())
+                        return false;
+                    return !insertSelectReadsInputFunction(insert);
+                }
+                return insert.data && hasTranspiledInlineData(insert, context);
+            };
+            /// The HTTP handler parses the query from the URL alone when its text looks like an `INSERT` (see
+            /// `url_query_starts_with_insert` in `HTTPHandler`). For a query in a foreign dialect that guess is made with
+            /// the ClickHouse lexer, which does not know the lexical rules of that dialect: a BigQuery line comment
+            /// `#comment ) INSERT INTO t` inside a CTE can make a `SELECT` look like an `INSERT`. A query that is not an
+            /// `INSERT` does not read the request body, so the body, which would otherwise continue its SQL text, must
+            /// not be silently dropped either. The dialect is the one that parsed the text, not the one the query's own
+            /// `SETTINGS` clause may have switched to since.
+            const bool foreign_query_ignores_external_data = flags.parse_query_from_initial_buffer
+                && parsed_with_polyglot_dialect && !out_ast->as<ASTInsertQuery>();
+            const auto * inline_data_insert = getInsertAST(out_ast);
+            if (istr
+                && (foreign_query_ignores_external_data
+                    || (inline_data_insert && transpiled_insert_ignores_external_data(*inline_data_insert))))
+            {
+                /// The body cannot be inspected before the deferred HTTP 100 Continue response is sent
+                /// (that happens later, after the quota checks), so in that case rely on what the client
+                /// announced in the request headers instead of touching the buffer: reading it here would
+                /// wait for a body that the client only sends after receiving the 100 Continue response.
+                /// A chunked request has no header-level emptiness signal, so check it after the quota checks
+                /// send that response. A deferred `100 Continue` without a body (see
+                /// `03353_http_100_continue.sh`) is fine and keeps working. Without the deferral the buffer is
+                /// authoritative.
+                check_external_data_after_deferred_continue = http_continue_callback && flags.http_request_body_is_chunked;
+                external_data_buffer = istr.get();
+                const bool has_external_data = http_continue_callback
+                    ? flags.http_request_has_body
+                    : !istr->eof();
+                if (has_external_data)
+                    throw Exception(
+                        ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing a query in a foreign SQL dialect together with external data "
+                        "(the HTTP request body) is not supported: the query is transpiled as a whole and "
+                        "must carry all its data inline");
+            }
+
+            /// The external data is attached to a top-level INSERT only: that is the only form whose
+            /// data section is streamed from the request body (an explained INSERT is never executed).
             if (auto * insert_query = out_ast->as<ASTInsertQuery>())
                 insert_query->tail = std::move(istr);
 
@@ -3633,7 +3885,11 @@ static BlockIO executeQueryImpl(
                 }
             }
 
-            insert_query->tail.reset();
+            /// The deferred check of the request body after the HTTP `100 Continue` response still reads it.
+            if (check_external_data_after_deferred_continue)
+                external_data_buffer_owner = std::move(insert_query->tail);
+            else
+                insert_query->tail.reset();
         }
         else if (!insert_query || !insert_query->returning)
         {
@@ -3686,7 +3942,10 @@ static BlockIO executeQueryImpl(
 
             /// Invoke HTTP 100-Continue callback after async insert quota checks are completed
             if (http_continue_callback && !internal)
+            {
                 http_continue_callback();
+                check_external_data_after_deferred_continue_callback();
+            }
 
             auto result = queue->pushQueryWithInlinedData(out_ast, context);
 
@@ -3740,7 +3999,10 @@ static BlockIO executeQueryImpl(
         {
             /// Invoke HTTP 100-Continue callback if it was not invoked yet
             if (http_continue_callback && !internal)
+            {
                 http_continue_callback();
+                check_external_data_after_deferred_continue_callback();
+            }
         }
 
         QueryResultCachePtr query_result_cache = context->getQueryResultCache();
@@ -3990,7 +4252,10 @@ static BlockIO executeQueryImpl(
 
                 /// Invoke HTTP 100-Continue callback after quota checks are completed
                 if (http_continue_callback && !internal)
+                {
                     http_continue_callback();
+                    check_external_data_after_deferred_continue_callback();
+                }
 
                 /// The optimization of the plan, done below, can run subqueries to build the sets of `IN`.
                 if (result_header_callback && interpreter_with_analyzer)
@@ -4069,6 +4334,15 @@ static BlockIO executeQueryImpl(
                                 result_details.query_cache_entry_expires_at = expires_at;
                     }
                 }
+            }
+            else if (check_external_data_after_deferred_continue && http_continue_callback && !internal)
+            {
+                /// A query result cache hit returns the cached result without executing the query, but a request body
+                /// that a misclassified foreign-dialect query would silently drop must still be rejected, as on a cache
+                /// miss. The quota was already charged for the hit above, so the deferred HTTP `100 Continue` response
+                /// can be sent now to receive the body and inspect it.
+                http_continue_callback();
+                check_external_data_after_deferred_continue_callback();
             }
         }
 
@@ -5233,7 +5507,7 @@ private:
 
 }
 
-std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context)
+std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context, const SettingsChanges & parse_settings)
 {
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::implicit_transaction] && settings[Setting::throw_on_unsupported_query_inside_transaction])
@@ -5245,6 +5519,9 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
     /// The caller keeps using its own context to finish the response, so the background query gets its own copy.
     auto background_context = Context::createCopy(context);
     background_context->makeQueryContext();
+    /// Restore the parse-time settings: the background run parses `query` again and applies its `SETTINGS` clause itself.
+    for (const auto & change : parse_settings)
+        background_context->setSetting(change.name, change.value);
 
     struct ExecutionStart
     {
