@@ -1,0 +1,16 @@
+0	0	0	0	0	0
+SELECT __table1.number AS `if(NULL, row_number() OVER (ORDER BY number ASC), number)`\nFROM numbers(2) AS __table1
+SELECT __table1.number AS `multiIf(NULL, row_number() OVER (ORDER BY number ASC), number)`\nFROM numbers(2) AS __table1\nSETTINGS optimize_multiif_to_if = 0
+SELECT __table1.number AS `if(CAST(NULL, \'Nullable(UInt8)\'), row_number() OVER (ORDER BY number ASC), number)`\nFROM numbers(2) AS __table1
+0	0	0	0
+1	1	1	1
+2	2	2	2
+0
+0
+0
+0
+0
+0	0
+0	Nullable(UInt64)	1
+1	Nullable(UInt64)	1
+\N	Nullable(UInt64)	2
