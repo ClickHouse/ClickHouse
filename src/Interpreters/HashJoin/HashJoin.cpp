@@ -2130,7 +2130,7 @@ HashJoin::~HashJoin()
             {
                 if (const auto ht_size = getTotalRowCount())
                     getHashTablesStatistics<HashJoinEntry>().update(
-                        {.ht_size = ht_size, .source_rows = data->rows_to_join}, stats_collecting_params.build);
+                        {.ht_size = ht_size, .source_rows = delayed->rows_taken}, stats_collecting_params.build);
             }
         }
     }
