@@ -30,6 +30,8 @@ SELECT count() FROM system.parts WHERE table = 't_index_agg_func' AND database =
 
 SET force_data_skipping_indices = 'idx_v';
 SET use_skip_indexes_if_final = 1;
+-- The exact mode does not use an index over an aggregated value with `FINAL`: the merged value may match no input row.
+SET use_skip_indexes_if_final_exact_mode = 0;
 
 SELECT id, finalizeAggregation(v) AS vv FROM t_index_agg_func FINAL WHERE vv >= 10 ORDER BY id;
 
