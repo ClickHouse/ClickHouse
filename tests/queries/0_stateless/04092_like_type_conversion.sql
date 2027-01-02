@@ -71,9 +71,9 @@ SET allow_implicit_string_conversion_in_like = 1;
 SELECT DISTINCT signature FROM system.functions WHERE name IN ('like', 'ilike', 'notLike', 'notILike');
 SELECT like(1, '1%');
 
--- Match the string representation of the whole value, including delimiters.
+-- Match the elements of a composite value, not its string representation with delimiters.
 SELECT [1, 2, 3] LIKE '[1,%]', (1, 'abc') ILIKE '%ABC%', map('k', 42) NOT LIKE 'k%';
-SELECT count() FROM numbers(20) WHERE [number] NOT ILIKE '[1%]';
+SELECT count() FROM numbers(20) WHERE [number] NOT ILIKE '1%';
 
 -- Only the haystack of the `LIKE` family accepts implicit conversion.
 SELECT like('1', 1);  -- {serverError ILLEGAL_TYPE_OF_ARGUMENT}

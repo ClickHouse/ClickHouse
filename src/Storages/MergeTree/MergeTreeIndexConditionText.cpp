@@ -22,6 +22,7 @@
 #include <Formats/FormatFactory.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/LikeOverElements.h>
 #include <Functions/MultiSearchImpl.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/hasAnyAllTokens.h>
@@ -1292,12 +1293,49 @@ static bool castToStringMatchesIndexText(const IDataType & path_type, const Cont
 
 static bool isSubstringSearchFunction(std::string_view function_name);
 
-/// With a string needle, these functions accept only a string haystack.
+/// With a string needle, these functions accept only a string haystack. `like` and `ilike` also accept other values and match their texts.
 static bool searchesOnlyStrings(const String & function_name)
 {
     return function_name == "hasToken" || function_name == "hasTokenOrNull"
         || function_name == "like" || function_name == "ilike" || function_name == "match" || function_name == "fullMatch"
         || function_name == "startsWith" || function_name == "endsWith" || isSubstringSearchFunction(function_name);
+}
+
+/// `JSONAllValues` holds an array or an object as one text in which the strings are escaped, while `LIKE` matches its elements.
+/// Puts `%` for the characters that can be escaped there, so the text has all the literal parts of the result if an element matches.
+static String replaceCharactersEscapedInElements(std::string_view pattern, bool ignores_punctuation)
+{
+    String result;
+    result.reserve(pattern.size());
+
+    for (size_t pos = 0; pos < pattern.size();)
+    {
+        const std::string_view rest = pattern.substr(pos);
+        if (rest == "\\" || rest.starts_with("\\%") || rest.starts_with("\\_"))
+        {
+            result += rest.substr(0, 2);
+            pos += 2;
+        }
+        else if (rest.starts_with("\\\\"))
+        {
+            result += '%';
+            pos += 2;
+        }
+        else if (rest.starts_with("\u2028") || rest.starts_with("\u2029"))
+        {
+            result += '%';
+            pos += 3;
+        }
+        else
+        {
+            const char c = rest.front();
+            const bool is_escaped = c == '\\' || isControlASCII(c) || (!ignores_punctuation && (c == '\'' || c == '"' || c == '/'));
+            result += is_escaped ? '%' : c;
+            ++pos;
+        }
+    }
+
+    return result;
 }
 
 bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & path_type, const String & needle) const
@@ -1375,7 +1413,7 @@ bool MergeTreeIndexConditionText::canSearchJSONAllValues(
     if (!WhichDataType(value_type).isStringOrFixedString())
         return false;
 
-    /// Only a `String` value, whose text the index holds, can satisfy a search that accepts only a string haystack.
+    /// The index holds the texts that these functions search. For elements, see `replaceCharactersEscapedInElements`.
     if (searchesOnlyStrings(function_name))
         return true;
 
@@ -1714,8 +1752,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
-    /// An index on an array stores individual elements, while `LIKE` and `ILIKE` match the whole array
-    /// converted to `String`. An index on `JSONAllValues` can still provide a hint for a JSON path below.
+    /// An index on an array stores its elements, and `LIKE` and `ILIKE` match them too, but this is not supported here.
+    /// An index on `JSONAllValues` can still provide a hint for a JSON path below.
     if (has_index_column && (function_name == "like" || function_name == "ilike")
         && isArray(removeLowCardinalityAndNullable(index_column_node.getDAGNode()->result_type)))
         return false;
@@ -1758,6 +1796,18 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         {
             value_field = serializeFieldAsText(value_field, value_type);
             value_type = make_intrusive<DataTypeString>();
+        }
+
+        if ((function_name == "like" || function_name == "ilike")
+            && anyInTypeTree(*index_column_node.getDAGNode()->result_type,
+                [](const IDataType & type) { return isDynamic(type) || isLikeMatchedByElements(type); }))
+        {
+            /// The only token is the whole text.
+            if (tokenizer->getType() == ITokenizer::Type::Array)
+                return false;
+
+            value_field = replaceCharactersEscapedInElements(
+                value_field.safeGet<String>(), /*ignores_punctuation=*/ tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha);
         }
     }
 

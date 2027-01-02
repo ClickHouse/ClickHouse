@@ -1,0 +1,37 @@
+issue
+1	0	0
+a
+b
+c
+b
+c
+types: an element matches, the text around the elements does not
+[[1],[23,4]]	1	0
+(1,'abc')	1	0
+{'key':42}	1	1	0
+{"a":{"b":"text"},"c":[1,{"d":"deep"}]}	1	1	0	0
+{"a":{"b":"text"},"c":[1,{"d":"deep"}]}	1	1	0	0
+{"a":{"b":"text"},"c":[1,{"d":"deep"}]}	1	1	0	0
+[1,23]	1	0
+[1,23]	1	0
+['a','b']	1	0
+['a',NULL]	1	0
+['2024-01-02']	1	0
+(1,'abc')	1	0
+NOT LIKE is the negation
+0	0	488	36
+NULL and empty values
+0	1	0	1	1	0
+0	1	0	1	0	1
+ESCAPE and patterns in a column
+1	0	0
+0	1	0	0
+1	1	1	1
+2	1	1	0
+0	1
+JSONAllValues text index: the strings inside of an array or an object are escaped there
+[11,21,31]	[12,22,32]	[13,23,33]	[14,24,34]
+[11,21,31]	[12,22,32]	[13,23,33]	[14,24,34]
+[11,21,31]	[12,22,32]	[13,23,33]	[14,24,34]	[13,23,33]
+[11,21,31]	[12,22,32]	[13,23,33]
+[11,21,31]

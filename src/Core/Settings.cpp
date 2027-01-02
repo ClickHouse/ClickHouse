@@ -1881,6 +1881,7 @@ The table below shows the behavior of this setting for various date-time functio
 )", 0) \
     DECLARE(Bool, allow_implicit_string_conversion_in_like, true, R"(
 When enabled, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` automatically cast a non-string left operand to `String` before matching.
+For `Array`, `Tuple`, `Map`, and `JSON`, each element is cast and matched separately, see [`like`](/reference/functions/regular-functions/string-search-functions#like).
 The pattern must still be a `String`.
 
 For example, the following query matches numbers whose string representation starts with `4`.
