@@ -361,6 +361,13 @@ private:
     void observePendingIsolatedChecks(DecidedIsolatedCheck observer)
     {
         std::unique_lock lock(mutex);
+
+        /// The failures of the completed participants this group write borrowed past belong to the rows of this
+        /// group write, so they reject its sink whatever gate makes the decision: they are applied here, before
+        /// the observer follows `forward_to`, because a later group write that merges this gate while it is pending
+        /// does not carry them over (they are not its rows), see `borrowed_isolated_failures`.
+        rejectIsolatedObserverBy(observer, borrowed_isolated_failures);
+
         if (forward_to)
         {
             auto target = forward_to;
@@ -385,16 +392,26 @@ private:
             return;
 
         for (const auto * list : {&decided_isolated, &borrowed_isolated_failures})
+            if (rejectIsolatedObserverBy(observer, *list))
+                return;
+    }
+
+    /// Hands the first failure in `decided` of the same view with the same limits over to `observer`.
+    /// Returns whether `observer` has been rejected. The caller holds the lock.
+    static bool rejectIsolatedObserverBy(const DecidedIsolatedCheck & observer, const std::vector<DecidedIsolatedCheck> & decided)
+    {
+        if (observer.outcome->exception)
+            return true;
+
+        for (const auto & check : decided)
         {
-            for (const auto & decided : *list)
+            if (check.outcome->exception && check.limits == observer.limits && sameOwner(check.view, observer.view))
             {
-                if (decided.outcome->exception && decided.limits == observer.limits && sameOwner(decided.view, observer.view))
-                {
-                    observer.outcome->exception = decided.outcome->exception;
-                    return;
-                }
+                observer.outcome->exception = check.outcome->exception;
+                return true;
             }
         }
+        return false;
     }
 
     /// Appends to `failures` the failed isolated checks of `source` whose view and limits are not there yet.
@@ -470,7 +487,10 @@ private:
     /// is not merged, so its decision does not run again, but its rows are among the rows the group write writes
     /// out: a view branch whose check rejected them must not write them because another participant accepted the
     /// same view. An isolated check of a sink of the group write is rejected by such a failure of the same
-    /// view with the same limits, see `rejectIsolatedObserver`. Set before the gate is published and never changed.
+    /// view with the same limits when it is registered, see `observePendingIsolatedChecks`, so this still holds
+    /// when a later group write merges this gate while it is pending: that group write does not carry these
+    /// failures over, since the rows they reject are not among its rows. Set before the gate is published and
+    /// never changed.
     std::vector<DecidedIsolatedCheck> borrowed_isolated_failures;
 
     /// Set only while the gate is not `done`: from then on every sink holding this gate observes the
