@@ -654,6 +654,10 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
     if (!hasInnerTables())
         return;
 
+    /// `checkTableCanBeDropped` has already checked `max_table_size_to_drop` for all the inner tables.
+    auto drop_context = Context::createCopy(local_context);
+    drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+
     for (auto target_kind : getTargetKinds())
     {
         if (isInnerTable(target_kind))
@@ -663,10 +667,35 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
                 /// DDLGuards must be locked in order of increasing table name, so the inner guard
                 /// may be requested only when this table's name sorts first.
                 bool may_lock_ddl_guard = getStorageID().getQualifiedName() < inner_table_id.getQualifiedName();
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, drop_context, inner_table_id,
                                                     sync, /* ignore_sync_setting= */ true, may_lock_ddl_guard);
             }
         }
+    }
+}
+
+VectorWithMemoryTracking<StorageID> StorageTimeSeries::getInnerTables(ContextPtr local_context) const
+{
+    VectorWithMemoryTracking<StorageID> inner_tables;
+    for (auto target_kind : getTargetKinds())
+    {
+        if (!isInnerTable(target_kind))
+            continue;
+        if (auto inner_table_id = tryGetTargetTableID(target_kind, local_context))
+            inner_tables.push_back(std::move(inner_table_id));
+    }
+    return inner_tables;
+}
+
+/// One `force_drop_table` flag allows the whole statement.
+static void checkTableSizesBelowDropLimit(const std::vector<StoragePtr> & tables, const ContextPtr & context)
+{
+    const size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
+    for (const auto & table : tables)
+    {
+        table->checkTableSizeBelowDropLimit(context);
+        if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
+            return;
     }
 }
 
@@ -675,14 +704,18 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
     if (!hasInnerTables())
         return;
 
-    for (auto target_kind : getTargetKinds())
-    {
-        if (!isInnerTable(target_kind))
-            continue;
+    /// While the database is loading, its inner tables may be not found yet. They must not be skipped here,
+    /// because they are dropped without the limit after this check.
+    if (auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name))
+        database->waitDatabaseStarted();
 
-        if (auto inner_table = tryGetTargetTable(target_kind, query_context))
-            inner_table->checkTableSizeBelowDropLimit(query_context);
-    }
+    std::vector<StoragePtr> inner_tables;
+    for (auto target_kind : getTargetKinds())
+        if (isInnerTable(target_kind))
+            if (auto inner_table = tryGetTargetTable(target_kind, query_context))
+                inner_tables.push_back(std::move(inner_table));
+
+    checkTableSizesBelowDropLimit(inner_tables, query_context);
 }
 
 bool StorageTimeSeries::supportsTruncate() const
@@ -690,7 +723,7 @@ bool StorageTimeSeries::supportsTruncate() const
     return hasInnerRequiredTables();
 }
 
-void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
+ContextPtr StorageTimeSeries::checkTableCanBeTruncated(ContextPtr query_context) const
 {
     checkTimeSeriesVersionIsSupported(*this);
 
@@ -700,20 +733,47 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
                         getStorageID().getNameForLogs());
     }
 
-    /// The inner tables are truncated one by one, so everything is authorized before the first of them is changed.
+    if (auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name))
+        database->waitDatabaseStarted();
+
+    std::vector<StoragePtr> tables_to_visit;
+    for (auto target_kind : getTargetKinds())
+        if (isInnerTable(target_kind))
+            tables_to_visit.push_back(getTargetTable(target_kind, query_context));
+
+    /// The tables are truncated one by one, so everything is checked before the first of them is changed.
     /// The grant on an inner table itself is not required. But a table that stands in place of an inner table can pass
     /// `TRUNCATE` on to other tables, as an `Alias` does, and that requires the grants on those tables.
-    for (auto target_kind : getTargetKinds())
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    std::vector<StoragePtr> tables_to_check_size;
+    for (size_t i = 0; i < tables_to_visit.size(); ++i)
     {
-        if (!isInnerTable(target_kind))
+        auto table = tables_to_visit[i];
+        if (!visited.insert(table->getStorageID()).second)
             continue;
 
-        if (auto alias = castStorage<StorageAlias>(getTargetTable(target_kind, local_context), DeferredTable::Load))
+        if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Load))
+            tables_to_visit.push_back(alias->getTargetTable(StorageAlias::TargetAccess{query_context, AccessType::TRUNCATE}));
+        else if (auto inner_tables = table->getInnerTables(query_context); !inner_tables.empty())
         {
-            for (const auto & [database, table] : alias->getTargetChain())
-                local_context->checkAccess(AccessType::TRUNCATE, database, table);
+            for (const auto & inner_table_id : inner_tables)
+                tables_to_visit.push_back(DatabaseCatalog::instance().getTable(inner_table_id, query_context));
         }
+        else
+            tables_to_check_size.push_back(std::move(table));
     }
+
+    /// The sizes are checked after all the grants: the exception reveals the size of the table.
+    checkTableSizesBelowDropLimit(tables_to_check_size, query_context);
+
+    auto truncate_context = Context::createCopy(query_context);
+    truncate_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+    return truncate_context;
+}
+
+void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
+{
+    /// `checkTableCanBeTruncated` has already checked the grants and the sizes of all the tables, and has lifted the size limit.
 
     /// The caches are cleared before the truncation: if it fails in the middle, the next insert writes its rows again instead of skipping them.
     clearCaches();

@@ -523,11 +523,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             if (table->isStaticStorage())
                 throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is read-only");
 
-            table->checkTableCanBeDropped(context_);
+            auto truncate_context = table->checkTableCanBeTruncated(context_);
 
             /// A `lazy_load_tables` database hands out a `StorageTableProxy`, which forwards `truncate` to
             /// the nested storage, so the lock choice below has to be decided on that storage. `nested` is
-            /// already materialized: `checkTableCanBeDropped` above resolves it unconditionally.
+            /// already materialized: `checkTableCanBeTruncated` above resolves it unconditionally.
             StoragePtr table_to_classify = table;
             if (const auto lazy_proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
                 table_to_classify = lazy_proxy->getNested();
@@ -559,7 +559,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             /// again after it, because an insert running at the same time could cache a row which was removed after that.
             StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
             /// Drop table data, don't touch metadata
-            table->truncate(current_query_ptr, metadata_snapshot, context_, table_excl_lock);
+            table->truncate(current_query_ptr, metadata_snapshot, truncate_context, table_excl_lock);
             StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
@@ -1017,7 +1017,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 const auto & settings = getContext()->getSettingsRef();
                 bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
                 bool check_loading_deps = !check_ref_deps && settings[Setting::check_table_dependencies];
-                VectorWithMemoryTracking<StoragePtr> tables_to_check_size;
+                /// A table to drop, and the table to check the size of: the same one or its inner table.
+                VectorWithMemoryTracking<std::pair<StoragePtr, StoragePtr>> tables_to_check_size;
                 for (const auto & [table_id, _] : tables_to_drop)
                 {
                     /// Not `DatabaseCatalog::tryGetTable`: it would pin the name to this storage for the rest of the query.
@@ -1035,15 +1036,27 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                         continue;
                     }
                     DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, /*is_drop_database=*/ true);
-                    if (!table->isDictionary() && !tables_with_checked_size.contains(resolveStorageProxy(table))
-                        && !skip_size_check.contains(table_id.table_name))
-                        tables_to_check_size.push_back(std::move(table));
+                    if (table->isDictionary() || tables_with_checked_size.contains(resolveStorageProxy(table))
+                        || skip_size_check.contains(table_id.table_name))
+                        continue;
+                    const auto inner_tables = table->getInnerTables(table_context);
+                    if (inner_tables.empty())
+                        tables_to_check_size.emplace_back(table, table);
+                    /// The inner tables are in this list too, and a second check of the same table could need a second flag.
+                    /// Only an inner table moved to another database is not in the list.
+                    for (const auto & inner_table_id : inner_tables)
+                        if (inner_table_id.database_name != database_name)
+                            if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, table_context))
+                                tables_to_check_size.emplace_back(table, std::move(inner_table));
                 }
                 /// Last, because it may consume the `force_drop_table` flag.
-                for (const auto & table : tables_to_check_size)
+                for (const auto & [table, table_to_check] : tables_to_check_size)
                 {
+                    /// One flag allows the drop of all the inner tables that were moved to other databases.
+                    if (tables_with_checked_size.contains(resolveStorageProxy(table)))
+                        continue;
                     size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
-                    table->checkTableCanBeDropped(table_context);
+                    table_to_check->checkTableCanBeDropped(table_context);
                     /// A table under the limit is checked again in `executeToTableImpl`, after `prepare_tables`, so that
                     /// an `INSERT` in between cannot make it exceed the limit unnoticed. A table that consumed the flag
                     /// cannot be checked again, because the flag is gone. The check runs on this thread and reports
@@ -1240,6 +1253,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         table_context->setInternalQuery(true);
 
         std::vector<StorageID> tables_to_truncate;
+        /// A table truncates its inner tables itself, so they are not truncated separately: a second size check
+        /// of the same table fails if the first one has consumed the `force_drop_table` flag.
+        std::unordered_set<String> inner_tables;
         for (auto it = database->getTablesIterator(table_context); it->isValid(); it->next())
         {
             const auto & table_ptr = it->table();
@@ -1263,6 +1279,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     continue;
             }
             tables_to_truncate.push_back(storage_id);
+
+            for (const auto & inner_table_id : table_ptr->getInnerTables(table_context))
+                inner_tables.insert(inner_table_id.getFullTableName());
         }
 
         /// Pre-cancel merges for all matching tables simultaneously.
@@ -1288,6 +1307,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
         for (const auto & table_id : tables_to_truncate)
         {
+            if (inner_tables.contains(table_id.getFullTableName()))
+                continue;
+
             /// Passing by references here is fine:
             /// query: Outlives runner
             /// table_context: Outlives runner

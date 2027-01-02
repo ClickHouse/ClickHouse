@@ -239,3 +239,102 @@ def test_drop_database_lazy_load_tables(started_cluster, engine):
         node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'")
         == "0\n"
     )
+
+
+def create_time_series_database(db, lazy_load_tables=0):
+    node.query(
+        f"CREATE DATABASE {db} ENGINE=Atomic SETTINGS lazy_load_tables = {lazy_load_tables}"
+    )
+    node.query(
+        f"CREATE TABLE {db}.ts ENGINE=TimeSeries",
+        settings={"allow_experimental_time_series_table": 1},
+    )
+    node.query(
+        f"INSERT INTO {db}.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)])"
+    )
+
+
+def count_time_series_rows(db):
+    # The rows of the inner tables `samples` and `tags`.
+    names = node.query(
+        f"SELECT name FROM system.tables WHERE database = '{db}' AND match(name, '^\\\\.inner.*\\\\.(samples|tags)\\\\.') ORDER BY name"
+    ).splitlines()
+    assert len(names) == 2
+    return [int(node.query(f"SELECT count() FROM {db}.`{name}`")) for name in names]
+
+
+def test_time_series_one_flag(started_cluster):
+    # Several inner tables of a `TimeSeries` table are above the limit, and one flag allows the whole statement.
+    db = "d10"
+    create_time_series_database(db)
+    for query in ["TRUNCATE TABLE d10.ts", "DROP TABLE d10.ts"]:
+        assert "is greater than max" in node.query_and_get_error(query)
+        assert count_time_series_rows(db) == [1, 1]
+
+    create_force_drop_flag(node)
+    node.query("TRUNCATE TABLE d10.ts")
+    assert count_time_series_rows(db) == [0, 0]
+
+    node.query(
+        "INSERT INTO d10.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)])"
+    )
+    create_force_drop_flag(node)
+    node.query("DROP TABLE d10.ts SYNC")
+    assert (
+        node.query("SELECT count() FROM system.tables WHERE database = 'd10'") == "0\n"
+    )
+    node.query("DROP DATABASE d10 SYNC")
+
+
+def leave_only_tags_above_limit(db):
+    # `DROP DATABASE` needs one flag for each table above the limit.
+    names = node.query(
+        f"SELECT name FROM system.tables WHERE database = '{db}' AND name LIKE '.inner%samples%'"
+    ).splitlines()
+    for name in names:
+        node.query(
+            f"TRUNCATE TABLE {db}.`{name}` SYNC SETTINGS max_table_size_to_drop = 0"
+        )
+
+
+@pytest.mark.parametrize("lazy_load_tables", [0, 1])
+def test_drop_database_with_time_series(started_cluster, lazy_load_tables):
+    # The inner tables are checked on their own, so the `TimeSeries` table does not need a flag for them again.
+    db = f"d11_{lazy_load_tables}"
+    create_time_series_database(db, lazy_load_tables)
+    leave_only_tags_above_limit(db)
+    if lazy_load_tables:
+        node.query(f"DETACH DATABASE {db}")
+        node.query(f"ATTACH DATABASE {db}")
+    assert "is greater than max" in node.query_and_get_error(f"DROP DATABASE {db}")
+    assert count_time_series_rows(db) == [0, 1]
+
+    create_force_drop_flag(node)
+    node.query(f"DROP DATABASE {db} SYNC")
+    assert (
+        node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'") == "0\n"
+    )
+
+
+def test_truncate_all_tables_with_time_series(started_cluster):
+    # The inner tables are truncated once, by the `TimeSeries` table, so one flag is enough.
+    db = "d12"
+    create_time_series_database(db)
+    assert "is greater than max" in node.query_and_get_error(
+        f"TRUNCATE ALL TABLES FROM {db}"
+    )
+    assert count_time_series_rows(db) == [1, 1]
+
+    create_force_drop_flag(node)
+    node.query(f"TRUNCATE ALL TABLES FROM {db}")
+    assert count_time_series_rows(db) == [0, 0]
+
+    # Without the `TimeSeries` table in the list the inner tables are truncated directly.
+    node.query(
+        f"INSERT INTO {db}.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)])"
+    )
+    node.query(
+        f"TRUNCATE ALL TABLES FROM {db} LIKE '.inner%' SETTINGS max_table_size_to_drop = 0"
+    )
+    assert count_time_series_rows(db) == [0, 0]
+    node.query(f"DROP DATABASE {db} SYNC")

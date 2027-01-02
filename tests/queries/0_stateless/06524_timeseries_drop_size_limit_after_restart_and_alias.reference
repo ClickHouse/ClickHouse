@@ -1,0 +1,27 @@
+--- DROP as the first query after a restart
+(TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+1
+--- an Alias in place of an inner table
+refused	1000
+no limit	0
+dropped	1000
+--- the target of an Alias in place of an inner table is missing
+samples	1
+--- DROP DATABASE with an inner table moved to another database
+refused	5
+samples	1000
+moved	1000
+one flag	0
+--- one flag, only the targets of two aliases are above the limit
+ts	0	0	0
+--- one flag, an ordinary inner table is above the limit too
+ts	0	0	0
+ts_alias	0	0	0
+--- an Alias of another TimeSeries table, which has an Alias of a table above the limit
+(TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+nested	1	1000
+nested	0	0
+--- the grant on a table behind the nested Alias is checked before the sizes
+(ACCESS_DENIED)
+(TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+granted	0	0

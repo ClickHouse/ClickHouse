@@ -649,6 +649,10 @@ public:
 
     virtual void dropInnerTableIfAny(bool /* sync */, ContextPtr /* context */) {}
 
+    /// The tables where this table keeps its rows, for example the inner table of a materialized view.
+    /// They are dropped and truncated along with it, but they are also tables of the database on their own.
+    virtual VectorWithMemoryTracking<StorageID> getInnerTables(ContextPtr /* context */) const { return {}; }
+
     /// Return true if the storage supports TRUNCATE operation.
     /// Storages without their own data (e.g. View) return false.
     virtual bool supportsTruncate() const { return true; }
@@ -891,7 +895,13 @@ public:
     /// Otherwise - throws an exception with detailed information.
     /// We do not use mutex because it is not very important that the size could change during the operation.
     virtual void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const {}
-    /// Similar to above but checks for DETACH. It's only used for DICTIONARIES.
+    /// Same for `truncate`. Returns the context for it: a table that truncates other tables checks them here and lifts the size limit.
+    virtual ContextPtr checkTableCanBeTruncated(ContextPtr query_context) const
+    {
+        checkTableCanBeDropped(query_context);
+        return query_context;
+    }
+    /// Similar to `checkTableCanBeDropped` but checks for DETACH. It's only used for DICTIONARIES.
     virtual void checkTableCanBeDetached() const {}
 
     /// Size-only drop gate used by `CREATE OR REPLACE` to enforce

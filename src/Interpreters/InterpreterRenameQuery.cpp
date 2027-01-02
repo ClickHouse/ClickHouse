@@ -7,7 +7,6 @@
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StorageTimeSeries.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
 #include <Access/Common/AccessRightsElement.h>
@@ -51,30 +50,6 @@ namespace FailPoints
 namespace
 {
 
-/// The inner tables of a materialized view or of a `TimeSeries` table, where it keeps its rows.
-VectorWithMemoryTracking<StorageID> getInnerTables(const IStorage & table, const ContextPtr & context)
-{
-    VectorWithMemoryTracking<StorageID> inner_tables;
-
-    if (const auto * view = table.as<StorageMaterializedView>())
-    {
-        if (view->hasInnerTable())
-            inner_tables.push_back(view->getTargetTableId());
-    }
-    else if (const auto * time_series = table.as<StorageTimeSeries>())
-    {
-        for (auto target_kind : StorageTimeSeries::getTargetKinds())
-        {
-            if (!time_series->isInnerTable(target_kind))
-                continue;
-            if (auto inner_table_id = time_series->tryGetTargetTableID(target_kind, context))
-                inner_tables.push_back(std::move(inner_table_id));
-        }
-    }
-
-    return inner_tables;
-}
-
 /// The inner tables that the server renames along with a table: those whose names are made of the name of the table
 /// and not of its UUID. That is if the table has no UUID (a database without UUIDs), or if it moves to another database
 /// (see `StorageMaterializedView::renameInMemory`, `StorageTimeSeries::renameInMemory`).
@@ -96,7 +71,7 @@ VectorWithMemoryTracking<StorageID> getInnerTablesRenamedAlong(const StoragePtr 
         if (stays_in_database && current_table->getStorageID().hasUUID())
             continue;
 
-        for (auto & inner_table_id : getInnerTables(*current_table, context))
+        for (auto & inner_table_id : current_table->getInnerTables(context))
         {
             if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, context))
                 tables_to_visit.push_back(std::move(inner_table));

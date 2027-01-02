@@ -794,6 +794,13 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
     }
 }
 
+VectorWithMemoryTracking<StorageID> StorageMaterializedView::getInnerTables(ContextPtr /* local_context */) const
+{
+    if (!has_inner_table)
+        return {};
+    return {getTargetTableId()};
+}
+
 std::optional<StorageID> StorageMaterializedView::getRefreshScratchTableID() const
 {
     if (!has_inner_table || fixed_uuid)
