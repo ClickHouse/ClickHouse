@@ -202,22 +202,29 @@ MarkRanges getRangesInPatchPartMergeOnKey(
         return emit_all_patch_ranges();
 
     const auto & reverse_flags = patch.sorting_key->reverse_flags;
-    const size_t patch_sorting_key_prefix_size = patch.sorting_key->column_names.size();
-    const size_t common_prefix_size = std::min(main_index->size(), patch_sorting_key_prefix_size);
+    const size_t max_prefix_size = std::min(main_index->size(), patch.sorting_key->column_names.size());
 
-    if (common_prefix_size == 0)
-        return emit_all_patch_ranges();
+    Columns main_sorting_key_columns;
+    Columns patch_sorting_key_columns;
 
-    Columns main_sorting_key_columns(common_prefix_size);
-    Columns patch_sorting_key_columns(common_prefix_size);
-
-    for (size_t i = 0; i < common_prefix_size; ++i)
+    for (size_t i = 0; i < max_prefix_size; ++i)
     {
         /// After an ALTER like LowCardinality(T) <-> T on a key column the main index is loaded
         /// with the current type while the patch index keeps the type the patch was written with.
-        main_sorting_key_columns[i] = recursiveRemoveLowCardinality(removeSpecialRepresentations((*main_index)[i]->convertToFullColumnIfConst()));
-        patch_sorting_key_columns[i] = recursiveRemoveLowCardinality(removeSpecialRepresentations((*patch_index)[i]->convertToFullColumnIfConst()));
+        auto main_column = recursiveRemoveLowCardinality(removeSpecialRepresentations((*main_index)[i]->convertToFullColumnIfConst()));
+        auto patch_column = recursiveRemoveLowCardinality(removeSpecialRepresentations((*patch_index)[i]->convertToFullColumnIfConst()));
+
+        /// A loaded index keeps the old type of a version column widened by ALTER.
+        if (!main_column->structureEquals(*patch_column))
+            break;
+
+        main_sorting_key_columns.push_back(std::move(main_column));
+        patch_sorting_key_columns.push_back(std::move(patch_column));
     }
+
+    const size_t common_prefix_size = main_sorting_key_columns.size();
+    if (common_prefix_size == 0)
+        return emit_all_patch_ranges();
 
     auto compare_patch = [&](size_t patch_row, size_t main_row) -> int
     {
