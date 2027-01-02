@@ -6,6 +6,8 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/Utils.h>
 #include <Functions/multiIf.h>
 
 #include <unordered_set>
@@ -85,9 +87,28 @@ public:
         if (!function_node || function_node->getFunctionName() != "if" || function_node->getArguments().getNodes().size() != 3)
             return;
 
-        std::vector<QueryTreeNodePtr> multi_if_arguments;
-
         auto & function_node_arguments = function_node->getArguments().getNodes();
+
+        /// `if` and `multiIf` convert branches in different ways, and an inner `if` first converts its branches to its own type.
+        /// So only the `if` functions whose branches do not need a conversion are flattened.
+        const auto result_type = function_node->getFunctionOrThrow()->getResultType();
+        const auto value_type = removeLowCardinalityAndNullable(result_type);
+        auto needs_conversion = [&](const QueryTreeNodePtr & branch)
+        {
+            const auto type = branch->getResultType();
+            if (type->onlyNull())
+                return false;
+            /// A `Bool` branch can hold a value that an `if` took from a `UInt8` branch, for example 200,
+            /// and the cast to `Nullable(Bool)` in `multiIf` changes it to 1.
+            if (isBool(value_type))
+                return !isSameType(*type, *result_type);
+            return !isSameType(*removeLowCardinalityAndNullable(type), *value_type);
+        };
+
+        if (needs_conversion(function_node_arguments[1]) || needs_conversion(function_node_arguments[2]))
+            return;
+
+        std::vector<QueryTreeNodePtr> multi_if_arguments;
         multi_if_arguments.insert(multi_if_arguments.end(), function_node_arguments.begin(), function_node_arguments.end());
 
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
@@ -103,11 +124,15 @@ public:
             if (if_chain_function_node->isConvertedToNullable() || group_by_key_if_nodes_stack.back().contains(if_chain_node))
                 break;
 
+            /// An `if` that converts a branch stays in the last `multiIf` argument.
+            auto & if_chain_function_node_arguments = if_chain_function_node->getArguments().getNodes();
+            if (needs_conversion(if_chain_function_node_arguments[1]) || needs_conversion(if_chain_function_node_arguments[2]))
+                break;
+
             /// Replace last `multiIf` argument with `if` function arguments
 
             multi_if_arguments.pop_back();
 
-            auto & if_chain_function_node_arguments = if_chain_function_node->getArguments().getNodes();
             multi_if_arguments.insert(multi_if_arguments.end(), if_chain_function_node_arguments.begin(), if_chain_function_node_arguments.end());
 
             /// Use last `multiIf` argument for next check
@@ -122,9 +147,9 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
         multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
 
-        /// Ignore if returned type changed.
+        /// Ignore if returned type changed. `equals` is not enough, it ignores time zones.
         /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)
-        if (!multi_if_function->getResultType()->equals(*function_node->getFunctionOrThrow()->getResultType()))
+        if (!isSameTypeWithTimeZones(*multi_if_function->getResultType(), *result_type))
             return;
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.
