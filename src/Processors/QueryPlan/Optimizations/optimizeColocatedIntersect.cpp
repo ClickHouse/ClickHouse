@@ -429,7 +429,7 @@ QueryPlan buildRemotePlan(const IntersectTree & tree, const Branches & branches,
     auto indices = intersectShards(branches);
     if (indices.empty())
     {
-        plan.addStep(std::make_unique<ReadNothingStep>(expected_header));
+        plan.addStep(ReadNothingStep::create(expected_header));
         return plan;
     }
 
