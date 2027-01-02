@@ -40,7 +40,8 @@ struct Settings;
 /// The constant is arbitrary (matches `windowFunnel`).
 static constexpr size_t MAX_GROUP_ARRAY_INTERSECT_STATE_SIZE = 100'000'000;
 
-
+namespace
+{
 template <typename T>
 struct AggregateFunctionGroupArrayIntersectData
 {
@@ -362,9 +363,6 @@ public:
         }
     }
 };
-
-namespace
-{
 
 /// Substitute return type for Date and DateTime
 class AggregateFunctionGroupArrayIntersectDate final : public AggregateFunctionGroupArrayIntersect<DataTypeDate::FieldType>

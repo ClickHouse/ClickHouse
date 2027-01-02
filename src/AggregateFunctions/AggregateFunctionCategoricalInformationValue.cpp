@@ -23,6 +23,8 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+namespace
+{
 /** The function takes arguments x1, x2, ... xn, y. All arguments are bool.
   * x arguments represents the fact that some category is true.
   *
@@ -167,10 +169,6 @@ public:
         offset_col.insertValue(data_col.size());
     }
 };
-
-
-namespace
-{
 
 AggregateFunctionPtr createAggregateFunctionCategoricalIV(
     const std::string & name,

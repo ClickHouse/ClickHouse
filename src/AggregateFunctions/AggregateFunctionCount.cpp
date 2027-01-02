@@ -36,6 +36,8 @@ ColumnPtr createSingleCountStateColumn(const AggregateFunctionPtr & count_functi
     return column;
 }
 
+namespace
+{
 /// Simply count number of not-NULL values.
 class AggregateFunctionCountNotNullUnary final
     : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCountNotNullUnary>
@@ -153,7 +155,7 @@ public:
 #endif
 
 };
-
+}
 
 AggregateFunctionPtr AggregateFunctionCount::getOwnNullAdapter(
     const AggregateFunctionPtr &, const DataTypes & types, const Array & params, const AggregateFunctionProperties & /*properties*/) const

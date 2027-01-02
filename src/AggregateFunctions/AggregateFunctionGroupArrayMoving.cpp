@@ -33,6 +33,8 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
 template <typename T>
 struct MovingData
 {
@@ -90,7 +92,7 @@ class MovingImpl final
     UInt64 window_size;
 
 public:
-    using ResultT = typename Data::Accumulator;
+    using ResultT = Data::Accumulator;
 
     using ColumnSource = ColumnVectorOrDecimal<T>;
 
@@ -214,10 +216,6 @@ private:
         }
     }
 };
-
-
-namespace
-{
 
 template <typename T, typename LimitNumberOfElements>
 struct MovingSum

@@ -21,7 +21,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
 }
 
-
+namespace
+{
 class FunctionArrayReverse final : public IFunction
 {
 public:
@@ -53,7 +54,7 @@ private:
     static bool executeArray(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
     static bool executeGeneric(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data);
 };
-
+}
 
 ColumnPtr FunctionArrayReverse::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const
 {

@@ -9,17 +9,14 @@ extern const Event JoinNonJoinedHashTableScans;
 extern const Event JoinNonJoinedHashTableScansSkipped;
 }
 
-namespace DB
-{
-
-namespace detail
+namespace
 {
 
 /// Whether every key in the buckets `b` with `b % num_shares == share` has its used flag set.
 /// A two-level map numbers the cells of bucket `b` from `bucket_cells_prefix[b] + 1`, and its zero key has offset 0.
 /// A one-bucket map is checked as a whole, and so is a `PartitionedFixedHashTable`, which keeps no count per bucket.
 template <typename Map>
-bool allKeysUsed(const Map & map, const JoinStuff::JoinUsedFlags & used_flags, size_t share, size_t num_shares)
+bool allKeysUsed(const Map & map, const DB::JoinStuff::JoinUsedFlags & used_flags, size_t share, size_t num_shares)
 {
     if (used_flags.per_offset_flags.size() < map.getBufferSizeInCells() + 1)
         return false;
@@ -34,7 +31,7 @@ bool allKeysUsed(const Map & map, const JoinStuff::JoinUsedFlags & used_flags, s
             {
                 const auto & impl = map.impls[bucket];
                 const size_t begin = map.bucket_cells_prefix[bucket] + 1;
-                if (countBytesInFilter(used_flags.per_offset_flags.data(), begin, begin + impl.getBufferSizeInCells())
+                if (DB::countBytesInFilter(used_flags.per_offset_flags.data(), begin, begin + impl.getBufferSizeInCells())
                     != impl.size() - impl.hasZero())
                     return false;
                 if (impl.hasZero() && !used_flags.getUsedSafe(0))
@@ -43,18 +40,18 @@ bool allKeysUsed(const Map & map, const JoinStuff::JoinUsedFlags & used_flags, s
             return true;
         }
     }
-    return countBytesInFilter(used_flags.per_offset_flags.data(), 0, map.getBufferSizeInCells() + 1) == map.size();
+    return DB::countBytesInFilter(used_flags.per_offset_flags.data(), 0, map.getBufferSizeInCells() + 1) == map.size();
 }
 
 /// Appends one hash map cell's not-joined rows as a flat run of encoded ref words. Returns the rows appended.
 template <typename Mapped>
-size_t collectNonJoinedRefWords(const Mapped & mapped, PaddedPODArray<UInt64> & words)
+size_t collectNonJoinedRefWords(const Mapped & mapped, DB::PaddedPODArray<UInt64> & words)
 {
-    if constexpr (std::is_same_v<Mapped, AsofRowRefs>)
+    if constexpr (std::is_same_v<Mapped, DB::AsofRowRefs>)
     {
         return 0;
     }
-    else if constexpr (std::is_same_v<Mapped, RowRef>)
+    else if constexpr (std::is_same_v<Mapped, DB::RowRef>)
     {
         words.push_back(mapped.encode());
         return 1;
@@ -69,7 +66,8 @@ size_t collectNonJoinedRefWords(const Mapped & mapped, PaddedPODArray<UInt64> & 
 }
 
 }
-
+namespace DB
+{
 template <typename Maps>
 size_t HashJoinTable::scanNotJoined(
     Cursor & cursor,
@@ -93,15 +91,15 @@ size_t HashJoinTable::scanNotJoinedTyped(
     PaddedPODArray<UInt64> & words) const
 {
     using Map = JoinMapOf<TYPE, Maps>;
-    using Mapped = typename Map::mapped_type;
-    using Iterator = typename Map::const_iterator;
+    using Mapped = Map::mapped_type;
+    using Iterator = Map::const_iterator;
 
     const Map & map = typedMap<TYPE, Maps>(*this);
     auto is_bucket_in_share = [&](size_t bucket) { return num_shares <= 1 || (bucket % num_shares) == share; };
 
     if (!cursor.has_value())
     {
-        const bool all_keys_used = detail::allKeysUsed(map, used_flags, share, num_shares);
+        const bool all_keys_used = allKeysUsed(map, used_flags, share, num_shares);
         ProfileEvents::increment(
             all_keys_used ? ProfileEvents::JoinNonJoinedHashTableScansSkipped : ProfileEvents::JoinNonJoinedHashTableScans);
         cursor = std::make_any<Iterator>(all_keys_used ? map.end() : map.begin());
@@ -136,7 +134,7 @@ size_t HashJoinTable::scanNotJoinedTyped(
         {
             size_t offset = map.offsetInternal(it.getPtr());
             if (!used_flags.getUsedSafe(offset))
-                rows_added += detail::collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
+                rows_added += collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
 
             ++it;
 
@@ -157,7 +155,7 @@ size_t HashJoinTable::scanNotJoinedTyped(
             if (used_flags.getUsedSafe(offset))
                 continue;
 
-            rows_added += detail::collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
+            rows_added += collectNonJoinedRefWords<Mapped>(it->getMapped(), words);
 
             if (rows_added >= max_rows)
             {

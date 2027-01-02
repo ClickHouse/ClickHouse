@@ -12,6 +12,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
 }
 
+namespace
+{
 enum class ArrayFirstLastIndexStrategy : uint8_t
 {
     First,
@@ -121,6 +123,7 @@ struct ArrayFirstLastIndexImpl
 };
 
 struct NameArrayFirstIndex { static constexpr auto name = "arrayFirstIndex"; };
+}
 using ArrayFirstIndexImpl = ArrayFirstLastIndexImpl<ArrayFirstLastIndexStrategy::First>;
 using FunctionArrayFirstIndex = FunctionArrayMapped<ArrayFirstIndexImpl, NameArrayFirstIndex>;
 

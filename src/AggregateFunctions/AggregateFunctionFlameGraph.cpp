@@ -37,12 +37,14 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-static ContextPtr tryGetCurrentQueryContext()
+namespace
+{
+ContextPtr tryGetCurrentQueryContext()
 {
     return CurrentThread::isInitialized() ? CurrentThread::get().tryGetQueryContext() : nullptr;
 }
 
-static void checkIntrospectionAllowed(const ContextPtr & context)
+void checkIntrospectionAllowed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::allow_introspection_functions])
         throw Exception(ErrorCodes::FUNCTION_NOT_ALLOWED,
@@ -86,14 +88,6 @@ struct AggregateFunctionFlameGraphTree
         }
 
         return node;
-    }
-
-    static void append(PaddedPODArray<UInt64> & values, PaddedPODArray<UInt64> & offsets, VectorWithMemoryTracking<UInt64> & frame)
-    {
-        UInt64 prev = offsets.empty() ? 0 : offsets.back();
-        offsets.push_back(prev + frame.size());
-        for (UInt64 val : frame)
-            values.push_back(val);
     }
 
     struct Trace
@@ -170,7 +164,7 @@ struct AggregateFunctionFlameGraphTree
     }
 };
 
-static void insertData(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const char * pos, size_t length)
+ void insertData(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const char * pos, size_t length)
 {
     const size_t old_size = chars.size();
     const size_t new_size = old_size + length;
@@ -182,7 +176,7 @@ static void insertData(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & o
 }
 
 /// Split str by line feed and write as separate row to ColumnString.
-static void fillColumn(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const std::string & str)
+void fillColumn(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const std::string & str)
 {
     size_t start = 0;
     size_t end = 0;
@@ -203,7 +197,7 @@ static void fillColumn(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & o
         insertData(chars, offsets, str.data() + start, end - start);
 }
 
-static void dumpFlameGraphImpl(
+void dumpFlameGraphImpl(
     const AggregateFunctionFlameGraphTree::Traces & traces,
     const VectorWithMemoryTracking<std::string_view> * id_to_string,
     PaddedPODArray<UInt8> & chars,
@@ -661,7 +655,7 @@ public:
     }
 };
 
-static void check(const std::string & name, const DataTypes & argument_types, const Array & params)
+void check(const std::string & name, const DataTypes & argument_types, const Array & params)
 {
     assertNoParameters(name, params);
 
@@ -692,7 +686,7 @@ static void check(const std::string & name, const DataTypes & argument_types, co
             name, argument_types[2]->getName());
 }
 
-static AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string & name, const DataTypes & argument_types, const Array & params, const Settings *)
+AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string & name, const DataTypes & argument_types, const Array & params, const Settings *)
 {
     /// Without a query context (e.g. attaching a table on startup) there is no principal to authorize.
     if (const ContextPtr context = tryGetCurrentQueryContext())
@@ -700,6 +694,7 @@ static AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string 
 
     check(name, argument_types, params);
     return std::make_shared<AggregateFunctionFlameGraph>(argument_types);
+}
 }
 
 void registerAggregateFunctionFlameGraph(AggregateFunctionFactory & factory);
