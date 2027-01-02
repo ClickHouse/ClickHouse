@@ -4143,7 +4143,6 @@ std::shared_ptr<const StorageDistributed> getDistributedStorageFromTableExpressi
     return nullptr;
 }
 
-/// Returns true if the sides were swapped.
 bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const PlannerContextPtr & planner_context)
 {
     const auto & context = planner_context->getQueryContext();
@@ -4199,9 +4198,9 @@ bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const PlannerCo
     /** A `JOIN USING` key records its sides positionally, the left one first. The join condition, the
       * `USING (a AS b)` clause shipped to the shards and the key supertype all read that order, so the
       * sides have to be swapped together with the table expressions. A key that does not hold a plain
-      * column per side is not swappable that way, so leave such a query alone. Neither is `_shard_num` of
-      * a remote table: the key is shipped by name, and a local table has no such column. `NATURAL` needs
-      * no separate handling: the analyzer has already turned it into `USING` by now.
+      * column per side is not swappable that way, so leave such a query alone. `NATURAL` needs no separate
+      * handling: the analyzer has already turned it into `USING` by now.
+      * `_shard_num` of a remote table is not swappable: the key is shipped by name, and a local table has no such column.
       */
     std::vector<ListNode *> using_key_sides;
     if (join_node->isUsingJoinExpression())

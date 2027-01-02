@@ -893,7 +893,7 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
     return subquery_node;
 }
 
-/// Build the subquery that reads a joined table apart from the query sent to the shards, with the `PREWHERE` bound to that table.
+/// The `PREWHERE` bound to the joined table moves from the parent query into the subquery.
 QueryTreeNodePtr buildSubqueryForJoinedTable(
     const TableExpressionNodePtr & join_table_expression,
     const QueryTreeNodePtr & parent_query_node,
@@ -1196,10 +1196,8 @@ QueryTreeNodePtr buildQueryTreeForShard(const PlannerContextPtr & planner_contex
         }
     }
 
-    /** A local table has no `_shard_num`, so a joined table that reads it is replaced with a subquery that computes it on the shard.
-      * The subquery takes the `PREWHERE` bound to its table, and a table inside of that `PREWHERE` is recorded later, so go backwards
-      * to have its replacement ready.
-      */
+    /// A local table has no `_shard_num`, so a subquery computes it on the shard. A table inside of the `PREWHERE` that the subquery takes
+    /// is recorded after the table of that subquery, so go backwards to have its replacement ready.
     for (const auto & [table_node, parent_query_node] : std::views::reverse(visitor.getTablesReplacedWithLocal()))
     {
         auto columns_it = column_source_to_columns.find(table_node);
