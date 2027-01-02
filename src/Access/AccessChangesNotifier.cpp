@@ -94,11 +94,12 @@ void AccessChangesNotifier::sendNotifications()
     /// so by-type handlers fire and a recomputation that previously threw is retried (see subscribeForChanges).
     for (;;)
     {
-        /// Drain the whole queue into a single batch.
+        /// Copy the whole queue into a single batch. The batch is removed from the queue only after the calls
+        /// are prepared, so the changes are not lost if preparing them throws (e.g. on a memory limit).
         std::vector<Change> batch;
         {
             std::lock_guard queue_lock{queue_mutex};
-            batch = std::exchange(queue, {});
+            batch = queue;
         }
 
         /// Group the batch by entity type (one copy of each change).
@@ -138,6 +139,12 @@ void AccessChangesNotifier::sendNotifications()
                         calls.emplace_back(handler, &changes);
                 }
             }
+        }
+
+        /// Only the thread holding `sending_notifications` removes changes from the queue, so the batch is still at its front.
+        {
+            std::lock_guard queue_lock{queue_mutex};
+            queue.erase(queue.begin(), queue.begin() + batch.size());
         }
 
         for (const auto & [handler, changes] : calls)
