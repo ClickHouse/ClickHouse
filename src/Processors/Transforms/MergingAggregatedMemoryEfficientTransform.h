@@ -97,7 +97,8 @@ private:
 
     /// The chunks of a bucket go out in the order of their inputs, and of arrival within an input: the parts one producer
     /// writes to disk are its inputs in order, so each key's states merge in the order of its rows.
-    MapWithMemoryTracking<Int32, InputChunks> chunks_map; /// bucket -> chunks
+    using ChunksMap = MapWithMemoryTracking<Int32, InputChunks>;
+    ChunksMap chunks_map; /// bucket -> chunks
     InputChunks overflow_chunks;
     InputChunks single_level_chunks;
     size_t next_arrival = 0;
@@ -122,6 +123,8 @@ private:
     VectorWithMemoryTracking<Int32> getDelayedBucketsBefore(Int32 bucket) const;
     /// Whether no input which can still send something is at `bucket` or before it.
     bool everyLiveInputIsPastBucket(Int32 bucket);
+    /// The next bucket of `chunks_map` which can be pushed because no input can send more of it, or `end` if there is none.
+    ChunksMap::iterator findCompleteBucket();
     /// Push chunks if all inputs has single level.
     bool tryPushSingleLevelData();
     /// Push chunks from ready bucket if has one.
