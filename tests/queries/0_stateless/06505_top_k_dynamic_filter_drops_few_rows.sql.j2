@@ -1,0 +1,117 @@
+-- Tags: no-fasttest, no-parallel-replicas
+-- no-fasttest: Parquet
+-- no-parallel-replicas: the top-K heap needs a single-stage plan
+
+-- `GROUP BY key ORDER BY key LIMIT n` and `ORDER BY key LIMIT n` compare the rows they read with the threshold of the top-K heap and
+-- drop those beyond it. While the comparison drops almost no rows, most rows are read without it. A sort by several columns always compares:
+-- the few rows beyond the threshold can make it slower.
+
+-- Blocks of 1000 rows, read by one thread, and a heap that is always used and never gives up: the counters depend on the data only.
+SET max_threads = 1, max_parsing_threads = 1, max_insert_threads = 1, max_block_size = 1000, preferred_block_size_bytes = 0;
+SET min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
+SET input_format_parquet_max_block_size = 1000, input_format_parquet_prefer_block_bytes = 0;
+SET enable_group_by_top_k_optimization = 1, group_by_top_k_optimization_observation_rows = 0, collect_hash_table_stats_during_aggregation = 0;
+SET query_plan_max_limit_for_top_k_optimization = 1000, optimize_trivial_group_by_limit_query = 0, optimize_aggregation_in_order = 0;
+SET allow_reorder_prewhere_conditions = 1;
+SET max_rows_to_group_by = 0, use_query_condition_cache = 0, use_columns_cache = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
+
+DROP TABLE IF EXISTS t;
+CREATE TABLE t (few UInt32, alternating UInt32, most UInt64, rare UInt32, common UInt32, all_but_one UInt32, rare_block UInt32, v UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1000, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+-- With `LIMIT 3` the threshold is 2 for `few` and `alternating`.
+INSERT INTO t SELECT
+    if(number % 50 = 0, 100 + number % 7, number % 3),              -- 2% of each block is beyond it
+    if(intDiv(number, 1000) % 2, 100 + number % 7, number % 3),     -- every second block is beyond it, the others are within it
+    intHash64(number),                                              -- almost every row is beyond it
+    number % 50 = 0,                                                -- 98% of the rows have the lowest value
+    number % 50 != 0,                                               -- 98% of the rows have the highest value
+    number > 0,                                                     -- with `LIMIT 3` the threshold is 1, and no row is beyond it
+    intDiv(number, 1000) % 20 = 19,                                 -- 5% of the blocks are beyond it, the others are within it
+    number
+FROM numbers(200000);
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06505.parquet') SELECT * FROM t
+SETTINGS output_format_parquet_row_group_size = 200000, output_format_parquet_row_group_size_bytes = 536870912, output_format_parquet_write_page_index = 0, engine_file_truncate_on_insert = 1;
+
+-- Three parts, each read as one block. The first one sets the threshold, 10 rows of the second are compared, and 1311 rows of the third are beyond it.
+DROP TABLE IF EXISTS large_block;
+CREATE TABLE large_block (few UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 65536, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0, merge_selector_algorithm = 'Manual';
+{% for rows in [10, 10, 65536] -%}
+INSERT INTO large_block SELECT {{ 'number % 3' if rows == 10 else 'if(number % 50 = 0, 100 + number % 7, number % 3)' }} FROM numbers({{ rows }});
+{% endfor %}
+-- The results are the same with and without the filter.
+{% for filter in [1, 0] -%}
+SET enable_group_by_top_k_dynamic_filtering = {{ filter }}, use_top_k_dynamic_filtering = {{ filter }};
+{% for name, source in [('MergeTree', 't'), ('Parquet', "file(currentDatabase() || '_06505.parquet')")] -%}
+SELECT '{{ name }}, filter = {{ filter }}';
+{% for key in ['few', 'alternating', 'most'] -%}
+SELECT {{ key }}, count(), sum(v) FROM {{ source }} GROUP BY {{ key }} ORDER BY {{ key }} LIMIT 3
+SETTINGS log_comment = '{{ name }} {{ key }} {{ filter }}';
+{% endfor -%}
+SELECT few, count(), sum(v) FROM {{ source }} GROUP BY few LIMIT 3;
+SELECT rare, v FROM {{ source }} ORDER BY rare, v LIMIT 3 SETTINGS log_comment = 'filter {{ filter }}, {{ name }}, ORDER BY rare';
+SELECT common, v FROM {{ source }} ORDER BY common DESC, v LIMIT 3 SETTINGS log_comment = 'filter {{ filter }}, {{ name }}, ORDER BY common DESC';
+SELECT all_but_one FROM {{ source }} ORDER BY all_but_one LIMIT 3 SETTINGS log_comment = 'filter {{ filter }}, {{ name }}, ORDER BY all_but_one';
+{% endfor -%}
+SELECT rare_block, v FROM t ORDER BY rare_block, v LIMIT 3 SETTINGS log_comment = 'filter {{ filter }}, ORDER BY rare_block';
+SELECT few, count() FROM large_block GROUP BY few ORDER BY few LIMIT 3
+SETTINGS max_block_size = 65536, log_comment = 'filter {{ filter }}, large block';
+-- Without the step that compares `few`, the first or the second step of the PREWHERE reads it first. The third PREWHERE passes a column between its steps.
+-- In the last one the second condition drops more rows, so the adaptive reader moves it ahead of the first one while the filter rests.
+SELECT 'PREWHERE, filter = {{ filter }}';
+{% for condition in ['v % 3 > 0 AND few != 0', 'few != 0 AND v % 3 > 0', 'few + 1 > 1 AND v % 3 > 0 AND few + 1 < 105', 'few < 1000 AND most < 9223372036854775808'] -%}
+{% for adaptive in [0, 1] -%}
+SELECT few, count(), sum(v) FROM file(currentDatabase() || '_06505.parquet') PREWHERE {{ condition }} GROUP BY few ORDER BY few LIMIT 3
+SETTINGS parquet_adaptive_prewhere_step_order = {{ adaptive }}, log_comment = 'filter {{ filter }}, adaptive {{ adaptive }}, PREWHERE {{ condition }}';
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+SET max_threads = DEFAULT, max_block_size = DEFAULT, preferred_block_size_bytes = DEFAULT;
+
+-- The heap drops the rows beyond the threshold that the read passed. Without the filter these are 3428 rows for `few`, 100000 for `alternating` and 199954 for `most`.
+SELECT 'most rows are read without the comparison';
+SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 2000 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '% 1'
+ORDER BY log_comment;
+
+-- 691 rows or more, and fewer than 10 if every block is compared.
+SELECT 'with PREWHERE, most rows are read without the comparison';
+SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 500 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%'
+ORDER BY log_comment;
+
+-- The step has 200000 rows if every block is compared, as in the two sorts by two columns.
+SELECT 'and without the step that compares them, except for a sort by two columns';
+SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < 100000 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND (log_comment = 'Parquet few 1' OR log_comment LIKE 'filter 1, Parquet, ORDER BY%')
+ORDER BY log_comment;
+
+-- `v` is not read for the 10 blocks beyond the threshold.
+SELECT 'a sort by two columns compares every block of MergeTree as well';
+SELECT log_comment, ProfileEvents['RowsReadByMainReader'] < 195000 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '%, ORDER BY rare_block'
+ORDER BY log_comment;
+
+-- The steps of the PREWHERE add 300000 to 400000 rows. The steps of the PREWHERE with `few + 1` do not change, only the comparison stops there.
+SELECT 'with PREWHERE, most rows are read without that step';
+SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < 450000 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%' AND log_comment NOT LIKE '%few + 1%'
+ORDER BY log_comment;
+
+SELECT 'the PREWHERE steps are reordered';
+SELECT log_comment, ProfileEvents['ParquetPrewhereConditionsReordered'] > 0 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%few < 1000%'
+ORDER BY log_comment;
+
+-- At most as many rows are read without the comparison as were compared before, so the block of 65536 rows is compared after only 10 rows.
+SELECT 'a block larger than the rows compared before it is compared';
+SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 1000 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '%, large block'
+ORDER BY log_comment;
+
+DROP TABLE t;
+DROP TABLE large_block;

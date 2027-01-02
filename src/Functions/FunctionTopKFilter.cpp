@@ -119,13 +119,28 @@ public:
         if (input_rows_count == 0)
             return ColumnUInt8::create();
 
-        if (!threshold_tracker || !threshold_tracker->isSet())
+        if (!threshold_tracker || !threshold_tracker->isSet() || threshold_tracker->shouldSkipFilter(input_rows_count))
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
 
+        auto result = compareWithThreshold(arguments[0], input_rows_count);
+        const size_t rows_passed = countBytesInFilter(assert_cast<const ColumnUInt8 &>(*result).getData());
+        threshold_tracker->recordFilteredRows(input_rows_count, input_rows_count - rows_passed);
+        return result;
+    }
+
+private:
+    enum class Mode : uint8_t
+    {
+        NotWorse,
+        Better,
+        Equal,
+    };
+
+    ColumnPtr compareWithThreshold(const ColumnWithTypeAndName & argument, size_t input_rows_count) const
+    {
         /// Read before the value, so that a concurrent update can only make `last_checked_version` stale.
         const UInt64 version = threshold_tracker->getVersion();
         auto current_threshold = threshold_tracker->getValue();
-        const auto & argument = arguments[0];
 
         /// Rows equal to the threshold can be dropped only while the threshold is backed by rows of the sort this read feeds.
         if (!rows_equal_to_threshold_dropped || threshold_tracker->isSharedByPlanCopies())
@@ -153,14 +168,6 @@ public:
             result_data[i] = not_worse_data[i] & !equal_data[i];
         return result;
     }
-
-private:
-    enum class Mode : uint8_t
-    {
-        NotWorse,
-        Better,
-        Equal,
-    };
 
     ColumnPtr compare(const ColumnWithTypeAndName & argument, const Field & current_threshold, size_t input_rows_count, Mode mode) const
     {

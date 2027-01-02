@@ -1,0 +1,17 @@
+<!--
+    `GROUP BY key ORDER BY key LIMIT n` and `ORDER BY key LIMIT n` where the threshold of the top-K heap drops few rows:
+    almost every row has `AdvEngineID = 0`, so comparing the rows with the threshold costs more than it saves.
+    `GROUP BY` has a threshold once it has seen `n` keys. The tenth key comes after half of the rows, the second one at the start.
+    `group_by_limit_dynamic_filter.xml` has the queries where the threshold drops most rows.
+-->
+<test>
+    <create_query>CREATE TABLE top_k_few_rows_dropped_parquet ENGINE = File(Parquet) EMPTY AS SELECT AdvEngineID, ResolutionWidth FROM hits_100m_single</create_query>
+
+    <fill_query>INSERT INTO top_k_few_rows_dropped_parquet SELECT AdvEngineID, ResolutionWidth FROM hits_100m_single LIMIT 50000000 SETTINGS max_threads = 1, max_insert_threads = 1</fill_query>
+
+    <query>SELECT AdvEngineID, count() FROM hits_100m_single GROUP BY AdvEngineID ORDER BY AdvEngineID LIMIT 2 FORMAT Null</query>
+    <query>SELECT AdvEngineID, count() FROM top_k_few_rows_dropped_parquet GROUP BY AdvEngineID ORDER BY AdvEngineID LIMIT 2 FORMAT Null</query>
+    <query>SELECT AdvEngineID, ResolutionWidth FROM hits_100m_single ORDER BY AdvEngineID LIMIT 5 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS top_k_few_rows_dropped_parquet</drop_query>
+</test>

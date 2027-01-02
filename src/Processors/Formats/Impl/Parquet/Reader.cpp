@@ -2698,7 +2698,7 @@ bool Reader::addSteps(FileSteps & file_steps)
     /// the first step: the comparison is cheap, and once the threshold is set it is usually the
     /// most selective of the filters, so the later steps' columns are then read only for the few
     /// surviving rows (with whole pages skipped where possible).
-    if (const auto top_k_column = topKFilterStepColumn())
+    if (const auto top_k_column = topKFilterStepColumn(); top_k_column && !file_steps.without_top_k_filter)
     {
         const auto & top_k = *format_filter_info->top_k_filter;
         const auto & col = extended_sample_block.getByPosition(*top_k_column);
@@ -5762,25 +5762,31 @@ void Reader::chooseFileSteps(RowSubgroup & row_subgroup, const RowGroup & row_gr
     row_subgroup.file_steps = &planned_file_steps;
     /// A row subgroup with no row to read runs no step. One in a row group with `filter_passes_all_rows` runs no step of a segment.
     /// With `prewhere_intermediates`, the planned steps run: the slots are made once, for them.
-    if (!prewhere_step_order || !prewhere_intermediates.empty() || row_subgroup.filter.rows_pass == 0
-        || row_group.filter_passes_all_rows)
+    if (!prewhere_intermediates.empty() || row_subgroup.filter.rows_pass == 0)
         return;
-    const auto plan = prewhere_step_order->choosePlan();
-    if (plan == planned_file_steps.plan)
+    const bool without_top_k_filter = topKFilterStepColumn()
+        && format_filter_info->top_k_filter->threshold_tracker->shouldSkipFilter(row_subgroup.filter.rows_pass);
+    auto plan = planned_file_steps.plan;
+    if (prewhere_step_order && !row_group.filter_passes_all_rows)
+        plan = prewhere_step_order->choosePlan();
+    if (plan == planned_file_steps.plan && !without_top_k_filter)
         return;
     std::lock_guard lock(reordered_file_steps_mutex);
-    auto [it, inserted] = reordered_file_steps.try_emplace(plan.get());
+    auto [it, inserted] = reordered_file_steps.try_emplace({plan.get(), without_top_k_filter});
     if (inserted)
     {
         FileSteps file_steps;
         file_steps.plan = plan;
+        file_steps.without_top_k_filter = without_top_k_filter;
         /// Besides `file_steps`, `addSteps` writes `OutputColumnInfo::step_idx`, which no row subgroup reads.
-        if (addSteps(file_steps))
+        /// It returns false also if there is no PREWHERE or the planned one runs as one step.
+        if (addSteps(file_steps) || plan == planned_file_steps.plan)
             it->second = std::move(file_steps);
     }
     if (!it->second)
         return;
-    ProfileEvents::increment(ProfileEvents::ParquetPrewhereConditionsReordered);
+    if (plan != planned_file_steps.plan)
+        ProfileEvents::increment(ProfileEvents::ParquetPrewhereConditionsReordered);
     row_subgroup.file_steps = &*it->second;
 }
 

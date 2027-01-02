@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
@@ -629,6 +630,7 @@ struct Reader
         /// The shared plan given to `addSteps`; null if there is none, and the reader splits the PREWHERE itself. The PREWHERE steps
         /// come from the plan if `addSteps` returned true; otherwise the PREWHERE runs as one step.
         AdaptivePrewhereStepOrder::PlanPtr plan;
+        bool without_top_k_filter = false;
         VectorWithMemoryTracking<Step> steps;
         /// By primitive column: the step that reads it first, 0 for the main step, `SIZE_MAX` if it is never decoded.
         VectorWithMemoryTracking<size_t> first_step_to_calculate;
@@ -686,11 +688,11 @@ struct Reader
     /// The steps in the planned order of the PREWHERE steps.
     FileSteps planned_file_steps;
     std::mutex reordered_file_steps_mutex;
-    /// The steps for each other order a row subgroup ran, keyed by its plan and made on first use. `nullopt` if `addSteps` failed for
+    /// The other steps a row subgroup ran, by plan and `without_top_k_filter`, made on first use. `nullopt` if `addSteps` failed for
     /// the plan: its row subgroups run `planned_file_steps`.
-    UnorderedMapWithMemoryTracking<const AdaptivePrewhereStepOrder::Plan *, std::optional<FileSteps>> reordered_file_steps
+    MapWithMemoryTracking<std::pair<const AdaptivePrewhereStepOrder::Plan *, bool>, std::optional<FileSteps>> reordered_file_steps
         TSA_GUARDED_BY(reordered_file_steps_mutex);
-    /// `FormatFilterInfo::getPrewhereStepOrder`. Null if every row subgroup runs `planned_file_steps`.
+    /// `FormatFilterInfo::getPrewhereStepOrder`. Null if every row subgroup runs the planned order.
     std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order;
     /// Columns that a PREWHERE step computes only for a later step. Row subgroups keep them in the `output`
     /// slots after the columns of `extended_sample_block`, in this order.

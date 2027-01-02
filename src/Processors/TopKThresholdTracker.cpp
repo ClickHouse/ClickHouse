@@ -3,6 +3,8 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Columns/Collator.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Core/CompareHelper.h>
@@ -60,6 +62,14 @@ int ITopKThresholdTracker::compareRows(const IColumn & lhs, size_t lhs_row, cons
 size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
 {
     chassert(!column.empty());
+    /// Without NULLs the nested column has the same order, and its type may have a vectorized search below.
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        const auto * null_map = nullable->tryGetNullMapColumn();
+        if (!null_map || memoryIsZero(null_map->getData().data(), 0, null_map->size()))
+            return findBestRow(nullable->getNestedColumn());
+    }
+
     if (!sort_desc.collator)
     {
         if (auto best_row = findBestRowOfNumbers<
@@ -73,6 +83,22 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
         if (compareRows(column, row, column, best_row) < 0)
             best_row = row;
     return best_row;
+}
+
+void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
+{
+    /// The order of these operations matters: a late thread must not renew rows already skipped, nor count rows without their drops.
+    const UInt64 rows_skipped = filter_rows_skipped.load();
+    filter_rows_dropped.fetch_add(rows_dropped);
+    const UInt64 total_rows = filter_rows_compared.fetch_add(rows) + rows;
+    if (!filter_all_rows && 10 * rows_dropped < rows && 10 * filter_rows_dropped.load() < total_rows)
+        filter_rows_skip_end.store(rows_skipped + total_rows);
+}
+
+bool ITopKThresholdTracker::shouldSkipFilter(size_t rows)
+{
+    const UInt64 skip_end = filter_rows_skip_end.load();
+    return filter_rows_skipped.load() + rows <= skip_end && filter_rows_skipped.fetch_add(rows) + rows <= skip_end;
 }
 
 template <typename T>

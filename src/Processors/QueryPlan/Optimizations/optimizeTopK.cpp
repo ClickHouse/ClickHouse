@@ -114,6 +114,8 @@ static size_t tryTopKForFormatSource(
         return 0;
 
     auto threshold_tracker = createTopKThresholdTracker(sort_col_desc, *sort_column.type);
+    if (num_sort_columns > 1)
+        threshold_tracker->setFilterAllRows();
     sorting_step->setTopKThresholdTracker(threshold_tracker);
 
     auto info = std::make_shared<FormatTopKFilterInfo>();
@@ -245,7 +247,11 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
     /// Initial top-k mark selection (getTopKMarks) does not require it.
     TopKThresholdTrackerPtr threshold_tracker;
     if ((use_index && facts.can_skip_granules_while_reading && !plan_will_be_shipped) || use_dynamic_filter)
+    {
         threshold_tracker = createTopKThresholdTracker(sort_col_desc, *sort_column.type);
+        if (num_sort_columns > 1)
+            threshold_tracker->setFilterAllRows();
+    }
 
     ///TopKThresholdTracker acts as a link between 3 components
     ///                                MergeTreeReaderIndex::canSkipMark() (skip whole granule using minmax index)

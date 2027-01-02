@@ -54,3 +54,36 @@ SELECT s FROM t_05367_collation ORDER BY s COLLATE 'en' LIMIT 2
 --- no cache
 ('a')
 ('B')
+SELECT s FROM t_05367_nullable ORDER BY s LIMIT 3
+--- run 1
+5
+100
+101
+--- run 2
+5
+100
+101
+--- no cache
+5
+100
+101
+SELECT s FROM t_05367_nullable ORDER BY s DESC LIMIT 2
+--- run 1
+3199
+3198
+--- run 2
+3199
+3198
+--- no cache
+3199
+3198
+SELECT s FROM t_05367_nullable ORDER BY s DESC NULLS FIRST LIMIT 2
+--- run 1
+\N
+\N
+--- run 2
+\N
+\N
+--- no cache
+\N
+\N

@@ -60,9 +60,12 @@ cached "${FILE}"
 echo "--- a column of a later step"
 $CLICKHOUSE_CLIENT -q "SYSTEM DROP COLUMNS CACHE"
 $CLICKHOUSE_CLIENT -q "SELECT k, arr FROM file('${FILE}') PREWHERE notEmpty(arr) ORDER BY k DESC LIMIT 3 SETTINGS ${SETTINGS}"
-cached "${FILE}"
+# The filter rests after a chunk of which it dropped no row. `k` is then read after `notEmpty(arr)`, so it is not whole and not written.
+# Whether that happens before the last chunk is read depends on timing.
+cached "${FILE}" | grep -v "^k"
 
 echo "--- a query without the filter writes the columns, and the TopN query reads them"
+$CLICKHOUSE_CLIENT -q "SYSTEM DROP COLUMNS CACHE"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(v), sum(length(arr)) FROM file('${FILE}') SETTINGS ${SETTINGS}"
 cached "${FILE}"
 $CLICKHOUSE_CLIENT -q "SELECT k, arr FROM file('${FILE}') PREWHERE notEmpty(arr) ORDER BY k DESC LIMIT 3 SETTINGS ${SETTINGS}"

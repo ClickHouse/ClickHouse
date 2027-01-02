@@ -44,6 +44,8 @@ create_table array 'Array(Nullable(UInt64))' "multiIf(
 create_table collation 'Tuple(s String)' "tuple(multiIf(
     number = 0, 'a', number < 1000, concat('x', toString(number)),
     number = 1000, 'B', number = 1001, 'C', concat('y', toString(number))))"
+# Row groups 0 and 2 hold no NULL, row group 1 holds two NULLs and the smallest value.
+create_table nullable 'Nullable(Int64)' "multiIf(number IN (1000, 1001), NULL, number = 1002, 5, number < 1000, 100 + number, 200 + number)"
 
 SETTINGS="use_query_condition_cache_for_top_k = 1, use_top_k_dynamic_filtering = 1,
     use_top_k_dynamic_filtering_for_variable_length_types = 1, query_plan_max_limit_for_top_k_optimization = 1000"
@@ -66,8 +68,11 @@ check "SELECT s FROM t_05367_tuple ORDER BY s DESC NULLS FIRST LIMIT 2"
 check "SELECT s FROM t_05367_array ORDER BY s LIMIT 3"
 check "SELECT s FROM t_05367_array ORDER BY s DESC NULLS FIRST LIMIT 2"
 check "SELECT s FROM t_05367_collation ORDER BY s COLLATE 'en' LIMIT 2"
+check "SELECT s FROM t_05367_nullable ORDER BY s LIMIT 3"
+check "SELECT s FROM t_05367_nullable ORDER BY s DESC LIMIT 2"
+check "SELECT s FROM t_05367_nullable ORDER BY s DESC NULLS FIRST LIMIT 2"
 
-for name in tuple array collation
+for name in tuple array collation nullable
 do
     ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_05367_${name}"
 done
