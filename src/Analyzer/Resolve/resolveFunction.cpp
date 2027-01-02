@@ -1615,10 +1615,9 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     if (node_type->equals(*target_type) && promoteBoolForComparison(node_type, {target_type}) == node_type)
         return node;
 
-    /// The type is inferred, not written in the query, so it is not checked against settings such as
-    /// `allow_suspicious_low_cardinality_types`, as `CAST` would do.
     const auto cast_type = getCastReturnType(node_type, target_type, scope.context->getSettingsRef()[Setting::cast_keep_nullable]);
 
+    /// `CAST` checks its type against settings such as `allow_suspicious_low_cardinality_types`, `_CAST` does not.
     auto cast_node = std::make_shared<FunctionNode>("_CAST");
     auto cast_args = std::make_shared<ListNode>();
     cast_args->getNodes().push_back(node);

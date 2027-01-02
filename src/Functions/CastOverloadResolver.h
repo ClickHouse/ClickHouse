@@ -61,7 +61,7 @@ FunctionBasePtr createInternalCast(
     const InternalCastSettings & internal_settings = {},
     bool nulls_from_source_only = false);
 
-/// The type that `CAST` of `from` to `to` returns: `to` with the explicit time zone of `from` and, with `keep_nullable`, its `NULL`.
+/// The return type of `CAST` from `from` to `to`: it can differ from `to` in the time zone and in nullability.
 DataTypePtr getCastReturnType(const DataTypePtr & from, const DataTypePtr & to, bool keep_nullable);
 
 /// Whether CastType::accurateOrNull accepts this target. Failure is reported by wrapping the target in
