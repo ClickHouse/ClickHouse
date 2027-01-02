@@ -591,6 +591,9 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     Strings added_parts;
     added_parts.reserve(parts.size());
     bool has_removed_parts = false;
+    /// The parts whose range was detached (`DETACH PARTITION`, `DETACH PART`) after they were committed to Keeper:
+    /// the marker was processed while they were not visible, so it did not copy them to `detached`, and the query does it.
+    std::vector<size_t> parts_to_detach;
     {
         /// All parts have to be made visible, so the query does not fail here because of a memory limit.
         /// If it fails for another reason, the parts that are already visible stay as they are, and the rest of the parts
@@ -608,9 +611,18 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             {
                 /// The partition was removed right after the part was inserted.
                 LOG_INFO(log, "Part {} was removed by a concurrent query right after it was inserted", new_names[i]);
+                has_removed_parts = true;
+
+                /// The part is copied without the mutexes, and then it is removed. Nothing can add it to the working set
+                /// in the meantime: its range is removed.
+                if (isDetachedByRemovedRange(new_infos[i]))
+                {
+                    parts_to_detach.push_back(i);
+                    continue;
+                }
+
                 transactions[i]->rollback(&parts_lock);
                 transactions[i].reset();
-                has_removed_parts = true;
                 continue;
             }
 
@@ -635,6 +647,23 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
         /// For `waitForPartBeingAdded`.
         state_changed.notify_all();
+    }
+
+    if (!parts_to_detach.empty())
+    {
+        auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+        for (size_t i : parts_to_detach)
+        {
+            const auto & part = parts[i].part;
+            String part_dir = part->getDataPartStorage().getPartDirectory();
+            LOG_INFO(log, "Detaching {}, which was inserted right before its range was detached", part_dir);
+            {
+                auto holder = getTemporaryPartDirectoryHolder(String(DETACHED_DIR_NAME) + "/" + part_dir);
+                part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction=*/ {});
+            }
+            transactions[i]->rollback();
+            transactions[i].reset();
+        }
     }
     transactions.clear();
 
@@ -1653,14 +1682,18 @@ void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeepe
         {
             std::lock_guard lock(state_mutex);
 
-            /// After that, no part inside the range can be added to the working set:
-            /// new parts are added to the working set only while `state_mutex` is locked, and the range is checked.
-            addRemovedRange(marker_info);
-
             /// If the replica is already registered in the marker, it has processed the marker before it was restarted,
             /// and the parts are already copied. They are in the working set again, because they were not deleted from disk yet.
             /// A replica on read-only disks does not copy the parts: the replica that writes to the same storage does it.
-            if (entry.detach && !entry.hasReplica(replica_name) && !isStaticStorage())
+            const bool copy_to_detached = entry.detach && !entry.hasReplica(replica_name) && !isStaticStorage();
+
+            /// After that, no part inside the range can be added to the working set:
+            /// new parts are added to the working set only while `state_mutex` is locked, and the range is checked.
+            /// An `INSERT` that has committed its part to Keeper before the marker was created, and that makes the part visible
+            /// only now, copies the part to `detached` itself if the range is detached, see `commitNewParts`.
+            addRemovedRange(marker_info, copy_to_detached);
+
+            if (copy_to_detached)
                 parts_to_detach = get_parts_inside_range();
         }
 

@@ -2805,7 +2805,20 @@ bool StorageSimpleReplicatedMergeTree::isInRemovedRange(const MergeTreePartInfo 
     return false;
 }
 
-void StorageSimpleReplicatedMergeTree::addRemovedRange(const MergeTreePartInfo & marker_info)
+bool StorageSimpleReplicatedMergeTree::isDetachedByRemovedRange(const MergeTreePartInfo & info) const
+{
+    auto it = removed_ranges_in_order.find(info.getPartitionId());
+    if (it == removed_ranges_in_order.end())
+        return false;
+
+    for (const auto & range : it->second)
+        if (range.min_block <= info.min_block && info.max_block <= range.max_block)
+            return range.detach;
+
+    return false;
+}
+
+void StorageSimpleReplicatedMergeTree::addRemovedRange(const MergeTreePartInfo & marker_info, bool detach)
 {
     auto & ranges = removed_ranges[marker_info.getPartitionId()];
 
@@ -2813,6 +2826,9 @@ void StorageSimpleReplicatedMergeTree::addRemovedRange(const MergeTreePartInfo &
     /// the range of a removed partition contains all previous ranges of the partition.
     std::erase_if(ranges, [&](const auto & range) { return marker_info.min_block <= range.first && range.second <= marker_info.max_block; });
     ranges.emplace_back(marker_info.min_block, marker_info.max_block);
+
+    removed_ranges_in_order[marker_info.getPartitionId()].push_back(
+        RemovedRange{.min_block = marker_info.min_block, .max_block = marker_info.max_block, .detach = detach});
 }
 
 void StorageSimpleReplicatedMergeTree::forgetRemovedRange(const MergeTreePartInfo & marker_info)
@@ -2824,6 +2840,16 @@ void StorageSimpleReplicatedMergeTree::forgetRemovedRange(const MergeTreePartInf
     std::erase(it->second, std::make_pair(marker_info.min_block, marker_info.max_block));
     if (it->second.empty())
         removed_ranges.erase(it);
+
+    if (auto ordered_it = removed_ranges_in_order.find(marker_info.getPartitionId()); ordered_it != removed_ranges_in_order.end())
+    {
+        std::erase_if(ordered_it->second, [&](const RemovedRange & range)
+        {
+            return range.min_block == marker_info.min_block && range.max_block == marker_info.max_block;
+        });
+        if (ordered_it->second.empty())
+            removed_ranges_in_order.erase(ordered_it);
+    }
 }
 
 bool StorageSimpleReplicatedMergeTree::areAdjacentInCommonSet(const MergeTreePartInfo & left, const MergeTreePartInfo & right) const

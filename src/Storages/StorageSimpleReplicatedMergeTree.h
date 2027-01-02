@@ -543,6 +543,18 @@ private:
     /// when the marker of the removed range has been already processed and removed from Keeper.
     /// So a range is kept while its marker exists and while a query or a task is obtaining a part inside it, see `reconcileParts`.
     std::unordered_map<String, std::vector<std::pair<Int64, Int64>>> removed_ranges;
+    /// The same ranges in the order in which their markers were processed, with whether the parts inside a range
+    /// are copied to the `detached` directory (`DETACH PARTITION`, `DETACH PART`). Unlike `removed_ranges`, a range is not replaced
+    /// by a later range that contains it: the earliest range that contains a part tells what happens to the part.
+    /// It is needed for a part of an `INSERT` that was committed to Keeper before the marker was created and that is made visible
+    /// after the marker is processed: the query copies such a part to `detached` itself, see `commitNewParts`.
+    struct RemovedRange
+    {
+        Int64 min_block = 0;
+        Int64 max_block = 0;
+        bool detach = false;
+    };
+    std::unordered_map<String, std::vector<RemovedRange>> removed_ranges_in_order;
     /// The markers of removed ranges that are processed by this replica.
     std::set<String> processed_drop_markers;
     /// Incremented when the state is synchronized with Keeper.
@@ -809,7 +821,9 @@ private:
     /// Returns the name of the part of the common set that contains the specified part (it can be the part itself), or an empty string.
     String getContainingCommonPart(const MergeTreePartInfo & info) const;
     bool isInRemovedRange(const MergeTreePartInfo & info) const;
-    void addRemovedRange(const MergeTreePartInfo & marker_info);
+    /// Whether the earliest removed range that contains the part copies its parts to the `detached` directory.
+    bool isDetachedByRemovedRange(const MergeTreePartInfo & info) const;
+    void addRemovedRange(const MergeTreePartInfo & marker_info, bool detach);
     void forgetRemovedRange(const MergeTreePartInfo & marker_info);
     /// Whether there are no parts of the common set between two parts of the same partition.
     bool areAdjacentInCommonSet(const MergeTreePartInfo & left, const MergeTreePartInfo & right) const;
