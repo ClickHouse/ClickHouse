@@ -17,12 +17,14 @@ namespace DB
 class NamedCollection;
 struct ProxyConfigurationResolver;
 struct S3RequestSettingsImpl;
+struct ServerSettings;
 struct Settings;
 
 /// List of available types supported in the Settings object
 #define S3REQUEST_SETTINGS_SUPPORTED_TYPES(CLASS_NAME, M) \
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, UInt64) \
+    M(CLASS_NAME, Double) \
     M(CLASS_NAME, String)
 
 S3REQUEST_SETTINGS_SUPPORTED_TYPES(S3RequestSettings, DECLARE_SETTING_TRAIT)
@@ -68,6 +70,7 @@ struct S3RequestSettings
 
     void updateFromSettings(const DB::Settings & settings, bool if_changed, bool validate_settings = true);
     void updateIfChanged(const S3RequestSettings & settings);
+    void updateDeleteObjectThrottler(const ServerSettings * server_settings = nullptr);
     /// Sets a setting from its string form, as given in the arguments of a storage definition.
     void setByName(const String & name, const String & value);
     /// Returns true if applying `settings` via `updateIfChanged` would change a setting marked with `AFFECTS_CLIENT`,

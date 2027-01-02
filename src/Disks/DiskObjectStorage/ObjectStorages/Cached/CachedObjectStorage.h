@@ -89,6 +89,12 @@ public:
 
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
 
+    [[nodiscard]] ObjectStorageIteratorPtr iterate(
+        const std::string & path_prefix,
+        size_t max_keys,
+        bool with_tags,
+        const std::optional<std::string> & start_after) const override;
+
     [[nodiscard]] ObjectMetadata getObjectMetadata(const std::string & path, bool with_tags) const override;
 
     [[nodiscard]] std::optional<ObjectMetadata> tryGetObjectMetadata(const std::string & path, bool with_tags) const override;

@@ -8,6 +8,7 @@
 #if USE_AWS_S3
 
 #include <Common/Exception.h>
+#include <Common/FiberLocal.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
@@ -417,6 +418,29 @@ size_t getClickHouseAttemptNumber(const Aws::Http::HttpRequest & request)
 size_t getSDKAttemptNumber(const Aws::Http::HttpRequest & request)
 {
        return getAttemptFromInfo(getOrEmpty(request.GetHeaders(), Aws::Http::SDK_REQUEST_HEADER));
+}
+
+namespace
+{
+/// Per fiber: a fiber suspending during DeleteObjects I/O or throttling must preserve its own
+/// key count across thread migrations without leaking it to other fibers on the same thread.
+constinit FiberLocal<size_t, FiberLocalSlot::S3_DELETE_OBJECTS_COUNT> current_delete_objects_count;
+}
+
+DeleteObjectsCountScope::DeleteObjectsCountScope(size_t count)
+    : prev_count(current_delete_objects_count)
+{
+    current_delete_objects_count = count;
+}
+
+DeleteObjectsCountScope::~DeleteObjectsCountScope()
+{
+    current_delete_objects_count = prev_count;
+}
+
+size_t DeleteObjectsCountScope::getCurrentCount()
+{
+    return current_delete_objects_count;
 }
 }
 

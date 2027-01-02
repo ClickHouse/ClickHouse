@@ -1,5 +1,6 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <IO/S3Common.h>
 #include <IO/S3Defines.h>
@@ -24,6 +25,9 @@ namespace ProfileEvents
     extern const Event S3PutRequestThrottlerCount;
     extern const Event S3PutRequestThrottlerBlocked;
     extern const Event S3PutRequestThrottlerSleepMicroseconds;
+    extern const Event S3DeleteObjectThrottlerCount;
+    extern const Event S3DeleteObjectThrottlerBlocked;
+    extern const Event S3DeleteObjectThrottlerSleepMicroseconds;
 }
 
 namespace DB
@@ -35,6 +39,12 @@ namespace Setting
     extern const SettingsUInt64 s3_max_get_rps;
     extern const SettingsUInt64 s3_max_put_burst;
     extern const SettingsUInt64 s3_max_put_rps;
+}
+
+namespace ServerSetting
+{
+    extern const ServerSettingsUInt64 s3_max_delete_objects_per_second;
+    extern const ServerSettingsUInt64 s3_max_delete_objects_burst;
 }
 
 namespace ErrorCodes
@@ -70,10 +80,16 @@ namespace ErrorCodes
     DECLARE(UInt64, max_get_burst, 0, "", AFFECTS_CLIENT) \
     DECLARE(UInt64, max_put_rps, 0, "", AFFECTS_CLIENT) \
     DECLARE(UInt64, max_put_burst, 0, "", AFFECTS_CLIENT) \
+    DECLARE(UInt64, max_delete_objects_per_second, S3::DEFAULT_MAX_DELETE_OBJECTS_PER_SECOND, "", AFFECTS_CLIENT) \
+    DECLARE(UInt64, max_delete_objects_burst, S3::DEFAULT_MAX_DELETE_OBJECTS_BURST, "", AFFECTS_CLIENT) \
+    DECLARE(UInt64, delete_objects_partial_retry_attempts, S3::DEFAULT_DELETE_OBJECTS_PARTIAL_RETRY_ATTEMPTS, "", 0) \
+    DECLARE(UInt64, delete_objects_partial_retry_initial_delay_ms, S3::DEFAULT_DELETE_OBJECTS_PARTIAL_RETRY_INITIAL_DELAY_MS, "", 0) \
+    DECLARE(UInt64, delete_objects_partial_retry_max_delay_ms, S3::DEFAULT_DELETE_OBJECTS_PARTIAL_RETRY_MAX_DELAY_MS, "", 0) \
     DECLARE(UInt64, max_redirects, S3::DEFAULT_MAX_REDIRECTS, "", AFFECTS_CLIENT) \
     DECLARE(UInt64, retry_attempts, S3::DEFAULT_RETRY_ATTEMPTS, "", AFFECTS_CLIENT) \
     DECLARE(UInt64, retry_initial_delay_ms, S3::DEFAULT_RETRY_INITIAL_DELAY_MS, "", AFFECTS_CLIENT) \
     DECLARE(UInt64, retry_max_delay_ms, S3::DEFAULT_RETRY_MAX_DELAY_MS, "", AFFECTS_CLIENT) \
+    DECLARE(Double, retry_jitter_factor, S3::DEFAULT_RETRY_JITTER_FACTOR, "", AFFECTS_CLIENT) \
     DECLARE(Bool, slow_all_threads_after_network_error, true, "", AFFECTS_CLIENT) \
     DECLARE(Bool, enable_request_logging, false, "", AFFECTS_CLIENT)
 
@@ -165,6 +181,8 @@ S3RequestSettings::S3RequestSettings(const NamedCollection & collection, const D
             auto which = field.getValue().getType();
             if (isInt64OrUInt64FieldType(which))
                 field.setValue(collection.get<UInt64>(path));
+            else if (which == Field::Types::Float64)
+                field.setValue(collection.get<Float64>(path));
             else if (which == Field::Types::String)
                 field.setValue(collection.get<String>(path));
             else if (which == Field::Types::Bool)
@@ -205,6 +223,51 @@ void S3RequestSettings::updateIfChanged(const S3RequestSettings & settings)
         if (setting.isValueChanged())
             impl->set(setting.getName(), setting.getValue());
     }
+    auto global_context = Context::getGlobalContextInstance();
+    updateDeleteObjectThrottler(global_context ? &global_context->getServerSettings() : nullptr);
+}
+
+void S3RequestSettings::updateDeleteObjectThrottler(const ServerSettings * server_settings)
+{
+    UInt64 max_delete_objects_per_second = ((*this)[S3RequestSetting::max_delete_objects_per_second].changed || !server_settings)
+        ? (*this)[S3RequestSetting::max_delete_objects_per_second].value
+        : (*server_settings)[ServerSetting::s3_max_delete_objects_per_second].value;
+
+    if (max_delete_objects_per_second == 0)
+    {
+        request_throttler.delete_object_throttler.reset();
+        return;
+    }
+
+    size_t chunk_size = std::max<size_t>(1, (*this)[S3RequestSetting::objects_chunk_size_to_delete].value);
+    size_t auto_burst = std::clamp<size_t>(
+        max_delete_objects_per_second / 5,
+        std::min<size_t>(chunk_size, max_delete_objects_per_second),
+        max_delete_objects_per_second);
+
+    size_t default_burst = (server_settings
+        && (*server_settings)[ServerSetting::s3_max_delete_objects_burst].changed
+        && (*server_settings)[ServerSetting::s3_max_delete_objects_burst].value > 0)
+        ? (*server_settings)[ServerSetting::s3_max_delete_objects_burst].value
+        : auto_burst;
+
+    size_t max_delete_objects_burst = (*this)[S3RequestSetting::max_delete_objects_burst].changed
+        ? ((*this)[S3RequestSetting::max_delete_objects_burst].value > 0
+            ? (*this)[S3RequestSetting::max_delete_objects_burst].value
+            : auto_burst)
+        : default_burst;
+
+    if (!request_throttler.delete_object_throttler
+        || request_throttler.delete_object_throttler->getMaxSpeed() != max_delete_objects_per_second
+        || request_throttler.delete_object_throttler->getMaxBurst() != max_delete_objects_burst)
+    {
+        request_throttler.delete_object_throttler = std::make_shared<Throttler>(
+            max_delete_objects_per_second,
+            max_delete_objects_burst,
+            ProfileEvents::S3DeleteObjectThrottlerCount,
+            ProfileEvents::S3DeleteObjectThrottlerSleepMicroseconds);
+    }
+    request_throttler.delete_object_blocked = ProfileEvents::S3DeleteObjectThrottlerBlocked;
 }
 
 void S3RequestSettings::setByName(const String & name, const String & value)
@@ -352,6 +415,9 @@ void S3RequestSettings::finishInit(const DB::Settings & settings, bool validate_
             ProfileEvents::S3PutRequestThrottlerSleepMicroseconds);
         request_throttler.put_blocked = ProfileEvents::S3PutRequestThrottlerBlocked;
     }
+
+    auto global_context = Context::getGlobalContextInstance();
+    updateDeleteObjectThrottler(global_context ? &global_context->getServerSettings() : nullptr);
 }
 
 void S3RequestSettings::normalizeSettings()

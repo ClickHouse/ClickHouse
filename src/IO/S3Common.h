@@ -145,6 +145,8 @@ bool setValueFromConfig(
         field.setValue(config.getString(path));
     else if (which == Field::Types::Bool)
         field.setValue(config.getBool(path));
+    else if (which == Field::Types::Float64)
+        field.setValue(config.getDouble(path));
     else if (isInt64OrUInt64FieldType(which))
     {
         const auto type_name = field.getTypeName();

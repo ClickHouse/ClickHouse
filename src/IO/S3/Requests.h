@@ -346,6 +346,23 @@ size_t getClickHouseAttemptNumber(const Aws::AmazonWebServiceRequest & request);
 size_t getClickHouseAttemptNumber(const Aws::Http::HttpRequest & request);
 void setClickHouseAttemptNumber(Aws::AmazonWebServiceRequest & request, size_t attempt);
 
+/// Fiber-local RAII scope carrying the object count of an in-progress `DeleteObjects` request
+/// from `S3::Client::DeleteObjects` to `PocoHTTPClient` without parsing the XML body or adding HTTP headers.
+class DeleteObjectsCountScope
+{
+public:
+    explicit DeleteObjectsCountScope(size_t count);
+    ~DeleteObjectsCountScope();
+
+    DeleteObjectsCountScope(const DeleteObjectsCountScope &) = delete;
+    DeleteObjectsCountScope & operator=(const DeleteObjectsCountScope &) = delete;
+
+    static size_t getCurrentCount();
+
+private:
+    size_t prev_count;
+};
+
 }
 
 #endif

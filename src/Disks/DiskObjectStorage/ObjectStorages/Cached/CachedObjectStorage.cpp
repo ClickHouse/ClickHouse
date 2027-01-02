@@ -217,6 +217,15 @@ void CachedObjectStorage::listObjects(const std::string & path, RelativePathsWit
     object_storage->listObjects(path, children, max_keys);
 }
 
+ObjectStorageIteratorPtr CachedObjectStorage::iterate(
+    const std::string & path_prefix,
+    size_t max_keys,
+    bool with_tags,
+    const std::optional<std::string> & start_after) const
+{
+    return object_storage->iterate(path_prefix, max_keys, with_tags, start_after);
+}
+
 ObjectMetadata CachedObjectStorage::getObjectMetadata(const std::string & path, bool with_tags) const
 {
     return object_storage->getObjectMetadata(path, with_tags);

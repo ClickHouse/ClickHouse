@@ -86,6 +86,7 @@ namespace S3RequestSetting
     extern const S3RequestSettingsUInt64 retry_attempts;
     extern const S3RequestSettingsUInt64 retry_initial_delay_ms;
     extern const S3RequestSettingsUInt64 retry_max_delay_ms;
+    extern const S3RequestSettingsDouble retry_jitter_factor;
     extern const S3RequestSettingsBool slow_all_threads_after_network_error;
     extern const S3RequestSettingsBool enable_request_logging;
 }
@@ -147,6 +148,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     retry_strategy.max_retries = s3_retry_attempts;
     retry_strategy.initial_delay_ms = static_cast<unsigned int>(request_settings[S3RequestSetting::retry_initial_delay_ms]);
     retry_strategy.max_delay_ms = static_cast<unsigned int>(request_settings[S3RequestSetting::retry_max_delay_ms]);
+    retry_strategy.jitter_factor = request_settings[S3RequestSetting::retry_jitter_factor];
 
     S3::PocoHTTPClientConfiguration client_configuration = S3::ClientFactory::instance().createClientConfiguration(
         auth_settings[S3AuthSetting::region].value,

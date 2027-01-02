@@ -65,6 +65,7 @@ namespace ProfileEvents
     extern const Event S3WriteRequestsErrors;
     extern const Event S3WriteRequestsThrottling;
     extern const Event S3WriteRequestsRedirects;
+    extern const Event S3DeleteObjectsKeysRequested;
 
     extern const Event DiskS3ReadMicroseconds;
     extern const Event DiskS3ReadRequestsCount;
@@ -84,6 +85,9 @@ namespace ProfileEvents
     extern const Event DiskS3PutRequestThrottlerCount;
     extern const Event DiskS3PutRequestThrottlerBlocked;
     extern const Event DiskS3PutRequestThrottlerSleepMicroseconds;
+    extern const Event DiskS3DeleteObjectThrottlerCount;
+    extern const Event DiskS3DeleteObjectThrottlerBlocked;
+    extern const Event DiskS3DeleteObjectThrottlerSleepMicroseconds;
 }
 
 namespace CurrentMetrics
@@ -210,6 +214,9 @@ PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
         request_throttler.disk_put_amount = ProfileEvents::DiskS3PutRequestThrottlerCount;
         request_throttler.disk_put_blocked = ProfileEvents::DiskS3PutRequestThrottlerBlocked;
         request_throttler.disk_put_sleep_us = ProfileEvents::DiskS3PutRequestThrottlerSleepMicroseconds;
+        request_throttler.disk_delete_object_amount = ProfileEvents::DiskS3DeleteObjectThrottlerCount;
+        request_throttler.disk_delete_object_blocked = ProfileEvents::DiskS3DeleteObjectThrottlerBlocked;
+        request_throttler.disk_delete_object_sleep_us = ProfileEvents::DiskS3DeleteObjectThrottlerSleepMicroseconds;
     }
 }
 
@@ -634,12 +641,28 @@ void PocoHTTPClient::makeRequestInternalImpl(
         case Aws::Http::HttpMethod::HTTP_PUT:
         case Aws::Http::HttpMethod::HTTP_POST:
         case Aws::Http::HttpMethod::HTTP_PATCH:
+            /// DeleteObjects is an HTTP POST with `?delete` query parameter. Throttle every HTTP attempt
+            /// (including AWS SDK internal 429/503 retries) weighted by the number of keys in the request,
+            /// isolated from `put_throttler`.
+            if (request.GetMethod() == Aws::Http::HttpMethod::HTTP_POST
+                && request.GetQueryStringParameters().contains("delete"))
+            {
+                const size_t key_count = std::max<size_t>(DeleteObjectsCountScope::getCurrentCount(), 1);
+                request_throttler.throttleHTTPDeleteObjects(key_count);
+                ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysRequested, key_count);
+                break;
+            }
             /// Limits put request per second rate for PUT, COPY, POST, LIST requests
             /// (i.e. throttles PutObject, CopyObject, ListObjects, CreateMultipartUpload, UploadPartCopy, UploadPart, CompleteMultipartUpload)
             request_throttler.throttleHTTPPut();
             break;
         case Aws::Http::HttpMethod::HTTP_DELETE:
-            /// DELETE and CANCEL requests are not throttled by either put or get throttler
+            /// Throttle only actual DeleteObject requests (exclude AbortMultipartUpload which carries `uploadId`).
+            if (!request.GetQueryStringParameters().contains("uploadId"))
+            {
+                request_throttler.throttleHTTPDeleteObjects(1);
+                ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysRequested);
+            }
             break;
     }
 

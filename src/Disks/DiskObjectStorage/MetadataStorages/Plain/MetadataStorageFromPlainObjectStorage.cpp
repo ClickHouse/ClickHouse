@@ -1,5 +1,6 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/StaticDirectoryIterator.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <Disks/IDisk.h>
 
 #include <Common/ObjectStorageKey.h>
@@ -219,16 +220,50 @@ void MetadataStorageFromPlainObjectStorageTransaction::removeDirectory(const std
         throw Exception(ErrorCodes::CANNOT_RMDIR, "Cannot remove non-empty directory {} on {}", path, object_storage->getName());
 }
 
-void MetadataStorageFromPlainObjectStorageTransaction::removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects)
+void MetadataStorageFromPlainObjectStorageTransaction::removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & /*should_remove_objects*/)
 {
-    for (auto it = metadata_storage.iterateDirectory(path); it->isValid(); it->next())
+    auto key_prefix = getKeyForPath(object_storage->getCommonKeyPrefix(), path).serialize();
+    std::string absolute_key = key_prefix;
+    if (!absolute_key.empty() && !absolute_key.ends_with('/'))
+        absolute_key += '/';
+
+    static constexpr size_t delete_batch_size = 1000;
+    auto iterator = object_storage->iterate(absolute_key, delete_batch_size, /*with_tags=*/ false, /*start_after=*/ std::nullopt);
+
+    StoredObjects batch;
+    batch.reserve(delete_batch_size);
+
+    auto flush_batch = [&]()
     {
-        const auto & child = it->path();
-        if (metadata_storage.existsFile(child))
-            unlinkFile(child, /*if_exists=*/true, /*should_remove_objects=*/true);
-        else
-            removeRecursive(child, should_remove_objects);
+        if (batch.empty())
+            return;
+
+        if (metadata_storage.object_metadata_cache)
+        {
+            for (const auto & object : batch)
+            {
+                SipHash hash;
+                hash.update(object.remote_path);
+                metadata_storage.object_metadata_cache->remove(hash.get128());
+            }
+        }
+
+        object_storage->removeObjectsIfExist(batch);
+        objects_to_remove.append_range(std::move(batch));
+        batch.clear();
+    };
+
+    while (auto listed_batch = iterator->getCurrentBatchAndScheduleNext())
+    {
+        for (const auto & file : *listed_batch)
+        {
+            batch.emplace_back(file->relative_path);
+            if (batch.size() >= delete_batch_size)
+                flush_batch();
+        }
     }
+
+    flush_batch();
 }
 
 ObjectStorageKey MetadataStorageFromPlainObjectStorageTransaction::generateObjectKeyForPath(const std::string & path)

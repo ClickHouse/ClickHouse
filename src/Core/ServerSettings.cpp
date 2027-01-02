@@ -1916,6 +1916,11 @@ Changing this value calls `prof.reset` which resets all accumulated profiling st
 \
     DECLARE(UInt64, s3_max_redirects, S3::DEFAULT_MAX_REDIRECTS, R"(Max number of S3 redirects hops allowed.)", 0) \
     DECLARE(UInt64, s3_retry_attempts, S3::DEFAULT_RETRY_ATTEMPTS, R"(Setting for Aws::Client::RetryStrategy, Aws::Client does retries itself, 0 means no retries)", 0) \
+    DECLARE(UInt64, s3_max_delete_objects_per_second, S3::DEFAULT_MAX_DELETE_OBJECTS_PER_SECOND, R"(Limit on S3 deleted objects (keys) per second before throttling via token bucket. Zero disables throttling. Can be overridden per disk or `<s3>` endpoint.)", 0) \
+    DECLARE(UInt64, s3_max_delete_objects_burst, S3::DEFAULT_MAX_DELETE_OBJECTS_BURST, R"(Maximum burst of S3 deleted objects (keys) allowed before throttling. Zero selects an automatic sub-second burst based on `s3_max_delete_objects_per_second` and `objects_chunk_size_to_delete`.)", 0) \
+    DECLARE(UInt64, s3_delete_objects_partial_retry_attempts, S3::DEFAULT_DELETE_OBJECTS_PARTIAL_RETRY_ATTEMPTS, R"(Maximum number of partial-subset retry attempts for retryable per-key errors returned inside an S3 `DeleteObjects` response (HTTP 200 with `<Error>` entries such as `SlowDown`). Zero disables partial retries.)", 0) \
+    DECLARE(UInt64, s3_delete_objects_partial_retry_initial_delay_ms, S3::DEFAULT_DELETE_OBJECTS_PARTIAL_RETRY_INITIAL_DELAY_MS, R"(Initial Full-Jitter backoff delay in milliseconds before retrying failed keys from a partial S3 `DeleteObjects` response.)", 0) \
+    DECLARE(UInt64, s3_delete_objects_partial_retry_max_delay_ms, S3::DEFAULT_DELETE_OBJECTS_PARTIAL_RETRY_MAX_DELAY_MS, R"(Maximum Full-Jitter backoff delay in milliseconds between partial-subset retries of S3 `DeleteObjects`.)", 0) \
     DECLARE_WITH_ALIAS(Bool, s3_load_table_anonymously_if_credentials_restricted, true, R"(
 Controls what happens when a persistent `S3` or `S3Queue` table, a dynamic `disk(type = s3, ...)`, or a
 `DataLakeCatalog` (Glue, BigLake) database is loaded from existing metadata (server startup or `RESTORE`) and

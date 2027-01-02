@@ -9,16 +9,17 @@ void HTTPRequestThrottler::throttleImpl(
         ProfileEvents::Event blocked_event,
         ProfileEvents::Event disk_amount_event,
         ProfileEvents::Event disk_blocked_event,
-        ProfileEvents::Event disk_sleep_event) const
+        ProfileEvents::Event disk_sleep_event,
+        size_t amount) const
 {
     if (throttler)
     {
         Stopwatch sleep_watch;
-        bool blocked = throttler->throttle(1); // Throttles and updates non Disk* profile events internally
+        bool blocked = throttler->throttle(amount); // Throttles and updates non Disk* profile events internally
         if (blocked && blocked_event != ProfileEvents::end())
             ProfileEvents::increment(blocked_event); // This is both for non-disk and disk
         if (disk_amount_event != ProfileEvents::end())
-            ProfileEvents::increment(disk_amount_event);
+            ProfileEvents::increment(disk_amount_event, amount);
         if (blocked && disk_blocked_event != ProfileEvents::end())
             ProfileEvents::increment(disk_blocked_event); // This is only for disk
         if (blocked && disk_sleep_event != ProfileEvents::end())

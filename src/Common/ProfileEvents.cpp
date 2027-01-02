@@ -282,12 +282,18 @@
     M(DiskS3PutRequestThrottlerCount, "Number of DiskS3 PUT, COPY, POST and LIST requests passed through throttler: blocked and not blocked.", ValueType::Number) \
     M(DiskS3PutRequestThrottlerBlocked, "Number of DiskS3 PUT, COPY, POST and LIST requests blocked by throttler.", ValueType::Number) \
     M(DiskS3PutRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform DiskS3 PUT, COPY, POST and LIST request throttling.", ValueType::Microseconds) \
+    M(DiskS3DeleteObjectThrottlerCount, "Number of DiskS3 delete object keys passed through delete object throttler: blocked and not blocked.", ValueType::Number) \
+    M(DiskS3DeleteObjectThrottlerBlocked, "Number of DiskS3 delete requests blocked by delete object throttler.", ValueType::Number) \
+    M(DiskS3DeleteObjectThrottlerSleepMicroseconds, "Total time spent sleeping to conform DiskS3 delete object throttling.", ValueType::Microseconds) \
     M(S3GetRequestThrottlerCount, "Number of S3 GET and SELECT requests passed through throttler: blocked and not blocked.", ValueType::Number) \
     M(S3GetRequestThrottlerBlocked, "Number of S3 GET and SELECT requests blocked by throttler.", ValueType::Number) \
     M(S3GetRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform S3 GET and SELECT request throttling.", ValueType::Microseconds) \
     M(S3PutRequestThrottlerCount, "Number of S3 PUT, COPY, POST and LIST requests passed through throttler: blocked and not blocked.", ValueType::Number) \
     M(S3PutRequestThrottlerBlocked, "Number of S3 PUT, COPY, POST and LIST requests blocked by throttler.", ValueType::Number) \
     M(S3PutRequestThrottlerSleepMicroseconds, "Total time a query was sleeping to conform S3 PUT, COPY, POST and LIST request throttling.", ValueType::Microseconds) \
+    M(S3DeleteObjectThrottlerCount, "Number of S3 delete object keys passed through delete object throttler: blocked and not blocked.", ValueType::Number) \
+    M(S3DeleteObjectThrottlerBlocked, "Number of S3 delete requests blocked by delete object throttler.", ValueType::Number) \
+    M(S3DeleteObjectThrottlerSleepMicroseconds, "Total time spent sleeping to conform S3 delete object throttling.", ValueType::Microseconds) \
     /* ACME profile events */ \
     M(ACMEAPIRequests, "Number of ACME API requests issued.", ValueType::Number) \
     M(ACMECertificateOrders, "Number of ACME certificate orders issued.", ValueType::Number) \
@@ -1021,6 +1027,10 @@ The server successfully detected this situation and will download merged part fr
     M(DiskS3WriteRequestRetryableErrors, "Number of retryable errors for POST, DELETE, PUT and PATCH requests to DiskS3 storage, excluding retries performed internally by the retry strategy", ValueType::Number) \
     \
     M(S3DeleteObjects, "Number of S3 API DeleteObject(s) calls.", ValueType::Number) \
+    M(S3DeleteObjectsKeysRequested, "Total number of object keys requested for deletion via S3 DeleteObject(s), including retries.", ValueType::Number) \
+    M(S3DeleteObjectsPartialErrors, "Number of S3 DeleteObjects batch responses containing partial per-key errors.", ValueType::Number) \
+    M(S3DeleteObjectsPartialRetries, "Number of partial-subset retries performed for S3 DeleteObjects requests.", ValueType::Number) \
+    M(S3DeleteObjectsKeysFailed, "Number of object keys that failed to delete after S3 DeleteObject(s) retries.", ValueType::Number) \
     M(S3CopyObject, "Number of S3 API CopyObject calls.", ValueType::Number) \
     M(S3ListObjects, "Number of S3 API ListObjects calls.", ValueType::Number) \
     M(S3HeadObject, "Number of S3 API HeadObject calls.", ValueType::Number) \
