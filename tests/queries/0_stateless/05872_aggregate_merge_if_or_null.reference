@@ -25,3 +25,7 @@ FUNCTION id: 35, function_name: sumOrNullState, function_type: aggregate, result
 12	AggregateFunction(sumOrNullMergeIfOrNull, AggregateFunction(sumOrNull, UInt64), UInt8)	12
 3	\N
 3	\N
+12
+15
+12	12
+12	12

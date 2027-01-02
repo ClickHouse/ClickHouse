@@ -47,3 +47,20 @@ SET aggregate_functions_null_for_empty = 0;
 SELECT uniqMergeIfOrNull(u, k = 1), uniqMergeIfOrNull(u, k = 5) FROM (SELECT number % 3 AS k, uniqOrNullState(number) AS u FROM numbers(9) GROUP BY k);
 SET aggregate_functions_null_for_empty = 1;
 SELECT uniqMergeIf(u, k = 1), uniqMergeIf(u, k = 5) FROM (SELECT number % 3 AS k, uniqOrNullState(number) AS u FROM numbers(9) GROUP BY k);
+
+-- Wrappers after -MergeIf: -OrDefault, -ArgMax.
+SET aggregate_functions_null_for_empty = 1;
+SELECT sumMergeIfOrDefault(s, k = 1) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k);
+SELECT sumMergeIfArgMax(s, toUInt8(1), k) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k);
+
+-- Explicit -OrNull not at the end, without the setting.
+SET aggregate_functions_null_for_empty = 0;
+SELECT sumMergeOrNullIf(n, k = 1), finalizeAggregation(sumMergeIfOrNullState(n, k = 1)) FROM (SELECT number % 3 AS k, sumOrNullState(number) AS n FROM numbers(9) GROUP BY k);
+
+-- Legacy `sumOrNullOrNull` states with an explicit `sumOrNull` prefix.
+DROP TABLE IF EXISTS aggregate_merge_if_or_null_legacy;
+CREATE TABLE aggregate_merge_if_or_null_legacy (k UInt64, n AggregateFunction(sumOrNullOrNull, UInt64)) ENGINE = Memory;
+INSERT INTO aggregate_merge_if_or_null_legacy SELECT number % 3, sumOrNullOrNullState(number) FROM numbers(9) GROUP BY number % 3;
+SET aggregate_functions_null_for_empty = 1;
+SELECT sumOrNullMergeIf(n, k = 1), finalizeAggregation(sumOrNullMergeStateIf(n, k = 1)) FROM aggregate_merge_if_or_null_legacy;
+DROP TABLE aggregate_merge_if_or_null_legacy;

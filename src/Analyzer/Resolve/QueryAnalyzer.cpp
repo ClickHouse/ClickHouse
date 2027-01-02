@@ -1442,16 +1442,20 @@ bool isStateOf(const DataTypes & argument_types, const String & name, NullsActio
 /** With `aggregate_functions_null_for_empty`, `sumState` produces `sumOrNull` states, and `sumMergeIf` must merge them.
   * If the states merged by the -Merge combinator in the name are states of the -OrNull function (and not of the function
   * itself), returns the name with -OrNull before -Merge: `sumOrNullMergeIf`, `sumOrNullMergeIfState`, `sumOrNullMergeIfArray`.
-  * The combinators after -Merge must transform the arguments in a known way: -If, -Array, -ForEach, -State, -OrNull.
+  * It is done with `aggregate_functions_null_for_empty`, or if there is an explicit -OrNull after -Merge (`sumMergeOrNullIf`).
+  * The combinators after -Merge must transform the arguments in a known way: -If, -Array, -ForEach, -ArgMin, -ArgMax
+  * change the arguments, and -State, -OrNull, -OrDefault, -Distinct do not.
   * If there are only -State and -OrNull after -Merge (`sumMergeOrNull`, `sumMergeStateOrNull`), the name is rewritten
   * by the caller when moving the -OrNull suffix, as before.
   */
-std::optional<String> tryAddOrNullBeforeMerge(const String & name, NullsAction action, const DataTypes & argument_types, const Array & parameters)
+std::optional<String> tryAddOrNullBeforeMerge(
+    const String & name, NullsAction action, const DataTypes & argument_types, const Array & parameters, bool null_for_empty)
 {
     const auto & combinator_factory = AggregateFunctionCombinatorFactory::instance();
     DataTypes merge_argument_types = argument_types;
     String nested_name = name;
-    bool has_combinator_with_arguments = false;
+    bool has_combinator_not_handled_by_caller = false;
+    bool has_or_null = false;
 
     while (true)
     {
@@ -1465,13 +1469,13 @@ std::optional<String> tryAddOrNullBeforeMerge(const String & name, NullsAction a
         if (combinator_name == "Merge")
             break;
 
-        if (combinator_name == "If")
+        if (combinator_name == "If" || combinator_name == "ArgMin" || combinator_name == "ArgMax")
         {
-            /// The last argument is the condition.
+            /// The last argument is the condition or the value to compare.
             if (merge_argument_types.empty())
                 return {};
             merge_argument_types.pop_back();
-            has_combinator_with_arguments = true;
+            has_combinator_not_handled_by_caller = true;
         }
         else if (combinator_name == "Array" || combinator_name == "ForEach")
         {
@@ -1482,21 +1486,37 @@ std::optional<String> tryAddOrNullBeforeMerge(const String & name, NullsAction a
                     return {};
                 type = array_type->getNestedType();
             }
-            has_combinator_with_arguments = true;
+            has_combinator_not_handled_by_caller = true;
         }
-        else if (combinator_name != "State" && combinator_name != "OrNull")
+        else if (combinator_name == "OrDefault" || combinator_name == "Distinct")
+        {
+            has_combinator_not_handled_by_caller = true;
+        }
+        else if (combinator_name == "OrNull")
+        {
+            has_or_null = true;
+        }
+        else if (combinator_name != "State")
             return {};
     }
 
-    if (!has_combinator_with_arguments || nested_name.empty() || nested_name.ends_with("OrNull"))
+    if (!null_for_empty && !has_or_null)
+        return {};
+
+    if (!has_combinator_not_handled_by_caller || nested_name.empty())
         return {};
 
     if (merge_argument_types.size() != 1 || !typeid_cast<const DataTypeAggregateFunction *>(merge_argument_types[0].get()))
         return {};
 
+    /// The states of the function itself are checked first, so that in the usual case the -OrNull function is not created,
+    /// and its combinator is not recorded in `system.query_log` as used.
+    if (isStateOf(merge_argument_types, nested_name, action, parameters))
+        return {};
+
+    /// Also for the names that already have -OrNull: `sumOrNullMergeIf` over stored `sumOrNullOrNull` states.
     String nested_name_or_null = nested_name + "OrNull";
-    if (!isStateOf(merge_argument_types, nested_name_or_null, action, parameters)
-        || isStateOf(merge_argument_types, nested_name, action, parameters))
+    if (!isStateOf(merge_argument_types, nested_name_or_null, action, parameters))
         return {};
 
     return nested_name_or_null + name.substr(nested_name.size());
@@ -1590,9 +1610,9 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
 
     /// `sumMergeIf` over `sumOrNull` states is `sumOrNullMergeIf`, then the -OrNull suffix is added and moved as usual:
     /// `sumOrNullMergeOrNullIf`. The resulting names are not changed when resolved again, also by older servers.
-    if (settings[Setting::aggregate_functions_null_for_empty] || result_aggregate_function_name.ends_with("OrNull"))
-        if (auto name_with_or_null_states = tryAddOrNullBeforeMerge(result_aggregate_function_name, action, argument_types, parameters))
-            result_aggregate_function_name = std::move(*name_with_or_null_states);
+    if (auto name_with_or_null_states = tryAddOrNullBeforeMerge(
+            result_aggregate_function_name, action, argument_types, parameters, settings[Setting::aggregate_functions_null_for_empty]))
+        result_aggregate_function_name = std::move(*name_with_or_null_states);
 
     bool need_add_or_null = settings[Setting::aggregate_functions_null_for_empty] && !result_aggregate_function_name.ends_with("OrNull")
         && std::ranges::none_of(suffixes_to_replace, is_already_rewritten);
