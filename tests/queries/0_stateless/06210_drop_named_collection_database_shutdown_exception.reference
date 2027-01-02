@@ -1,0 +1,14 @@
+--- DETACH DATABASE fails on shutdown ---
+FAULT_INJECTED
+0
+--- the collection is still protected ---
+--- the database can be attached back ---
+1
+--- DROP DATABASE fails on shutdown ---
+FAULT_INJECTED
+0
+--- the collection is still protected ---
+--- the database can be attached back ---
+1
+--- the collection is released once the database is really dropped ---
+0

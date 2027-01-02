@@ -107,7 +107,8 @@ public:
         bool with_table_structure,
         const StorageID * table_id = nullptr,
         LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE,
-        bool is_restore_from_backup = false);
+        bool is_restore_from_backup = false,
+        String * used_named_collection_name = nullptr);
 
     /// Storage type: s3, hdfs, azure, local.
     [[nodiscard]] virtual ObjectStorageType getType() const = 0;

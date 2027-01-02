@@ -1,0 +1,6 @@
+--- AS remote(nc_outer, url(nc_unused)) ---
+0
+--- ENGINE = Remote(nc_outer, url(nc_unused)) loaded lazily ---
+0
+--- the collection can be dropped once the tables are gone ---
+0

@@ -1,0 +1,8 @@
+--- a Replicated database with collection_name holds the collection ---
+1
+--- the renamed database still holds it ---
+1
+--- a detached database holds it too ---
+--- an attached database whose replica is not in Keeper holds it ---
+--- dropping the databases releases it ---
+0

@@ -287,6 +287,7 @@ void registerStorageS3Queue(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
@@ -898,6 +899,7 @@ void registerStorageAzureQueue(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,

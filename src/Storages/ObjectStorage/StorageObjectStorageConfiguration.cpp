@@ -204,7 +204,8 @@ void StorageObjectStorageConfiguration::initialize(
     bool with_table_structure,
     const StorageID * table_id,
     LoadingStrictnessLevel mode,
-    bool is_restore_from_backup)
+    bool is_restore_from_backup,
+    String * used_named_collection_name)
 {
     std::string disk_name;
     if (configuration_to_initialize.isDataLakeConfiguration())
@@ -236,6 +237,7 @@ void StorageObjectStorageConfiguration::initialize(
                  nullptr,
                  table_id,
                  /* settings= */ nullptr,
+                 used_named_collection_name,
                  configuration_to_initialize.is_replayed_definition))
     {
         /// `fromNamedCollection` does not see the raw arguments, so an unsupported `body(...)` would be

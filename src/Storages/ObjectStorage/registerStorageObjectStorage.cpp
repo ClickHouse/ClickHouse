@@ -209,6 +209,7 @@ static void registerStorageAzure(StorageFactory & factory)
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
+        .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::AZURE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
@@ -879,6 +880,7 @@ ClickHouse sends the `AssumeRole` request to the STS endpoint of the region, `st
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
+        .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::S3,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
@@ -925,6 +927,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
+        .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
@@ -1205,6 +1208,7 @@ static void registerStorageSFTP(StorageFactory & factory)
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
         .supports_schema_inference = true,
+        .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::SFTP,
         .named_collection_argument = true,
         .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
@@ -1386,6 +1390,7 @@ void registerStorageIceberg(StorageFactory & factory)
             .supports_sort_order = true,
             .supports_schema_inference = true,
             /// This source access type is probably a bug which was overlooked and we do not know how to fix it simply, so we keep it as it is.
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -1872,6 +1877,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_settings = true,
             .supports_sort_order = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -1914,6 +1920,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_settings = true,
             .supports_sort_order = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -1937,6 +1944,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_settings = true,
             .supports_sort_order = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::HDFS,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -1978,6 +1986,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             .supports_settings = true,
             .supports_sort_order = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2068,6 +2077,7 @@ void registerStoragePaimon(StorageFactory & factory)
             /// inside the factory lambda.  Fixing this requires refactoring the
             /// StorageFactory registration mechanism to support dynamic / deferred
             /// access-type resolution.
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2461,6 +2471,7 @@ Data types supported in Paimon partition keys:
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2511,6 +2522,7 @@ Data types supported in Paimon partition keys:
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2538,6 +2550,7 @@ Data types supported in Paimon partition keys:
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::HDFS,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2587,6 +2600,7 @@ Data types supported in Paimon partition keys:
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2648,6 +2662,7 @@ void registerStorageDeltaLake(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2881,6 +2896,7 @@ If a query reads more data files than one listing batch holds (1000 by default f
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2922,6 +2938,7 @@ If a query reads more data files than one listing batch holds (1000 by default f
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,
@@ -2963,6 +2980,7 @@ If a query reads more data files than one listing batch holds (1000 by default f
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .named_collection_argument = true,
             .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
@@ -2990,6 +3008,7 @@ void registerStorageHudi(StorageFactory & factory)
         {
             .supports_settings = false,
             .supports_schema_inference = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::S3,
             .named_collection_argument = true,
             .has_builtin_setting_fn = DataLakeStorageSettings::hasBuiltin,

@@ -1,0 +1,7 @@
+--- a detached table moves with its database, the empty database is dropped ---
+t
+--- detached tables with the same name and collection on both sides ---
+t
+u
+--- the collections can be dropped once the tables are gone ---
+0

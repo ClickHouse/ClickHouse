@@ -597,7 +597,7 @@ SecretArgumentsSpec StorageSFTPConfiguration::getSecretArgumentsSpec() const
 void StorageSFTPConfiguration::addStructureAndFormatToArgsIfNeeded(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of a named collection, add the key-value pairs `format = '...'` and `structure = '...'`
         /// at the end of the arguments to override the `auto` values.

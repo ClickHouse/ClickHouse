@@ -1076,7 +1076,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
     size_t max_number_of_arguments,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3TableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3TableEngineSecretArguments(), true, nullptr, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// The named-collection branch ignores non-`equals` function arguments, so an unsupported
         /// `body(...)` would be silently dropped. Reject it explicitly (the positional branch below

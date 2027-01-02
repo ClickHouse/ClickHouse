@@ -791,7 +791,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         /// as for the `PostgreSQL` engine, and not with the global context, which is allowed everything.
         auto configuration = StoragePostgreSQL::getConfiguration(
             args.engine_args, args.getLocalContext(), /*storage_settings=*/ nullptr,
-            globCaller("Table engine 'MaterializedPostgreSQL'"));
+            globCaller("Table engine 'MaterializedPostgreSQL'"), &args.table_id);
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
@@ -864,6 +864,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .supports_sort_order = true,
+            .supports_named_collections = true,
             .source_access_type = AccessTypeObjects::Source::POSTGRES,
             .named_collection_argument = true,
             .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,

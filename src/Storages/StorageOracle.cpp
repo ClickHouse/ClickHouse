@@ -1250,6 +1250,7 @@ void registerStorageOracle(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_schema_inference = true,
+        .supports_named_collections = true,
         .source_access_type = AccessTypeObjects::Source::ORACLE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = OracleSettings::hasBuiltin,
