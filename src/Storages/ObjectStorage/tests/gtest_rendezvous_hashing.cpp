@@ -1,5 +1,9 @@
+#include "config.h"
+
 #include <gtest/gtest.h>
+#include <Common/tests/gtest_global_register.h>
 #include <Core/ProtocolDefines.h>
+#include <Formats/FormatFactory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
@@ -14,6 +18,7 @@ using namespace DB;
 
 namespace DB::ErrorCodes
 {
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int UNKNOWN_PROTOCOL;
 }
 
@@ -697,5 +702,40 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
         deserialized.deserialize(in, Context::getGlobalContextInstance());
         ASSERT_EQ(deserialized.getObjectInfo()->getPath(), "archive.zip::a");
         ASSERT_FALSE(deserialized.getObjectInfo()->archive_entry_index.has_value());
+    }
+}
+
+TEST(ClusterFunctionReadTaskResponse, FileBucketsAreReadAsTheyArrive)
+{
+    tryRegisterFormats();
+
+    std::vector<String> formats;
+#if USE_PARQUET
+    formats.push_back("Parquet");
+#endif
+#if USE_VORTEX
+    formats.push_back("Vortex");
+#endif
+
+    for (const auto & format : formats)
+    {
+        auto buckets = FormatFactory::instance().getFileBucketInfo(format);
+
+        ReadBufferFromString two_buckets(std::string_view("\x02\x05\x07"));
+        buckets->deserialize(two_buckets, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO);
+        EXPECT_EQ(buckets->getIdentifier(), "_5_7") << format;
+
+        /// Declares 0x14f3ffffffffffff buckets, which no allocation can hold, and ends before the first one.
+        ReadBufferFromString no_buckets(std::string_view("\xff\xff\xff\xff\xff\xff\xff\xf9\x14"));
+        std::optional<int> error_code;
+        try
+        {
+            buckets->deserialize(no_buckets, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO);
+        }
+        catch (const Exception & e)
+        {
+            error_code = e.code();
+        }
+        EXPECT_EQ(error_code, std::optional<int>(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)) << format;
     }
 }
