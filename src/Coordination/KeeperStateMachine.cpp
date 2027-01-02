@@ -84,6 +84,7 @@ namespace FailPoints
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsBool require_super_auth_for_reconfiguration;
     extern const CoordinationSettingsMilliseconds dead_session_check_period_ms;
     extern const CoordinationSettingsInt64 snapshot_zstd_compression_level;
     extern const CoordinationSettingsUInt64 snapshots_to_keep;
@@ -1475,12 +1476,19 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
         return { session_id, std::move(res) };
     };
 
-    if (!storage->checkCommittedACL(keeper_config_path, Coordination::ACL::Write, session_id))
-        return bad_request(ZNOAUTH);
-
+    /// `/keeper/config` is virtual, so a node-ACL check finds no ACL and authorizes everyone. Require a
+    /// `super` identity instead; the setting restores the old unauthenticated behaviour for migration.
     KeeperDispatcher & dispatcher = *keeper_context->getDispatcher();
     if (!dispatcher.reconfigEnabled())
         return bad_request(ZUNIMPLEMENTED);
+
+    if (keeper_context->getCoordinationSettings()[CoordinationSetting::require_super_auth_for_reconfiguration])
+    {
+        if (!storage->hasSuperAuth(session_id))
+            return bad_request(ZNOAUTH);
+    }
+    else if (!storage->checkCommittedACL(keeper_config_path, Coordination::ACL::Write, session_id))
+        return bad_request(ZNOAUTH);
     if (request.version != -1)
         return bad_request(ZBADVERSION);
 

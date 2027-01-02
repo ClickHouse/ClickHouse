@@ -941,6 +941,13 @@ bool KeeperStorage::checkCommittedACL(std::string_view path, int32_t permission,
     return checkACL(acl_id, permission, session_id, /*committed=*/ true);
 }
 
+bool KeeperStorage::hasSuperAuth(int64_t session_id) const
+{
+    /// `reconfig` runs outside the Raft commit path, so a just-sent `addauth` may still be uncommitted;
+    /// the uncommitted view also covers committed auth. `super` requires the superdigest, so this is safe.
+    return uncommitted_state.hasACL(session_id, /*committed=*/ false, [](const auto & auth_id) { return auth_id.scheme == "super"; });
+}
+
 void KeeperStorage::finalize()
 {
     if (finalized)
