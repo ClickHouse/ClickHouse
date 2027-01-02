@@ -117,6 +117,7 @@ public:
     }
 
     bool isSuitableForConstantFolding() const override { return function->isSuitableForConstantFolding(); }
+    bool throwsForConstantArguments() const override { return function->throwsForConstantArguments(); }
 
     ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments_, const DataTypePtr & result_type_) const override
     {

@@ -31,6 +31,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
 #include <Common/checkStackSize.h>
+#include <base/scope_guard.h>
 #include <AggregateFunctions/AggregateFunctionGroupConcat.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
@@ -1882,6 +1883,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 view_source_in_subqueries);
             type_inference_analyzer.early_short_circuit_type_inference_in_process = true;
             type_inference_analyzer.subquery_counter = subquery_counter;
+            type_inference_analyzer.unreachable_argument_in_resolve_process = unreachable_argument_in_resolve_process;
 
             bool type_inference_succeeded = false;
             bool post_resolution_is_safe = false;
@@ -2094,6 +2096,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             try
             {
+                const bool previous_unreachable_argument_in_resolve_process = unreachable_argument_in_resolve_process;
+                unreachable_argument_in_resolve_process = true;
+                SCOPE_EXIT({ unreachable_argument_in_resolve_process = previous_unreachable_argument_in_resolve_process; });
+
                 resolveExpressionNode(possibly_invalid_argument_node,
                     scope,
                     false /*allow_lambda_expression*/,
@@ -2233,6 +2239,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 {
                     try
                     {
+                        const bool previous_unreachable_argument_in_resolve_process = unreachable_argument_in_resolve_process;
+                        unreachable_argument_in_resolve_process = true;
+                        SCOPE_EXIT({ unreachable_argument_in_resolve_process = previous_unreachable_argument_in_resolve_process; });
+
                         resolveExpressionNode(dead_branch,
                             scope,
                             false /*allow_lambda_expression*/,
@@ -3798,11 +3808,15 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         /// and consider query as malformed if we replace it to constant.
         bool allow_constant_folding = !scope.isResolvingAsofJoinExpression();
 
+        /// An unreachable argument of `if` or `multiIf` throws here, which replaces the function by the argument it chooses.
+        const bool try_fold = function_base->isSuitableForConstantFolding()
+            || (unreachable_argument_in_resolve_process && function_base->throwsForConstantArguments());
+
         /** If function is suitable for constant folding try to convert it to constant.
           * Example: SELECT plus(1, 1);
           * Result: SELECT 2;
           */
-        if (allow_constant_folding && function_base->isSuitableForConstantFolding())
+        if (allow_constant_folding && try_fold)
         {
             auto result_type = function_base->getResultType();
             auto executable_function = function_base->prepare(argument_columns);

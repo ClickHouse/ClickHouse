@@ -88,6 +88,8 @@ namespace ErrorCodes
 
 FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(ContextPtr context);
 
+bool divisionOfConstantsThrows(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments);
+
 namespace traits_
 {
 struct InvalidType; /// Used to indicate undefined operation
@@ -4618,9 +4620,11 @@ public:
         const ColumnWithTypeAndName & right_,
         const DataTypePtr & return_type_,
         ContextPtr context_,
-        bool division_by_nullable_ = false)
+        bool division_by_nullable_ = false,
+        bool throws_for_constants_ = false)
     {
-        return std::make_shared<FunctionBinaryArithmeticWithConstants>(left_, right_, return_type_, context_, division_by_nullable_);
+        return std::make_shared<FunctionBinaryArithmeticWithConstants>(
+            left_, right_, return_type_, context_, division_by_nullable_, throws_for_constants_);
     }
 
     FunctionBinaryArithmeticWithConstants(
@@ -4628,10 +4632,19 @@ public:
         const ColumnWithTypeAndName & right_,
         const DataTypePtr & return_type_,
         ContextPtr context_,
-        bool division_by_nullable_ = false)
-        : Base(context_, left_.type, right_.type, division_by_nullable_), left(left_), right(right_), return_type(return_type_)
+        bool division_by_nullable_ = false,
+        bool throws_for_constants_ = false)
+        : Base(context_, left_.type, right_.type, division_by_nullable_)
+        , left(left_)
+        , right(right_)
+        , return_type(return_type_)
+        , throws_for_constants(throws_for_constants_)
     {
     }
+
+    /// The exception belongs to the rows that need the value, there may be none: `if(x = 0, 0, intDiv(1, 0))`.
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return !throws_for_constants; }
+    [[nodiscard]] bool throwsForConstantArguments() const override { return throws_for_constants; }
 
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
@@ -4658,15 +4671,18 @@ public:
         return Base::canThrowImpl(arguments, divisor_is_known_safe);
     }
 
-    /// Some constant divisors throw for some values of the dividend only.
+    /// Some constant divisors throw for some values of the dividend, zero throws for all of them.
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
-        return Base::isSuitableForShortCircuitArgumentsExecution(arguments)
+        return throws_for_constants || Base::isSuitableForShortCircuitArgumentsExecution(arguments)
             || (arguments.size() == 2 && !arguments[0].is_const && constantDivisorThrowsForSomeRows(arguments));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        if (throws_for_constants && input_rows_count == 0)
+            return result_type->createColumn();
+
         if (left.column && isColumnConst(*left.column) && arguments.size() == 1)
         {
             ColumnsWithTypeAndName columns_with_constant
@@ -5366,6 +5382,14 @@ private:
 
         const Field value = getArithmeticField(divisor);
 
+        /// A remainder of the division by a floating-point zero is NaN.
+        if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
+            || IsOperation<Op>::positive_modulo)
+        {
+            if ((IsOperation<Op>::int_div || !isFloat(divisor_type)) && accurateEquals(value, Field(UInt64(0))))
+                return true;
+        }
+
         /// Minus one and the most negative number throw for some dividends: both are negative after the cast to a signed type.
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
             || IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
@@ -5406,6 +5430,7 @@ private:
     ColumnWithTypeAndName left;
     ColumnWithTypeAndName right;
     DataTypePtr return_type;
+    bool throws_for_constants;
 };
 
 template <template <typename, typename> class Op, typename Name, bool valid_on_default_arguments = true, bool valid_on_float_arguments = true>
@@ -5488,12 +5513,22 @@ public:
         };
 
         /// More efficient specialization for two numeric arguments.
-        if (arguments.size() == 2
-            && ((arguments[0].column && isColumnConst(*arguments[0].column))
-                || (arguments[1].column && isColumnConst(*arguments[1].column))))
+        const bool left_is_const = arguments[0].column && isColumnConst(*arguments[0].column);
+        const bool right_is_const = arguments[1].column && isColumnConst(*arguments[1].column);
+        if (left_is_const || right_is_const)
         {
-            return make_adaptor(FunctionBinaryArithmeticWithConstants<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::create(
-                arguments[0], arguments[1], return_type, context, division_by_nullable));
+            auto make_function = [&](bool throws_for_constants)
+            {
+                return make_adaptor(FunctionBinaryArithmeticWithConstants<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::create(
+                    arguments[0], arguments[1], return_type, context, division_by_nullable, throws_for_constants));
+            };
+
+            auto function = make_function(/* throws_for_constants = */ false);
+            if (left_is_const && right_is_const
+                && function->isSuitableForShortCircuitArgumentsExecution({{arguments[0].type, false}, {arguments[1].type, false}})
+                && divisionOfConstantsThrows(*function, arguments))
+                return make_function(/* throws_for_constants = */ true);
+            return function;
         }
 
         return make_adaptor(FunctionBinaryArithmetic<Op, Name, valid_on_default_arguments, valid_on_float_arguments>::create(context, arguments[0].type, arguments[1].type, division_by_nullable));

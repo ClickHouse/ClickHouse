@@ -74,7 +74,7 @@ SELECT 1 OR tupleElement((10, 20), assumeNotNull((SELECT 2)));
 WITH (SELECT 2) AS idx SELECT 1 OR tupleElement((10, 20), assumeNotNull(idx));
 DROP TABLE IF EXISTS test_03562_empty;
 CREATE TABLE test_03562_empty (x UInt8) ENGINE = Memory;
-SELECT 1 OR intDiv(1, (SELECT count() FROM test_03562_empty)); -- { serverError ILLEGAL_DIVISION }
+SELECT 1 OR intDiv(1, (SELECT count() FROM test_03562_empty));
 DROP TABLE test_03562_empty;
 
 SELECT 'Test late table filters in count subqueries fall back to normal analysis';

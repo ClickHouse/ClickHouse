@@ -334,6 +334,9 @@ public:
       */
     virtual bool isSuitableForConstantFolding() const { return true; }
 
+    /// Whether the function declines constant folding because it throws for its constant arguments, as `intDiv(1, 0)` does.
+    virtual bool throwsForConstantArguments() const { return false; }
+
     /** If function isSuitableForConstantFolding then, this method will be called during query analysis
       * if some arguments are constants. For example logical functions (AndFunction, OrFunction) can
       * return the result based on some constant arguments.
@@ -898,6 +901,7 @@ public:
 
     /// Properties from IFunctionBase (see IFunction.h)
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
+    [[nodiscard]] virtual bool throwsForConstantArguments() const { return false; }
     [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
     [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
     [[nodiscard]] virtual const ComparisonParams * getComparisonParams() const { return nullptr; }

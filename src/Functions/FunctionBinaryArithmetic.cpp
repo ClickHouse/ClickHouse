@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnVector.h>
+#include <Common/Exception.h>
 #include <Common/PODArray.h>
 #include <Common/typeid_cast.h>
 #include <Core/AccurateComparison.h>
@@ -16,7 +17,27 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int DECIMAL_OVERFLOW;
+    extern const int ILLEGAL_DIVISION;
     extern const int LOGICAL_ERROR;
+}
+
+bool divisionOfConstantsThrows(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments)
+{
+    /// The constants of a header have no rows.
+    ColumnsWithTypeAndName single_row = arguments;
+    for (auto & argument : single_row)
+        argument.column = argument.column->cloneResized(1);
+
+    try
+    {
+        Exception::SuppressErrorCodesScope suppress_error_codes;
+        (void)function.prepare(single_row)->execute(single_row, function.getResultType(), 1, /* dry_run = */ true);
+        return false;
+    }
+    catch (const Exception & e)
+    {
+        return e.code() == ErrorCodes::ILLEGAL_DIVISION;
+    }
 }
 
 namespace impl_
