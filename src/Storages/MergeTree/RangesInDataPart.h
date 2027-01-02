@@ -84,6 +84,9 @@ struct RangesInDataPartDescription
     /// tolerable (`ClusterWide`: yes, guaranteed by the engine) or must fail closed (`NodeLocal`: same-named parts may hold divergent data).
     PartNameIdentity part_name_identity = PartNameIdentity::Unknown;
 
+    /// `AlterConversions::getReadOverlayHash` of the part. Sent only in `InitialAllRangesAnnouncement`, not by `serialize`.
+    UInt64 read_overlay_hash = 0;
+
     void serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version) const;
     /// Writes the part info at `part_info_version` (see `MergeTreePartInfo::serialize`).
     void serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version, UInt64 part_info_version) const;

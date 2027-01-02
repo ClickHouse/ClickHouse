@@ -11,8 +11,8 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Server/PrometheusMetricsWriter.h>
-#include <Storages/StoragePrometheusQuery.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -23,18 +23,16 @@
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/PrometheusQueryResultType.h>
 #include <Storages/TimeSeries/parseTimeSeriesTypes.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
-#include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Context.h>
-#include <Core/Settings.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
@@ -42,6 +40,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
 #include <Core/Types.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
@@ -58,12 +57,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-}
-
-namespace Setting
-{
-    extern const SettingsUInt64 promql_max_points_per_series;
-    extern const SettingsBool promql_push_down_label_matchers;
 }
 
 namespace
@@ -90,6 +83,12 @@ Decimal64 parsePrometheusLookbackDelta(const String & value, UInt32 time_scale)
         ++timestamp_ticks;
 
     return Decimal64{timestamp_ticks};
+}
+
+/// Makes an argument of a table function given by name: `name = value`.
+ASTPtr makeNamedArgument(std::string_view name, ASTPtr value)
+{
+    return makeASTFunction("equals", make_intrusive<ASTIdentifier>(String{name}), std::move(value));
 }
 
 /// Makes a "SELECT [DISTINCT] <expressions> FROM <function> [LIMIT <limit>]" query, where <function> is a call of a table function.
@@ -206,69 +205,68 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     const Params & params,
     QueryFinishCallback query_finish_callback)
 {
-    PrometheusQueryEvaluationSettings evaluation_settings;
-    evaluation_settings.time_series_storage_id = time_series_storage->getStorageID();
-    evaluation_settings.time_series_version = time_series_storage->getVersion();
-    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(evaluation_settings.time_series_version);
-    evaluation_settings.table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
-    evaluation_settings.time_scale = getPromQLResultTimestampScale(evaluation_settings.table_timestamp_type);
-    evaluation_settings.time_zone = getPromQLResultTimeZone(evaluation_settings.table_timestamp_type);
-    evaluation_settings.push_down_label_matchers = getContext()->getSettingsRef()[Setting::promql_push_down_label_matchers];
-    const UInt32 time_scale = evaluation_settings.time_scale;
+    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), /* bypass_metadata_cache = */ false);
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
+    auto table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
+    const UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
 
+    /// A lookback delta which is not positive is ignored, the default one is used then.
+    std::optional<Decimal64> lookback_delta;
     if (!params.lookback_delta_param.empty())
     {
-        const auto lookback_delta = parsePrometheusLookbackDelta(params.lookback_delta_param, time_scale);
-        if (lookback_delta > 0)
-            evaluation_settings.instant_selector_window = lookback_delta;
+        lookback_delta = parsePrometheusLookbackDelta(params.lookback_delta_param, time_scale);
+        if (*lookback_delta <= 0)
+            lookback_delta.reset();
     }
 
-    auto query_tree = std::make_shared<PrometheusQueryTree>();
-    query_tree->parse(params.promql_query, time_scale);
-    LOG_TRACE(log, "Parsed PromQL query: {}. Result type: {}", params.promql_query, query_tree->getResultType());
+    /// The query, the times and the durations are passed as strings, the table function parses them. Strings have no time zone,
+    /// so the results get the time zone of the table. The values calculated here are numbers of seconds with the scale `time_scale`,
+    /// which the table function reads without rounding.
+    ASTs arguments;
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage->getStorageID().getDatabaseName()));
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage->getStorageID().getTableName()));
+    arguments.push_back(make_intrusive<ASTLiteral>(params.promql_query));
 
     if (params.type == Type::Instant)
     {
-        evaluation_settings.mode = PrometheusQueryEvaluationMode::QUERY;
-        if (params.time_param.empty())
-        {
-            evaluation_settings.use_current_time = true;
-        }
-        else
-        {
-            evaluation_settings.start_time = parseTimeSeriesTimestamp(params.time_param, time_scale);
-            evaluation_settings.end_time = evaluation_settings.start_time;
-            evaluation_settings.step = 0;
-        }
+        /// A request without the `time` parameter is evaluated at the current time.
+        String time = params.time_param;
+        if (time.empty())
+            time = toString(DecimalUtils::getCurrentDateTime64(time_scale), time_scale);
+        arguments.push_back(makeNamedArgument("time", make_intrusive<ASTLiteral>(std::move(time))));
     }
-    else if (params.type == Type::Range)
+    else
     {
-        evaluation_settings.mode = PrometheusQueryEvaluationMode::QUERY_RANGE;
-        evaluation_settings.start_time = parseTimeSeriesTimestamp(params.start_param, time_scale);
-        evaluation_settings.end_time = parseTimeSeriesTimestamp(params.end_param, time_scale);
-        evaluation_settings.step = parseTimeSeriesDuration(params.step_param, time_scale);
-        evaluation_settings.max_points_per_series = getContext()->getSettingsRef()[Setting::promql_max_points_per_series];
+        arguments.push_back(makeNamedArgument("start_time", make_intrusive<ASTLiteral>(params.start_param)));
+        arguments.push_back(makeNamedArgument("end_time", make_intrusive<ASTLiteral>(params.end_param)));
+        arguments.push_back(makeNamedArgument("step", make_intrusive<ASTLiteral>(params.step_param)));
     }
 
-    PrometheusQueryToSQL::Converter converter{query_tree, evaluation_settings};
-    auto sql_query = converter.getSQL();
+    if (lookback_delta)
+        arguments.push_back(makeNamedArgument("lookback_delta", make_intrusive<ASTLiteral>(toString(*lookback_delta, time_scale))));
 
-    /// Isolate the settings required by generated PromQL from the request context.
-    auto query_context = Context::createCopy(getContext());
-    StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
+    /// SELECT * FROM prometheusQuery(<database>, <time_series_table>, <promql_query>, time = <time>[, lookback_delta = <lookback_delta>])
+    /// or
+    /// SELECT * FROM prometheusQuery(<database>, <time_series_table>, <promql_query>, start_time = <start>, end_time = <end>, step = <step>
+    ///                               [, lookback_delta = <lookback_delta>])
+    auto sql_query = makeSelectFromTableFunction(
+        {make_intrusive<ASTAsterisk>()}, makeASTFunction("prometheusQuery", std::move(arguments)), /* distinct = */ false, /* limit = */ {});
 
-    /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
-    const auto result_type = converter.getResultType();
+    /// The result type is found by the columns of the result, so it is known for an empty result too.
+    std::optional<PrometheusQueryResultType> result_type;
     bool first = true;
 
     executeSQLQueryAndWriteResponse(
         sql_query,
-        query_context,
-        [&] { writeQueryResponseHeader(response, result_type); },
+        getContext(),
+        [&](const Block & header)
+        {
+            result_type = PrometheusQueryToSQL::getResultTypeByColumns(header);
+            writeQueryResponseHeader(response, *result_type);
+        },
         [&](const Block & block)
         {
-            writeQueryResponseBlock(response, result_type, block, first);
+            writeQueryResponseBlock(response, *result_type, block, first);
             first = false;
         },
         [&] { writeQueryResponseFooter(response); },
@@ -278,7 +276,7 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
 void PrometheusHTTPProtocolAPI::executeSQLQueryAndWriteResponse(
     const ASTPtr & sql_query,
     const ContextMutablePtr & query_context,
-    const std::function<void()> & write_header,
+    const std::function<void(const Block &)> & write_header,
     const std::function<void(const Block &)> & write_block,
     const std::function<void()> & write_footer,
     QueryFinishCallback query_finish_callback)
@@ -305,7 +303,7 @@ void PrometheusHTTPProtocolAPI::executeSQLQueryAndWriteResponse(
             }
         }
 
-        write_header();
+        write_header(executor.getHeader());
 
         if (has_output)
         {
@@ -348,7 +346,7 @@ void PrometheusHTTPProtocolAPI::executeSQLQueryAndWriteListWithLimit(
     executeSQLQueryAndWriteResponse(
         sql_query,
         getContext(),
-        [&] { writeString(R"({"status":"success","data":[)", response); },
+        [&](const Block &) { writeString(R"({"status":"success","data":[)", response); },
         [&](const Block & block)
         {
             for (size_t i = 0; i < block.rows(); ++i)
@@ -582,28 +580,35 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer &
 }
 
 
-ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
-    const Strings & match_params,
+PrometheusHTTPProtocolAPI::TimeRange PrometheusHTTPProtocolAPI::parseTimeRange(
     const String & start_param,
     const String & end_param,
-    ReturnColumns return_columns,
-    const String & tag_name)
+    const StorageInMemoryMetadata & time_series_metadata,
+    UInt64 time_series_version)
 {
-    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
-    auto table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
-    const UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
-    auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_version);
+    auto table_timestamp_type = splitTimeSeriesType(time_series_metadata.columns.get(samples_column_name).type).first;
 
-    /// The optional `start` and `end` parameters are parsed the same way as on the query endpoints.
-    std::optional<DateTime64> min_time;
-    std::optional<DateTime64> max_time;
+    TimeRange result;
+    result.time_scale = getPromQLResultTimestampScale(table_timestamp_type);
     if (!start_param.empty())
-        min_time = parseTimeSeriesTimestamp(start_param, time_scale);
+        result.start_time = parseTimeSeriesTimestamp(start_param, result.time_scale);
     if (!end_param.empty())
-        max_time = parseTimeSeriesTimestamp(end_param, time_scale);
-    if (min_time && max_time && (*max_time < *min_time))
+        result.end_time = parseTimeSeriesTimestamp(end_param, result.time_scale);
+    if (result.start_time && result.end_time && (*result.end_time < *result.start_time))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'start' must not be greater than 'end'");
+
+    return result;
+}
+
+ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
+    const Strings & match_params,
+    const TimeRange & time_range,
+    ReturnColumns return_columns,
+    const String & tag_name,
+    bool store_tags_in_context)
+{
+    auto time_type = make_intrusive<DataTypeDateTime64>(time_range.time_scale);
 
     /// Each `match[]` value must be an instant selector; the result is the union of the series matched by each selector.
     Array selectors;
@@ -612,7 +617,7 @@ ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
     {
         PrometheusQueryTree selector;
         String error_message;
-        if (!selector.tryParse(match_param, time_scale, &error_message))
+        if (!selector.tryParse(match_param, time_range.time_scale, &error_message))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the value {} of the 'match[]' parameter: {}",
                             quoteString(match_param), error_message);
 
@@ -629,24 +634,21 @@ ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
         selectors.emplace_back(match_param);
     }
 
-    auto make_named_argument = [](const char * name, ASTPtr value)
-    {
-        return makeASTFunction("equals", make_intrusive<ASTIdentifier>(name), std::move(value));
-    };
-
     /// Like the query path, the series are filtered by their stored time ranges; without stored time ranges the range is ignored
     /// (a superset is allowed).
     ASTs arguments;
     arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage->getStorageID().getDatabaseName()));
     arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage->getStorageID().getTableName()));
     arguments.push_back(make_intrusive<ASTLiteral>(std::move(selectors)));
-    if (min_time)
-        arguments.push_back(make_named_argument("min_time", timeSeriesTimestampToAST(*min_time, time_type)));
-    if (max_time)
-        arguments.push_back(make_named_argument("max_time", timeSeriesTimestampToAST(*max_time, time_type)));
-    arguments.push_back(make_named_argument("return_columns", make_intrusive<ASTLiteral>(String{toString(return_columns)})));
+    if (time_range.start_time)
+        arguments.push_back(makeNamedArgument("min_time", timeSeriesTimestampToAST(*time_range.start_time, time_type)));
+    if (time_range.end_time)
+        arguments.push_back(makeNamedArgument("max_time", timeSeriesTimestampToAST(*time_range.end_time, time_type)));
+    arguments.push_back(makeNamedArgument("return_columns", make_intrusive<ASTLiteral>(String{toString(return_columns)})));
     if (!tag_name.empty())
-        arguments.push_back(make_named_argument("tag_name", make_intrusive<ASTLiteral>(tag_name)));
+        arguments.push_back(makeNamedArgument("tag_name", make_intrusive<ASTLiteral>(tag_name)));
+    if (store_tags_in_context)
+        arguments.push_back(makeNamedArgument("store_tags_in_context", make_intrusive<ASTLiteral>(Field{true})));
 
     return makeASTFunction("timeSeriesSelector", std::move(arguments));
 }
@@ -666,10 +668,13 @@ void PrometheusHTTPProtocolAPI::getSeries(
             ErrorCodes::BAD_ARGUMENTS,
             "The Prometheus /api/v1/series endpoint requires at least one 'match[]' series selector");
 
+    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
+    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_storage->getVersion());
+
     /// SELECT DISTINCT tags FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'id_tags') [LIMIT <limit> + 1]
     /// The table function returns the tags (including `__name__`) of each matched time series once; `DISTINCT` dedups
     /// the same tags stored under different identifiers, and one extra row detects truncation.
-    auto time_series_selector = makeTimeSeriesSelector(match_params, start_param, end_param, ReturnColumns::IDTags);
+    auto time_series_selector = makeTimeSeriesSelector(match_params, time_range, ReturnColumns::IDTags);
 
     std::optional<UInt64> sql_limit;
     if (limit)
@@ -691,58 +696,39 @@ void PrometheusHTTPProtocolAPI::getMetadata(
 {
     const auto time_series_storage_id = time_series_storage->getStorageID();
 
-    const char * metric_family_column_name = TimeSeriesColumnNames::getInnerMetricFamily(time_series_storage->getVersion());
-
-    /// The metric families target table may declare its columns as String, LowCardinality(String) or Nullable(String),
-    /// so normalize them to plain strings with NULL meaning an empty string.
-    auto normalize_column = [](const char * column_name)
-    {
-        return makeASTFunction(
-            "ifNull",
-            makeASTFunction("toString", make_intrusive<ASTIdentifier>(column_name)),
-            make_intrusive<ASTLiteral>(String{}));
-    };
-
-    /// groupUniqArray() deduplicates the metadata entries of each metric family: the metric families target table typically
-    /// contains duplicate rows until they're merged. With `limit_per_metric` set it also caps the number of entries
-    /// per family, choosing an arbitrary subset like Prometheus does. arraySort() and ORDER BY make the result deterministic.
-    auto group_uniq_array = makeASTFunction(
-        "groupUniqArray",
+    /// `timeSeriesFindMetricFamilies` returns each metadata entry of a metric family once, and groupArray() collects them.
+    /// With `limit_per_metric` set it also caps the number of entries per family, choosing an arbitrary subset like Prometheus does.
+    /// arraySort() and ORDER BY make the result deterministic.
+    auto group_array = makeASTFunction(
+        "groupArray",
         makeASTFunction(
             "tuple",
-            normalize_column(TimeSeriesColumnNames::Type),
-            normalize_column(TimeSeriesColumnNames::Help),
-            normalize_column(TimeSeriesColumnNames::Unit)));
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Type),
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Help),
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Unit)));
     if (limit_per_metric > 0)
-        group_uniq_array = addParametersToAggregateFunction(std::move(group_uniq_array), make_intrusive<ASTLiteral>(limit_per_metric));
+        group_array = addParametersToAggregateFunction(std::move(group_array), make_intrusive<ASTLiteral>(limit_per_metric));
 
-    /// The alias must differ from the names of the columns of the metric families target table, otherwise the GROUP BY key
-    /// below would refer to the alias instead of the column.
-    auto metric_family = normalize_column(metric_family_column_name);
-    metric_family->setAlias("__metric_family");
-    auto metadata_entries = makeASTFunction("arraySort", std::move(group_uniq_array));
+    auto metadata_entries = makeASTFunction("arraySort", std::move(group_array));
     metadata_entries->setAlias("metadata");
 
-    /// SELECT ifNull(toString(metric_family), '') AS __metric_family, arraySort(groupUniqArray(...)) AS metadata
-    /// FROM timeSeriesMetricFamilies(database, table) [WHERE metric_family = metric]
-    /// GROUP BY ... ORDER BY ... [LIMIT limit]
-    PrometheusQueryToSQL::SelectQueryBuilder builder;
-    builder.select_list.push_back(std::move(metric_family));
-    builder.select_list.push_back(std::move(metadata_entries));
-    builder.from_table_function = makeASTFunction(
-        "timeSeriesMetricFamilies",
-        make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
-        make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()));
-
-    /// Filter on the raw column so the primary key of the metric families target table can be used.
+    /// Without the `metric` parameter the endpoint returns all the metric families.
+    ASTs arguments;
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()));
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()));
     if (!metric_param.empty())
-        builder.where = makeASTFunction(
-            "equals",
-            make_intrusive<ASTIdentifier>(metric_family_column_name),
-            make_intrusive<ASTLiteral>(metric_param));
+        arguments.push_back(makeNamedArgument("metric_family", make_intrusive<ASTLiteral>(metric_param)));
 
-    builder.group_by.push_back(normalize_column(metric_family_column_name));
-    builder.order_by.push_back(normalize_column(metric_family_column_name));
+    /// SELECT metric_family, arraySort(groupArray((type, help, unit))) AS metadata
+    /// FROM timeSeriesFindMetricFamilies(database, table[, metric_family = metric])
+    /// GROUP BY metric_family ORDER BY metric_family [LIMIT limit]
+    PrometheusQueryToSQL::SelectQueryBuilder builder;
+    builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily));
+    builder.select_list.push_back(std::move(metadata_entries));
+    builder.from_table_function = makeASTFunction("timeSeriesFindMetricFamilies", std::move(arguments));
+
+    builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily));
+    builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily));
     builder.order_direction = 1;
 
     /// LIMIT 0 returns an empty result, matching how Prometheus handles `limit=0`.
@@ -756,10 +742,10 @@ void PrometheusHTTPProtocolAPI::getMetadata(
     executeSQLQueryAndWriteResponse(
         sql_query,
         getContext(),
-        [&] { writeString(R"({"status":"success","data":{)", response); },
+        [&](const Block &) { writeString(R"({"status":"success","data":{)", response); },
         [&](const Block & block)
         {
-            const auto & metric_family_column = *block.getByName("__metric_family").column;
+            const auto & metric_family_column = *block.getByName(TimeSeriesColumnNames::MetricFamily).column;
             const auto & metadata_column = typeid_cast<const ColumnArray &>(*block.getByName("metadata").column);
             const auto & offsets = metadata_column.getOffsets();
             const auto & entry_column = typeid_cast<const ColumnTuple &>(metadata_column.getData());
@@ -814,13 +800,16 @@ void PrometheusHTTPProtocolAPI::getLabels(
     if (selectors.empty())
         selectors.push_back(SELECTOR_OF_ANY_NAME);
 
+    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
+    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_storage->getVersion());
+
     /// SELECT tag_name
     /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'tag_name')
     /// ORDER BY tag_name [LIMIT <limit> + 1]
     /// The names are sorted like Prometheus does, and one extra row detects truncation.
     PrometheusQueryToSQL::SelectQueryBuilder builder;
     builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagName));
-    builder.from_table_function = makeTimeSeriesSelector(selectors, start_param, end_param, ReturnColumns::TagName);
+    builder.from_table_function = makeTimeSeriesSelector(selectors, time_range, ReturnColumns::TagName);
     builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagName));
     builder.order_direction = 1;
     if (limit)
@@ -855,13 +844,16 @@ void PrometheusHTTPProtocolAPI::getLabelValues(
     if (selectors.empty())
         selectors.push_back(SELECTOR_OF_ANY_NAME);
 
+    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
+    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_storage->getVersion());
+
     /// SELECT tag_value
     /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'tag_value', tag_name = <label_name>)
     /// ORDER BY tag_value [LIMIT <limit> + 1]
     /// The values are sorted like Prometheus does, and one extra row detects truncation.
     PrometheusQueryToSQL::SelectQueryBuilder builder;
     builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagValue));
-    builder.from_table_function = makeTimeSeriesSelector(selectors, start_param, end_param, ReturnColumns::TagValue, label_name);
+    builder.from_table_function = makeTimeSeriesSelector(selectors, time_range, ReturnColumns::TagValue, label_name);
     builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagValue));
     builder.order_direction = 1;
     if (limit)
@@ -881,13 +873,88 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
     if (match_params.empty())
         return;
 
-    /// Prometheus reads the samples in [now - 5m, now] (its default lookback delta).
+    /// The samples are read in the range (now - 5m, now], 5 minutes is the default lookback delta of Prometheus.
     constexpr UInt32 time_scale = 3;
     const DateTime64 now{std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()};
     const Decimal64 lookback_delta{5 * 60 * 1000};
+    auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
+
+    constexpr const char * group_column = "group";
+    constexpr const char * last_sample_column = "last_sample";
+    constexpr const char * last_value_column = "last_value";
+    constexpr const char * last_timestamp_column = "last_timestamp";
+
+    /// SELECT timeSeriesIdToGroup(id) AS group, samples
+    /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], min_time = <now - 5m>, max_time = <now>,
+    ///                         return_columns = 'id_samples', store_tags_in_context = true)
+    ///
+    /// The samples are read as arrays, the way a table storing buckets of samples keeps them. The table function converts
+    /// the bounds to the scale of the table itself, rounding them towards the inside of the range. The query reads the tags
+    /// of the time series with `timeSeriesIdToGroup`, so the table function registers them (`store_tags_in_context = true`).
+    PrometheusQueryToSQL::SelectQueryBuilder samples_builder;
+    samples_builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)));
+    samples_builder.select_list.back()->setAlias(group_column);
+    samples_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
+    samples_builder.from_table_function = makeTimeSeriesSelector(
+        match_params,
+        TimeRange{.start_time = DateTime64{now.value - lookback_delta.value + 1}, .end_time = now, .time_scale = time_scale},
+        ReturnColumns::IDSamples,
+        /* tag_name = */ {},
+        /* store_tags_in_context = */ true);
 
     /// The newest sample of each series, skipping the series whose newest sample is a stale marker, sorted by metric name.
-    auto sql_query = makeASTSelectLatestSamples(time_series_storage->getStorageID(), match_params, now, lookback_delta, time_scale);
+    /// The series are grouped by their tags, so a series matched by several selectors, or stored under several identifiers
+    /// with the same tags, is returned once.
+    PrometheusQueryToSQL::SelectQueryBuilder builder;
+    builder.with.emplace_back(0, samples_builder.getSelectQuery(), PrometheusQueryToSQL::SQLSubqueryType::TABLE);
+    builder.from_table = builder.with.back().name;
+
+    /// timeSeriesGroupToTags(group) AS tags
+    builder.select_list.push_back(makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(group_column)));
+    builder.select_list.back()->setAlias(TimeSeriesColumnNames::Tags);
+
+    /// The latest sample of a series is found on a grid of the single point `now`. If several samples have the same
+    /// timestamp, a real value beats a NaN, then the greatest wins (the rule of the instant query).
+    /// timeSeriesLastSampleToGrid(<now>, <now>, 0, <5m>)(samples)[1] AS last_sample
+    auto last_sample = makeASTFunction(
+        "arrayElement",
+        addParametersToAggregateFunction(
+            makeASTFunction("timeSeriesLastSampleToGrid", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)),
+            timeSeriesTimestampToAST(now, time_type),
+            timeSeriesTimestampToAST(now, time_type),
+            timeSeriesDurationToAST(Decimal64{0}, time_type),
+            timeSeriesDurationToAST(lookback_delta, time_type)),
+        make_intrusive<ASTLiteral>(UInt64{1}));
+    last_sample->setAlias(last_sample_column);
+
+    /// (<last_sample> AS last_sample).value AS last_value
+    builder.select_list.push_back(makeASTFunction("tupleElement", std::move(last_sample), make_intrusive<ASTLiteral>(String{"value"})));
+    builder.select_list.back()->setAlias(last_value_column);
+
+    /// toDateTime64(last_sample.timestamp, 3) AS last_timestamp
+    builder.select_list.push_back(makeASTFunction(
+        "toDateTime64",
+        makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(last_sample_column), make_intrusive<ASTLiteral>(String{"timestamp"})),
+        make_intrusive<ASTLiteral>(UInt64{time_scale})));
+    builder.select_list.back()->setAlias(last_timestamp_column);
+
+    builder.group_by.push_back(make_intrusive<ASTIdentifier>(group_column));
+
+    /// Skips the series whose latest sample is a stale marker (and the ones without samples, whose value is NULL).
+    builder.having = makeASTFunction(
+        "notEquals",
+        makeASTFunction("reinterpretAsUInt64", makeASTFunction("toFloat64", make_intrusive<ASTIdentifier>(last_value_column))),
+        make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
+
+    /// ORDER BY tags['__name__'], tags
+    builder.order_by.push_back(makeASTFunction(
+        "arrayElement",
+        make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags),
+        make_intrusive<ASTLiteral>(String{TimeSeriesTagNames::MetricName})));
+    builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+    builder.order_direction = 1;
+
+    auto sql_query = builder.getSelectQuery();
 
     String last_metric_name;
 
@@ -895,15 +962,15 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
     executeSQLQueryAndWriteResponse(
         sql_query,
         getContext(),
-        [] {},
+        [](const Block &) {},
         [&](const Block & block)
         {
             const auto & tags_column = typeid_cast<const ColumnMap &>(*block.getByName(TimeSeriesColumnNames::Tags).column);
             const auto & offsets = tags_column.getNestedColumn().getOffsets();
             const auto & tag_names = tags_column.getNestedData().getColumn(0);
             const auto & tag_values = tags_column.getNestedData().getColumn(1);
-            const auto & value_column = block.getByName("last_value").column;
-            const auto & timestamp_column = block.getByName("last_timestamp").column;
+            const auto & value_column = block.getByName(last_value_column).column;
+            const auto & timestamp_column = block.getByName(last_timestamp_column).column;
 
             for (size_t row = 0; row < block.rows(); ++row)
             {

@@ -975,7 +975,7 @@ TEST(ParallelReplicasCoordinator, InOrderAuthoritativeIdentityAppliesToItsOwnTab
 /// compiles this file against the merge-base sources, where the newer constants do not exist yet.
 TEST(ParallelReplicasCoordinator, PartDescriptionRoundTripsPerProtocolVersion)
 {
-    for (const UInt64 protocol_version : {8ull, 9ull, 10ull, 11ull, 12ull})
+    for (const UInt64 protocol_version : {8ull, 9ull, 10ull, 11ull, 12ull, 13ull})
     {
         auto original = makePartWithFingerprint(
             "all", 3, 7, 2, /*marks=*/42,

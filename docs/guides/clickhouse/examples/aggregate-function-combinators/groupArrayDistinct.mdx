@@ -6,8 +6,6 @@ sidebarTitle: 'groupArrayDistinct'
 doc_type: 'reference'
 ---
 
-import { RunnableCode } from "/snippets/components/RunnableCode/RunnableCode.jsx";
-
 ## Description {#description}
 
 The [`groupArrayDistinct`](/reference/functions/aggregate-functions/combinators#-foreach) combinator
@@ -16,25 +14,24 @@ of distinct argument values.
 
 ## Example usage {#example-usage}
 
-For this example we'll make use of the `hits` dataset available in our [SQL playground](https://sql.clickhouse.com/).
+This example uses `datasets.metrica_hits` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets).
 
 Imagine you want to find out, for each distinct landing page domain (`URLDomain`)
 on your website, what are all the unique User Agent OS codes (`OS`) recorded for
 visitors landing on that domain. This could help you understand the variety of 
 operating systems interacting with different parts of your site.
 
-<RunnableCode>
 ```sql
 SELECT
     URLDomain,
     groupArrayDistinct(OS) AS distinct_os_codes
-FROM metrica.hits_v1
+FROM datasets.metrica_hits
 WHERE URLDomain != '' -- Consider only hits with a recorded domain
 GROUP BY URLDomain
 ORDER BY URLDomain ASC
 LIMIT 20;
 ```
-</RunnableCode>
+
 ## See also {#see-also}
 - [`groupArray`](/reference/functions/aggregate-functions/groupArray)
 - [`Distinct combinator`](/reference/functions/aggregate-functions/combinators#-distinct)

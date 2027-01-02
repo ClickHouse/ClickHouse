@@ -1,8 +1,9 @@
 #pragma once
 
 #include <Storages/MergeTree/RequestResponse.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 #include <mutex>
@@ -39,8 +40,9 @@ public:
     /// the replica, not a lost connection, is why the query cannot run.
     bool markReplicaAsUnavailableIfUnused(size_t replica_number);
 
-    /// needed to report total rows to read
-    void setProgressCallback(ProgressCallback callback);
+    /// Register each remote replica's callback before it announces any ranges.
+    /// Only the first announcement for a stream uses it to report the stream's total rows.
+    void setProgressCallback(size_t replica_number, ProgressCallback callback);
 
     std::optional<size_t> getSnapshotReplicaNum() const { return snapshot_replica_num; }
 
@@ -85,7 +87,8 @@ private:
 
     mutable std::mutex mutex;
     const size_t replicas_count{0};
-    ProgressCallback progress_callback; // store the callback only to bypass it to coordinator implementation
+    /// Indexed by replica number. The local replica reports its own total and leaves its slot empty.
+    VectorWithMemoryTracking<ProgressCallback> progress_callbacks;
     SetWithMemoryTracking<size_t> replicas_used;
     std::optional<size_t> snapshot_replica_num;
     std::optional<ReadCompletedCallback> read_completed_callback;
