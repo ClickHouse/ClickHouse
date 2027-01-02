@@ -42,7 +42,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/log_entry.hxx>
 #include <libnuraft/raft_server.hxx>
@@ -921,7 +920,7 @@ struct ChangelogReadResult
 };
 
 /// Blobs up to this size are allocated before reading. Larger ones are allocated before reading only if they fit
-/// into the rest of the file, otherwise they are read in growing chunks first (see `readRecordBlob`).
+/// into the rest of the file, otherwise they are read in fixed-size chunks first (see `readRecordBlob`).
 constexpr size_t MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT = 1024 * 1024;
 
 /// Returns how many bytes are left after the current position of `read_buf`, if it is a file buffer that knows the
@@ -945,8 +944,8 @@ std::optional<size_t> tryGetBytesLeftInFile(ReadBuffer & read_buf)
 /// the blob too): a torn or garbage tail (e.g. zero-filled blocks decrypted by `DiskEncrypted`) yields an arbitrary
 /// `blob_size`. A small blob, or a blob that fits into the rest of the file, is allocated and read directly. Otherwise
 /// (a compressed log, or a size that exceeds the known file size), the blob is read in separately allocated chunks of
-/// geometrically growing size, so the memory is allocated only for the data that is actually read: a garbage size
-/// fails with an end-of-file error instead of a huge or overflowing allocation.
+/// a fixed size, so the memory is allocated only for the data that is actually read (plus at most one chunk): a garbage
+/// size fails with an end-of-file error instead of a huge or overflowing allocation.
 nuraft::ptr<nuraft::buffer> readRecordBlob(ReadBuffer & read_buf, uint64_t blob_size)
 {
     auto read_directly = [&]
@@ -966,9 +965,13 @@ nuraft::ptr<nuraft::buffer> readRecordBlob(ReadBuffer & read_buf, uint64_t blob_
     uint64_t total_read = 0;
     while (total_read < blob_size)
     {
-        const size_t chunk_size = std::min<uint64_t>(blob_size - total_read, std::max<uint64_t>(total_read, MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT));
+        /// Fixed-size chunks: a garbage `blob_size` makes us allocate at most one chunk more than the data that is
+        /// actually left in the input, so such a tail reaches the end of file and is recovered instead of failing
+        /// with an allocation error.
+        const size_t chunk_size = std::min<uint64_t>(blob_size - total_read, MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT);
         auto & chunk = chunks.emplace_back();
-        chunk.resize(chunk_size);
+        /// `resize` would round the capacity up to a power of two.
+        chunk.resize_exact(chunk_size);
         read_buf.readStrict(chunk.data(), chunk_size);
         total_read += chunk_size;
     }
