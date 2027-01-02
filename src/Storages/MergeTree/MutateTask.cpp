@@ -1315,7 +1315,7 @@ static void splitAndModifyMutationCommands(
     else
     {
         NameSet mutated_columns;
-        NameSet extra_columns_for_indices;
+        NameSet extra_columns_to_record;
         /// Renamed earlier in the batch: new name -> (name stored in the part, index of its RENAME_COLUMN in `for_file_renames`).
         UnorderedMapWithMemoryTracking<String, std::pair<String, size_t>> renamed_in_batch;
         /// Missing-column markers renamed earlier in the batch: new name -> marker name in the part.
@@ -1383,9 +1383,29 @@ static void splitAndModifyMutationCommands(
                         {
                             auto column_in_storage = getColumnNameInStorage(column);
                             if (column_in_storage && !part_columns.has(*column_in_storage))
-                                extra_columns_for_indices.emplace(*column_in_storage);
+                                extra_columns_to_record.emplace(*column_in_storage);
                         }
                         break;
+                    }
+                }
+
+                /// A projection computed from a type that `equals` the one in the part (another time zone) would be taken for a
+                /// stale one: the `ALTER` that changed such a type did not rewrite the column.
+                const auto & projections = metadata_snapshot->getProjections();
+                if (command.type == MutationCommand::Type::MATERIALIZE_PROJECTION && projections.has(command.projection_name)
+                    && (!part->hasProjection(command.projection_name)
+                        || part->hasProjectionOfRetypedColumns(projections.get(command.projection_name), table_columns, alter_conversions)))
+                {
+                    for (const auto & column : projections.get(command.projection_name).required_columns)
+                    {
+                        auto column_in_storage = getColumnNameInStorage(column);
+                        auto recorded_type = column_in_storage ? part->tryGetRecordedColumnType(*column_in_storage) : nullptr;
+                        if (!recorded_type)
+                            continue;
+
+                        const auto & table_type = table_columns.getPhysical(*column_in_storage).type;
+                        if (recorded_type->equals(*table_type) && recorded_type->getName() != table_type->getName())
+                            extra_columns_to_record.emplace(*column_in_storage);
                     }
                 }
             }
@@ -1477,7 +1497,7 @@ static void splitAndModifyMutationCommands(
         /// matches the granules of every index on the part that reads it. An index whose granules
         /// this mutation carries over unchanged keeps them under the type they were built from, so
         /// a column such an index reads must stay absent.
-        if (!extra_columns_for_indices.empty())
+        if (!extra_columns_to_record.empty())
         {
             NameSet indices_being_dropped;
             for (const auto & command : commands)
@@ -1504,12 +1524,12 @@ static void splitAndModifyMutationCommands(
                 {
                     auto column_in_storage = getColumnNameInStorage(column);
                     if (column_in_storage)
-                        extra_columns_for_indices.erase(*column_in_storage);
+                        extra_columns_to_record.erase(*column_in_storage);
                 }
             }
         }
 
-        for (const auto & column_name : extra_columns_for_indices)
+        for (const auto & column_name : extra_columns_to_record)
         {
             if (mutated_columns.contains(column_name))
                 continue;
@@ -1523,6 +1543,9 @@ static void splitAndModifyMutationCommands(
                     .column_name = column_name,
                     .data_type = std::move(data_type),
                 });
+
+            if (part_columns.has(column_name))
+                for_file_renames.push_back(for_interpreter.back());
         }
 
         num_for_file_renames_from_commands = for_file_renames.size();
@@ -3191,6 +3214,7 @@ struct MutationContext
 
     FutureMergedMutatedPartPtr future_part;
     MergeTreeData::DataPartPtr source_part;
+    AlterConversionsPtr alter_conversions;
     StorageMetadataPtr metadata_snapshot;
     StorageSnapshotPtr storage_snapshot;
     DiskPtr disk;
@@ -4179,6 +4203,7 @@ private:
 
             bool need_recalculate =
                 (ctx->materialized_projections.contains(projection.name)
+                || ctx->source_part->hasProjectionOfRetypedColumns(projection, ctx->metadata_snapshot->getColumns(), ctx->alter_conversions)
                 || (!is_per_file_compatible_part_storage
                     && (ctx->source_part->hasProjection(projection.name) || ctx->source_part->hasUnloadedProjection(projection.name))
                     && !ctx->source_part->hasBrokenProjection(projection.name)))
@@ -5610,6 +5635,7 @@ bool MutateTask::prepare()
         , nullptr
 #endif
     );
+    ctx->alter_conversions = alter_conversions;
     auto context_for_reading = Context::createCopy(ctx->context);
 
     /// Allow mutations to work when force_index_by_date or force_primary_key is on.
@@ -6158,6 +6184,17 @@ bool MutateTask::prepare()
         {
             for (const auto & projection_name : ctx->metadata_snapshot->projections.getUnavailableNames())
                 ctx->files_to_skip.insert(projection_name + ".proj");
+
+            /// Nothing would tell that a projection is stale once the new part records the new types. This pipeline may not
+            /// read the columns to rebuild it from.
+            const auto & table_columns = ctx->metadata_snapshot->getColumns();
+            for (const auto & projection : ctx->metadata_snapshot->getProjections())
+            {
+                if (ctx->source_part->hasProjectionOfRetypedColumns(projection, table_columns, alter_conversions)
+                    && !ctx->new_data_part->isProjectionPartOfRetypedColumns(
+                        projection, *ctx->source_part->getProjectionParts().at(projection.name), table_columns, /*alter_conversions=*/ nullptr))
+                    ctx->files_to_skip.insert(projection.getDirectoryName());
+            }
         }
 
         ctx->files_to_rename = MutationHelpers::collectFilesForRenames(

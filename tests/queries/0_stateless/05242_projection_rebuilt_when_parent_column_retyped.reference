@@ -1,0 +1,121 @@
+-- B2. a completed conversion on a part written column per column
+B2 recorded type	Float32
+B2 projection kept	0
+B2 authoritative	1073741824	4
+B2 with projections	1073741824	4
+B2 check
+1
+B2 restored	1073741824	4
+-- B3. a completed conversion on a part written as one file
+B3 recorded type	Float32
+B3 authoritative	1073741824	4
+B3 projection kept	1
+B3 with projections	1073741824	4
+B3 check
+1
+-- C2. merging parts cloned from a table where the conversion was still pending
+C2 parts	1
+C2 authoritative	1073741824	8
+C2 with projections	1073741824	8
+C2 check
+1
+-- K. a cancelled conversion, then an unrelated mutation that rewrites the part
+K recorded type	Float32
+K authoritative	1073741824	4
+K with projections	1073741824	4
+K projection present	1
+K forced	1073741824	4
+K check
+1
+-- F2. control: an ordinary mutation with no type change keeps its projections
+F2 projection kept	1
+F2 with projections	1073741825	1
+F2 with projections	1073741827	1
+F2 with projections	1073741829	1
+F2 with projections	1073741831	1
+F2 check
+1
+-- L. control: a mutation that only removes files keeps the projection on disk
+L recorded type	Int32
+L projection kept	1
+L authoritative	1073741824	4
+L with projections	1073741824	4
+L check
+1
+-- U. a merge of a projection whose key the source part does not record
+U parts	1
+U authoritative	6	1767211200
+U with projections	6	1767211200
+U check
+1
+-- X. a merge of an aggregate projection grouped by a column the source part does not record
+X parts	1
+X authoritative	0	1
+X authoritative	1	1
+X authoritative	9	1
+X authoritative	10	1
+X authoritative	11	1
+X authoritative	12	1
+X with projections	0	1
+X with projections	1	1
+X with projections	9	1
+X with projections	10	1
+X with projections	11	1
+X with projections	12	1
+X check
+1
+-- D1. a part detached before the type change and attached after it, projection sorted by the column
+D1 authoritative	[0,1]
+D1 projection after the merge	[0,1]
+D1 check
+1
+-- D2. the same with a projection that computes from the column
+D2 authoritative	[9,10,11]
+D2 with projections	[9,10,11]
+D2 projection after the merge	[9,10,11]
+D2 check
+1
+-- L1. a new field of a named Tuple, read by the DEFAULT of a column that the part does not store
+L1 control, projection answers before the change	[9,9,9]
+L1 authoritative	[15,15,15]
+L1 projection after the merge	[15,15,15]
+L1 check
+1
+-- L2. a JSON type hint changed on a column that only the projection stores
+L2 control, projection answers before the change	['{"a":""}','{"a":""}','{"a":""}']
+L2 authoritative	['{"a":null}','{"a":null}','{"a":null}']
+L2 projection after the merge	['{"a":null}','{"a":null}','{"a":null}']
+L2 check
+1
+-- L3. a time zone changed in a flattened Nested, read as a whole by the DEFAULT of a column that the part does not store
+L3 control, projection answers after a change of another Nested	[0,1,2]
+L3 authoritative	[9,10,11]
+L3 projection after the merge	[9,10,11]
+L3 check
+1
+-- L4. a time zone changed, then the column renamed by a mutation that writes the whole part again
+L4 control, projection answers before the change	[0,1,2]
+L4 recorded type	DateTime(\'Asia/Tokyo\')
+L4 authoritative	[9,10,11]
+L4 projection after the mutation	[9,10,11]
+L4 check
+1
+-- M1. MATERIALIZE PROJECTION after a time zone change, on a part written column per column
+M1 recorded type	DateTime(\'Asia/Tokyo\')
+M1 after	[9,10,11]
+M1 check
+1
+-- M2. the same with a skip index that is not rebuilt: the part keeps the old type, which tells that the index is stale, and the projection waits for a merge
+M2 by the index	[1]
+M2 with projections	[9,10,11]
+M2 by the index after a merge	[1]
+M2 after a merge	[9,10,11]
+-- M3. a mutation of another column carries the projection over, and a merge can still rebuild it
+M3 with projections	[9,10,11]
+M3 after a merge	[9,10,11]
+-- M4. MATERIALIZE PROJECTION when the part does not store the column because all its values were defaults
+M4 columns stored	['id']
+M4 after	9	3
+M4 after, by a subcolumn	9	3
+M4 check
+1
