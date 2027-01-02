@@ -11,6 +11,7 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/archive_acl.c"
     "${LIBRARY_DIR}/libarchive/archive_check_magic.c"
     "${LIBRARY_DIR}/libarchive/archive_cmdline.c"
+    "${LIBRARY_DIR}/libarchive/archive_crc32.c"
     "${LIBRARY_DIR}/libarchive/archive_cryptor.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_darwin.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_freebsd.c"
@@ -42,6 +43,7 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/archive_string.c"
     "${LIBRARY_DIR}/libarchive/archive_string_sprintf.c"
     "${LIBRARY_DIR}/libarchive/archive_time.c"
+    "${LIBRARY_DIR}/libarchive/archive_umask.c"
     "${LIBRARY_DIR}/libarchive/archive_util.c"
     "${LIBRARY_DIR}/libarchive/archive_virtual.c"
     "${LIBRARY_DIR}/libarchive/archive_windows.c"
@@ -81,6 +83,8 @@ set(SRCS
 if (OS_SUNOS)
     list(APPEND SRCS "${LIBRARY_DIR}/libarchive/archive_digest.c")
 endif ()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/patches.cmake")
 
 add_library(_libarchive ${SRCS})
 if (OS_SUNOS)
