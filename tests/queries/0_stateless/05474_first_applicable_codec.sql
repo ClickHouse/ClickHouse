@@ -134,3 +134,14 @@ SELECT * FROM t_first_applicable_tinylog;
 
 DROP TABLE t_first_applicable_log;
 DROP TABLE t_first_applicable_tinylog;
+
+CREATE TABLE nested_default (x Float64 CODEC(ALP, FirstApplicable(Default)), y Float64 CODEC(FirstApplicable(Multiple(ALP, Default))), z Float64 CODEC(FirstApplicable(Default)))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS default_compression_codec = 'FirstApplicable(ALP, ZSTD(3))',
+    min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+    enable_adaptive_codec_selection = 0;
+
+INSERT INTO nested_default SELECT number / 10, number / 10, number / 10 FROM numbers(1000);
+SELECT count(), round(sum(x), 3), countIf(x != y OR x != z) FROM nested_default;
+
+DROP TABLE nested_default;

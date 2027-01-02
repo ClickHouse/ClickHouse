@@ -138,16 +138,35 @@ CompressionCodecFirstApplicable::CompressionCodecFirstApplicable(ASTPtr descript
 }
 
 CompressionCodecPtr CompressionCodecFirstApplicable::create(
-    const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic)
+    const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic, bool has_preceding_codec)
 {
     if (only_generic && !column_type && !isApplicableToAllTypes(element))
         return nullptr;
 
     ASTs selected_codecs;
     appendResolvedChainElement(element, column_type, selected_codecs);
+    /// A nested `Default` after another stage receives encoded bytes. Resolve the
+    /// default without the column type so it cannot select a floating-point transform.
+    /// A preceding stage can be outside the combinator or inside the chosen `Multiple`.
+    auto selected_default = current_default;
+    if (column_type && current_default->dependsOnDataType())
+    {
+        for (const auto & stage : selected_codecs)
+        {
+            if (equalsCaseInsensitive(CompressionCodecFactory::getCodecNameAndArguments(stage).first, DEFAULT_CODEC_NAME))
+            {
+                if (has_preceding_codec)
+                    selected_default = CompressionCodecFactory::instance().get(
+                        current_default->getFullCodecDescription(), nullptr, nullptr, /* only_generic */ true);
+                break;
+            }
+            has_preceding_codec = true;
+        }
+    }
+
     /// The caller keeps only the generic codecs of the selected chain for `only_generic`.
     CompressionCodecPtr selected_codec = CompressionCodecFactory::instance().get(
-        makeASTFunction("CODEC", std::move(selected_codecs)), column_type, current_default);
+        makeASTFunction("CODEC", std::move(selected_codecs)), column_type, selected_default);
 
     if (column_type || only_generic)
         return selected_codec;

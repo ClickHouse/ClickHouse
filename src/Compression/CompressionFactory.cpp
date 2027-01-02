@@ -126,7 +126,7 @@ CompressionCodecPtr CompressionCodecFactory::get(
             }
             else if (CompressionCodecFirstApplicable::isFirstApplicable(inner_codec_ast))
             {
-                codec = CompressionCodecFirstApplicable::create(inner_codec_ast, column_type, current_default, only_generic);
+                codec = CompressionCodecFirstApplicable::create(inner_codec_ast, column_type, current_default, only_generic, !codecs.empty());
                 /// No generic codec to keep for a structural substream.
                 if (!codec)
                     continue;

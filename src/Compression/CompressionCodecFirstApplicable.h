@@ -33,7 +33,7 @@ public:
     /// the wrapper, for the caller to keep only the generic ones of them; nullptr if no alternative is applicable without
     /// a data type, as there is no generic codec to keep, the same as for a specialized codec.
     static CompressionCodecPtr create(
-        const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic);
+        const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic, bool has_preceding_codec);
 
     /// True if the chain element `element` is the combinator.
     static bool isFirstApplicable(const ASTPtr & element);
