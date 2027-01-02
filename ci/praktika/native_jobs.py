@@ -587,7 +587,9 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
     # - the original commit messages before GitHub's ephemeral merge commit
     if workflow.ext.get("enable_git_history"):
         commands = [
-            "git rev-parse --is-shallow-repository | grep -q true && git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 origin HEAD ||:",
+            # Ask for the checked-out commit, not for the remote HEAD: once the default branch has
+            # moved past the checkout, GitHub takes about 10 minutes to prepare the pack.
+            "! git rev-parse --is-shallow-repository | grep -q true || timeout --verbose 300 git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 origin $(git rev-parse HEAD)",
         ]
         if env.BASE_BRANCH and env.PR_NUMBER:
             commands.append(
@@ -602,6 +604,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         Result.from_commands_run(
             name="repo unshallow",
             command=commands,
+            retries=3,
         ),
     ]
 
@@ -710,7 +713,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         custom_data={},
     ).dump()
 
-    if workflow.pre_hooks:
+    if workflow.pre_hooks and results[-1].is_ok():
         sw_ = Utils.Stopwatch()
         res_ = []
         for pre_check in workflow.pre_hooks:
