@@ -138,6 +138,9 @@ public:
 
     static Files getConfigMergeFiles(const std::string & config_path);
 
+    /// Is the file empty or whitespace-only. Such a file is skipped when the configuration is merged.
+    static bool isBlankFile(const std::string & path);
+
     /// Is the file named as result of config preprocessing, not as original files.
     static bool isPreprocessedFile(const std::string & config_path);
 

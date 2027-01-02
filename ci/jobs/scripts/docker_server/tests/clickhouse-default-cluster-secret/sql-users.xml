@@ -1,0 +1,8 @@
+<clickhouse>
+  <user_directories replace="replace">
+    <local_directory>
+      <path>/var/lib/clickhouse/access/</path>
+    </local_directory>
+  </user_directories>
+  <default_profile>sql_profile</default_profile>
+</clickhouse>

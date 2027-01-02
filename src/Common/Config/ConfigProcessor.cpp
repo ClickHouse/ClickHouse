@@ -202,7 +202,7 @@ static bool allWhitespace(std::string_view s)
 
 /// An empty or whitespace-only file: there is nothing to merge from it.
 /// `ReadBufferFromFile` throws on a read error, which `std::ifstream` would report as a plain end of file.
-static bool isBlankFile(const std::string & path)
+bool ConfigProcessor::isBlankFile(const std::string & path)
 {
     ReadBufferFromFile in(path);
     std::string contents;

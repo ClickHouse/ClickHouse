@@ -1,0 +1,23 @@
+<clickhouse>
+  <!-- This file is also the source of the include. Its name sorts before `docker-default-cluster.xml`. -->
+  <include_from>/etc/clickhouse-server/config.d/clusters.xml</include_from>
+  <remote_servers incl="included_clusters" replace="replace"/>
+  <included_clusters>
+    <default>
+      <shard>
+        <replica>
+          <host>localhost</host>
+          <port>9000</port>
+        </replica>
+      </shard>
+    </default>
+    <production>
+      <shard>
+        <replica>
+          <host>192.0.2.1</host>
+          <port>9000</port>
+        </replica>
+      </shard>
+    </production>
+  </included_clusters>
+</clickhouse>
