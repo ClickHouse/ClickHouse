@@ -1,32 +1,30 @@
---- 1. Default auto_statistics_types & per-column filtering ---
+--- Only the types supported by each named column are added ---
 alias_col	
-id	basic(auto),uniq_v2(auto)
-tags	basic
-type	basic,uniq_v2
-untouched	basic(auto),uniq_v2(auto)
-user_id	basic,uniq_v2
-1
-alias_col	
-id	
-tags	basic
-type	basic,uniq_v2
-untouched	
-user_id	basic,uniq_v2
-ALTER TABLE t_stats_default (ADD STATISTICS  user_id, type)
---- 2. Custom auto_statistics_types, IF NOT EXISTS, and multi-command ALTER ---
 arr	basic
-f64	TDigest,basic,uniq_v2
-id	TDigest(auto),basic(auto),uniq_v2(auto)
+id	basic,uniq_v2
 s	basic,uniq_v2
-id	TDigest
-new_col	TDigest
---- 3. Error cases ---
-1
---- 4. Later commands of the same ALTER see the added statistics ---
+untouched	basic(auto),uniq_v2(auto)
+--- The added statistics are explicit, they stay when automatic statistics are disabled ---
+alias_col	
+arr	basic
+id	basic,uniq_v2
+s	basic,uniq_v2
+untouched	
+--- Types from the table settings ---
+f	TDigest,basic
+id	TDigest(auto),basic(auto)
+s	basic(auto)
+--- No column is changed if one of them supports none of the types ---
+f	TDigest,basic
 id	TDigest(auto)
 s	
-id	TDigest
+--- Several commands in one ALTER ---
+f	TDigest,basic
+id	TDigest(auto)
+new_col	TDigest
 s	
---- 5. Through an `Alias` table, the types of the target table are used ---
+--- Through an `Alias` table, the types of the target table are used ---
+f	TDigest,basic
 id	TDigest
+new_col	TDigest
 s	

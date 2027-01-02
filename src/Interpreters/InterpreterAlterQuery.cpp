@@ -49,7 +49,6 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
-#include <Storages/Statistics/Statistics.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
@@ -249,6 +248,13 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     for (const auto & child : alter.command_list->children)
     {
         const auto * command_ast = child->as<ASTAlterCommand>();
+
+        /// Statistics do not change what an alias expands to, and the `auto_statistics_types` needed to apply
+        /// `ADD STATISTICS` without `TYPE` is not known here for the target of an `Alias` table.
+        if (command_ast->type == ASTAlterCommand::ADD_STATISTICS || command_ast->type == ASTAlterCommand::MODIFY_STATISTICS
+            || command_ast->type == ASTAlterCommand::DROP_STATISTICS)
+            continue;
+
         std::optional<AlterCommand> command;
         if (command_ast->type != ASTAlterCommand::EXECUTE_COMMAND)
             command = AlterCommand::parse(command_ast, isReplayedDatabaseReplicatedQuery(context));
@@ -272,19 +278,12 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.validate(table, context);
 
     bool share_nested = true;
-    String auto_statistics_types;
     if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
-    {
-        const auto table_settings = merge_tree->getSettings();
-        share_nested = (*table_settings)[MergeTreeSetting::share_nested_offsets];
-        auto_statistics_types = (*table_settings)[MergeTreeSetting::auto_statistics_types];
-    }
+        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     StorageInMemoryMetadata metadata_copy = *metadata;
-    commands.prepare(metadata_copy, share_nested, auto_statistics_types);
+    commands.prepare(metadata_copy, share_nested);
     table->checkAlterIsPossible(commands, context);
-    /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
-    removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
 }
