@@ -6,6 +6,7 @@
 #include <IO/S3Settings.h>
 #include <base/types.h>
 #include <IO/S3/Client.h>
+#include <optional>
 
 namespace DB::S3
 {
@@ -51,6 +52,11 @@ size_t getObjectSize(
     const String & bucket,
     const String & key,
     const String & version_id = {});
+
+/// Returns the generation authorized by `HEAD` for a conditional GCS rewrite, or null if the
+/// response lacks a usable generation or the size differs. A failed `HEAD` throws.
+std::optional<Int64> getGCSObjectGeneration(
+    const S3::Client & client, const String & bucket, const String & key, size_t expected_size);
 
 bool objectExists(
     const S3::Client & client,

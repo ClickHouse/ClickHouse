@@ -263,8 +263,6 @@ if (TARGET ch_rust::wasmtime)
     set(USE_WASMTIME 1)
 endif()
 
-set (USE_YTSAURUS 1)
-
 if (TARGET ch_contrib::sz3)
     set(USE_SZ3 1)
 endif()

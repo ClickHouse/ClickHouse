@@ -99,8 +99,8 @@ INSERT INTO mt VALUES (1), (2), (3);
 -- A row of the samples table is a bucket of a series, so this joins on the first sample of each bucket.
 SELECT count() FROM mt AS l INNER JOIN timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) AS r ON l.x = toUInt64(r.samples[1].2);
 SELECT count() FROM mt AS l INNER JOIN timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', min_time = toDateTime64(0, 3), max_time = toDateTime64(10, 3), return_columns = 'id_timestamp_value') AS r ON l.x = toUInt64(r.value);
-SELECT count() FROM mt AS l INNER JOIN prometheusQuery({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(10, 3)) AS r ON l.x = toUInt64(r.value);
-SELECT count() FROM mt AS l INNER JOIN (SELECT toUInt64(arrayMax(x -> x.2, samples)) AS x FROM prometheusQueryRange({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(0, 3), toDateTime64(10, 3), INTERVAL 1 SECOND)) AS r ON l.x = r.x;
+SELECT count() FROM mt AS l INNER JOIN prometheusQuery({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', time = toDateTime64(10, 3)) AS r ON l.x = toUInt64(r.value);
+SELECT count() FROM mt AS l INNER JOIN (SELECT toUInt64(arrayMax(x -> x.2, samples)) AS x FROM prometheusQuery({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', start_time = toDateTime64(0, 3), end_time = toDateTime64(10, 3), step = INTERVAL 1 SECOND)) AS r ON l.x = r.x;
 
 -- A parameterized view is also resolved as a table function node, but one carrying no `ITableFunction`
 -- and therefore no read identity, so the gate above does not admit it as an anchor. It still reads with
