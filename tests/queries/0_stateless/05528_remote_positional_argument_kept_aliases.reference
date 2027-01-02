@@ -1,0 +1,14 @@
+JOIN USING
+11
+11
+formatRow
+a=1	2
+a=2	2
+a=1	2
+a=2	2
+b=1
+1
+tuple
+{"a":1}
+{"a":1}
+1	[2]
