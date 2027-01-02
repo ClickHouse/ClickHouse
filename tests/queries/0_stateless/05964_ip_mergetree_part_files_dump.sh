@@ -48,12 +48,13 @@ do
     rm -rf "$DATA_DIR"
     mkdir -p "$DATA_DIR"
 
-    # `Compact` parts need the adaptive index granularity.
+    # `Compact` parts need the adaptive index granularity. `compact_parts_max_granules_to_buffer = 1` writes every
+    # granule as a separate stripe, so the columns of a row are adjacent in the data file of a `Compact` part.
     $CLICKHOUSE_LOCAL --path "$DATA_DIR" -q "
         CREATE TABLE tbl (ip4 IPv4 CODEC(NONE), ip6 IPv6 CODEC(NONE)) ENGINE = MergeTree ORDER BY (ip4, ip6)
         SETTINGS min_bytes_for_wide_part = $min_bytes_for_wide_part, min_rows_for_wide_part = $min_bytes_for_wide_part,
             index_granularity = 1, index_granularity_bytes = 10485760, compress_primary_key = 0,
-            ratio_of_defaults_for_sparse_serialization = 1;
+            ratio_of_defaults_for_sparse_serialization = 1, compact_parts_max_granules_to_buffer = 1;
         INSERT INTO tbl VALUES
             ('1.2.3.4', '2001:db8::102:304'),
             ('255.0.0.1', 'ffff::1'),

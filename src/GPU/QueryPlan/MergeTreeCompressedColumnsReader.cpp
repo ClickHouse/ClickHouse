@@ -120,9 +120,10 @@ std::shared_ptr<MergeTreeMarksLoader> compactMarksLoader(const IMergeTreeDataPar
 std::shared_ptr<MergeTreeReaderStream> openCompactStream(
     const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges)
 {
-    /// Every column is in `data.bin`, a granule after another, each column of a granule after another, and a mark of each
-    /// of them: one stream reads the file through, as `MergeTreeReaderCompactSingleBuffer` does, rather than one of each
-    /// column, which on a remote disk would each read the blocks of the other columns too.
+    /// Every column is in `data.bin`, with a mark of each granule of each column: a granule after another, each column of a
+    /// granule after another, or, of a part written in stripes, a column of a stripe of granules after another. One stream
+    /// reads the file through, rather than one of each column, which on a remote disk would each read the blocks of the
+    /// other columns too.
     auto marks_loader = compactMarksLoader(part, settings, true);
     marks_loader->startAsyncLoad();
 
@@ -349,6 +350,13 @@ struct MergeTreeCompressedColumnsReader::ColumnStream
         if (kept != 0)
             result = ColumnBlock{.column = column_index, .stream = which, .block = *block, .skipped = skipped, .kept = kept};
         return result;
+    }
+
+    /// Of a compact part, where in `data.bin` the column of the granule being read starts.
+    std::pair<size_t, size_t> positionInFile() const
+    {
+        const MarkInCompressedFile mark = stream->getMark(granule, mark_column);
+        return {mark.offset_in_compressed_file, mark.offset_in_decompressed_block};
     }
 
     /// Its next block of the range, none if the range keeps nothing of it.
@@ -606,17 +614,24 @@ bool MergeTreeCompressedColumnsReader::startNextRange()
 std::optional<size_t> MergeTreeCompressedColumnsReader::streamBehind() const
 {
     std::optional<size_t> behind;
-    /// Of a compact part, the column of the granule first in `data.bin` that is not read yet, so that the one stream goes
-    /// only forward through the file.
+    /// Of a compact part, the column of the granule first in `data.bin` that is not read yet, by its mark, so that the one
+    /// stream goes only forward through the file: whether the file is a granule after another or, written in stripes, a
+    /// column of a stripe of granules after another. A column in the middle of a granule is at the position of the
+    /// granule's start, before any other, and goes on.
     if (part.getType() == MergeTreeDataPartType::Compact)
     {
+        std::pair<size_t, size_t> behind_position;
         for (size_t i = 0; i < streams.size(); ++i)
         {
             const ColumnStream & stream = *streams[i];
-            if (!stream.done
-                && (!behind
-                    || std::pair(stream.granule, stream.mark_column) < std::pair(streams[*behind]->granule, streams[*behind]->mark_column)))
+            if (stream.done)
+                continue;
+            const auto position = stream.positionInFile();
+            if (!behind || position < behind_position)
+            {
                 behind = i;
+                behind_position = position;
+            }
         }
         return behind;
     }
