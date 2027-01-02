@@ -74,7 +74,7 @@ WITH if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('a', 'z') AS r SELECT r FROM remote
 0
 SELECT count() > 0 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1
     WITH if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('a', 'z') AS r SELECT r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE NOT r GROUP BY r)
-WHERE explain ILIKE '%SELECT in(toLowCardinality(if(0,%WHERE not(in(if(0,%GROUP BY in(toLowCardinality(if(0,%';
+WHERE explain ILIKE '%SELECT in(if(identity(0),%WHERE not(in(if(0,%GROUP BY in(if(identity(0),%';
 1
 SELECT ID FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) WHERE (if(ID = 'b' AND ID = 'a', 'a', 'x'), ID) IN (('x', 'b'), ('y', 'c')) SETTINGS force_primary_key = 1;
 b

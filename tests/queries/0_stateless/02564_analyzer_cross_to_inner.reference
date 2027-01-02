@@ -72,8 +72,6 @@ QUERY id: 0
             LIST id: 33, nodes: 2
               COLUMN id: 21, column_name: a, result_type: UInt64, source_id: 6
               COLUMN id: 34, column_name: x, result_type: UInt64, source_id: 9
-  WHERE
-    CONSTANT id: 35, constant_value: UInt64_1, constant_value_type: UInt8
 EXPLAIN QUERY TREE
 SELECT * FROM t1, t2, (SELECT a as x from t3 where a + 1 = b ) as t3
 WHERE t1.a = if(t2.b > 0, t2.a, 0) AND t2.a = t3.x AND 1
@@ -120,7 +118,7 @@ QUERY id: 0
   WHERE
     FUNCTION id: 20, function_name: and, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 21, nodes: 3
+        LIST id: 21, nodes: 2
           FUNCTION id: 22, function_name: equals, function_type: ordinary, result_type: UInt8
             ARGUMENTS
               LIST id: 23, nodes: 2
@@ -140,7 +138,6 @@ QUERY id: 0
               LIST id: 34, nodes: 2
                 COLUMN id: 31, column_name: a, result_type: UInt64, source_id: 6
                 COLUMN id: 35, column_name: x, result_type: UInt64, source_id: 9
-          CONSTANT id: 36, constant_value: UInt64_1, constant_value_type: UInt8
   SETTINGS cross_to_inner_join_rewrite=0
 EXPLAIN QUERY TREE
 SELECT * FROM t1, t2, (SELECT a as x from t3 where a + 1 = b ) as t3
