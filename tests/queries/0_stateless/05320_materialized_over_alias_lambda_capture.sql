@@ -5,6 +5,7 @@
 -- An ALIAS definition expanded into a MATERIALIZED default is written at table scope, so a lambda parameter
 -- with the same name must not capture it, and `p.f` inside a lambda is the field `f` of the parameter `p`.
 -- Each line prints the stored columns, then the same expressions computed by SELECT.
+-- The SELECTs that print argument names do not use parallel replicas: a replica does not keep these names.
 
 SET mutations_sync = 2;
 
@@ -278,7 +279,7 @@ INSERT INTO t_alias_capture_named_tuple (arr) VALUES ([1]);
 SYSTEM STOP MERGES t_alias_capture_named_tuple;
 ALTER TABLE t_alias_capture_named_tuple UPDATE arr = [2] WHERE 1 SETTINGS alter_sync = 0, mutations_sync = 0;
 SELECT 'named tuple on fly', m, m_names, arrayMap(x -> tuple(x, d2), arr), arrayMap(x -> tupleNames(tuple(x, d2)), arr)
-FROM t_alias_capture_named_tuple SETTINGS apply_mutations_on_fly = 1;
+FROM t_alias_capture_named_tuple SETTINGS apply_mutations_on_fly = 1, enable_parallel_replicas = 0;
 SYSTEM START MERGES t_alias_capture_named_tuple;
 DROP TABLE t_alias_capture_named_tuple SYNC;
 
@@ -301,7 +302,7 @@ ALTER TABLE t_alias_capture_alias_names UPDATE arr = [2] WHERE 1 SETTINGS mutati
 SYSTEM STOP MERGES t_alias_capture_alias_names;
 ALTER TABLE t_alias_capture_alias_names UPDATE arr = [3] WHERE 1 SETTINGS alter_sync = 0, mutations_sync = 0;
 SELECT 'alias names on fly', m_root, m_dotted, arrayMap(x -> tupleNames(tuple(x, d)), arr), arrayMap(p -> tupleNames(tuple(p, e)), arr)
-FROM t_alias_capture_alias_names SETTINGS apply_mutations_on_fly = 1;
+FROM t_alias_capture_alias_names SETTINGS apply_mutations_on_fly = 1, enable_parallel_replicas = 0;
 SYSTEM START MERGES t_alias_capture_alias_names;
 DROP TABLE t_alias_capture_alias_names SYNC;
 
@@ -404,7 +405,7 @@ SELECT 'local alias names on fly', m_direct, m_nested, m_outer,
     arrayMap(q -> arrayConcat(tupleNames(tuple(q, a)), [(q AS a)]), arr),
     arrayMap(q -> arrayMap(y -> arrayConcat(tupleNames(tuple(q, a)), [(y AS a)]), ['Y'])[1], arr),
     arrayMap(y -> arrayMap(q -> tupleNames(tuple(q, a)), [(y AS a)])[1], arr)
-FROM t_alias_capture_local_alias_names SETTINGS apply_mutations_on_fly = 1;
+FROM t_alias_capture_local_alias_names SETTINGS apply_mutations_on_fly = 1, enable_parallel_replicas = 0;
 SYSTEM START MERGES t_alias_capture_local_alias_names;
 DROP TABLE t_alias_capture_local_alias_names SYNC;
 
@@ -484,11 +485,11 @@ ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO t_alias_capture_field_name (arr_t) VALUES ([tuple(100)]);
 ALTER TABLE t_alias_capture_field_name UPDATE arr_t = [tuple(200)] WHERE 1;
-SELECT 'field name update', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t) FROM t_alias_capture_field_name;
+SELECT 'field name update', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t) FROM t_alias_capture_field_name SETTINGS enable_parallel_replicas = 0;
 SYSTEM STOP MERGES t_alias_capture_field_name;
 ALTER TABLE t_alias_capture_field_name UPDATE arr_t = [tuple(300)] WHERE 1 SETTINGS alter_sync = 0, mutations_sync = 0;
 SELECT 'field name on fly', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t)
-FROM t_alias_capture_field_name SETTINGS apply_mutations_on_fly = 1;
+FROM t_alias_capture_field_name SETTINGS apply_mutations_on_fly = 1, enable_parallel_replicas = 0;
 SYSTEM START MERGES t_alias_capture_field_name;
 DROP TABLE t_alias_capture_field_name SYNC;
 
@@ -505,7 +506,7 @@ ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_alias_capture_field_column (`x.a`, arr_t) VALUES ([1], [tuple(100)]);
 ALTER TABLE t_alias_capture_field_column UPDATE arr_t = [tuple(200)] WHERE 1;
 ALTER TABLE t_alias_capture_field_column UPDATE `x.a` = [2] WHERE 1;
-SELECT 'field column', m, concat(toString(x.a), '-', arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t)[1]) FROM t_alias_capture_field_column;
+SELECT 'field column', m, concat(toString(x.a), '-', arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t)[1]) FROM t_alias_capture_field_column SETTINGS enable_parallel_replicas = 0;
 DROP TABLE t_alias_capture_field_column;
 
 -- The fresh name of a parameter is not an alias that an expanded definition declares.
@@ -573,7 +574,7 @@ ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO t_alias_capture_definition_field_name (arr_t) VALUES ([tuple(100)]);
 ALTER TABLE t_alias_capture_definition_field_name UPDATE arr_t = [tuple(200)] WHERE 1;
-SELECT 'definition field name', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t) FROM t_alias_capture_definition_field_name;
+SELECT 'definition field name', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t) FROM t_alias_capture_definition_field_name SETTINGS enable_parallel_replicas = 0;
 DROP TABLE t_alias_capture_definition_field_name;
 
 -- A quoted `k.a` reads the Tuple column `k`, also inside a lambda whose parameter is `k`.
