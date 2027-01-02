@@ -16,6 +16,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
 
@@ -71,6 +72,7 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/parseIntervalKind.h>
 
 #include <algorithm>
 
@@ -116,6 +118,7 @@ namespace Setting
 
 namespace
 {
+
 void checkFunctionNodeHasEmptyNullsAction(FunctionNode const & node)
 {
     if (node.getNullsAction() != NullsAction::EMPTY)
@@ -3126,6 +3129,47 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
 
         validateInColumnsCountMatch(in_first_argument, in_second_argument);
+    }
+
+    /** Interval written as a string without the `INTERVAL` keyword, as in PostgreSQL: `date_time + '30 days'`.
+      * If one argument of `plus` or `minus` is a date or time and the other one is a string literal that
+      * consists of `<number> <interval kind>` pairs, replace the string with the interval it describes, exactly
+      * as for `date_time + INTERVAL '30 days'`. Any other string is left as is, so the query fails as before.
+      *
+      * `arguments_projection_names` is already calculated at this point, so the column name of the
+      * expression stays exactly as it was written by the user.
+      *
+      * A scoped lambda named `plus` or `minus` (`WITH (d, s) -> s AS plus ...`) is not the arithmetic function,
+      * so its arguments are kept as is.
+      */
+    if (!lambda_expression_untyped && (function_name == "plus" || function_name == "minus"))
+    {
+        auto & arguments = function_node_ptr->getArguments().getNodes();
+        if (arguments.size() == 2)
+        {
+            for (size_t i = 0; i < 2; ++i)
+            {
+                const auto * constant = arguments[i]->as<ConstantNode>();
+                if (!constant || constant->hasSourceExpression() || !isString(constant->getResultType()))
+                    continue;
+
+                /// The type of a lambda argument is not resolved yet, and it is rejected later anyway.
+                if (arguments[1 - i]->getNodeType() == QueryTreeNodeType::LAMBDA)
+                    continue;
+
+                const auto & other_type = arguments[1 - i]->getResultType();
+                if (!other_type || !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(removeNullable(removeLowCardinality(other_type))))
+                    continue;
+
+                auto interval = tryParseIntervalString(constant->getValue().safeGet<String>());
+                if (!interval)
+                    continue;
+
+                arguments[i] = buildQueryTree(interval, scope.context);
+                resolveExpressionNode(arguments[i], scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                break;
+            }
+        }
     }
 
     /// Initialize function argument columns

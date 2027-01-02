@@ -427,6 +427,18 @@ SELECT now() AS current_date_time, current_date_time + INTERVAL '4' day + INTERV
 └─────────────────────┴────────────────────────────────────────────────────────────┘
 ```
 
+When one operand of `+` or `-` is a date or time, the `INTERVAL` keyword can be omitted, as in PostgreSQL: a string literal consisting of `<number> <interval kind>` pairs is treated as the interval it describes. For example, `time + '30 days'` is identical to `time + INTERVAL '30 days'`. A string that is not such an interval is left as is, so the expression throws an exception. Only a string literal is converted, not an arbitrary expression of type `String`.
+
+```sql
+SELECT toDateTime('2026-01-01 00:00:00', 'UTC') AS time, time + '30 days', time - '1 day 2 hours';
+```
+
+```text
+┌────────────────time─┬─plus(time, '30 days')─┬─minus(time, '1 day 2 hours')─┐
+│ 2026-01-01 00:00:00 │   2026-01-31 00:00:00 │          2025-12-30 22:00:00 │
+└─────────────────────┴───────────────────────┴──────────────────────────────┘
+```
+
 <Note>
 The `INTERVAL` syntax or `addDays` function are always preferred. Simple addition or subtraction (syntax like `now() + ...`) doesn't consider time settings. For example, daylight saving time.
 </Note>

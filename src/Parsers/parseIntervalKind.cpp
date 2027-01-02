@@ -1,5 +1,8 @@
 #include <Parsers/parseIntervalKind.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/CommonParsers.h>
+#include <Parsers/ExpressionElementParsers.h>
+#include <Parsers/TokenIterator.h>
 #include <Common/IntervalKind.h>
 
 
@@ -95,6 +98,34 @@ bool parseIntervalKind(IParser::Pos & pos, Expected & expected, IntervalKind & r
     }
 
     return false;
+}
+
+ASTPtr tryParseIntervalString(std::string_view value)
+{
+    Tokens tokens(value.data(), value.data() + value.size());
+    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    Expected expected;
+
+    ASTs intervals;
+    while (pos.isValid())
+    {
+        ASTPtr number;
+        IntervalKind interval_kind;
+        if (!ParserNumber{}.parse(pos, number, expected) || !parseIntervalKind(pos, expected, interval_kind))
+            return nullptr;
+
+        intervals.push_back(makeASTFunction(interval_kind.toNameOfFunctionToIntervalDataType(), std::move(number)));
+    }
+
+    if (intervals.empty())
+        return nullptr;
+
+    if (intervals.size() == 1)
+        return intervals.front();
+
+    auto tuple = makeASTFunction("tuple");
+    tuple->arguments->children = std::move(intervals);
+    return tuple;
 }
 
 bool isIntervalKindKeyword(std::string_view word)

@@ -68,6 +68,7 @@
 #include <Interpreters/FunctionSecretArgumentsFinderActionsDAG.h>
 #include <Interpreters/misc.h>
 #include <Parsers/QueryParameterVisitor.h>
+#include <Parsers/parseIntervalKind.h>
 
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
@@ -1539,6 +1540,40 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                 }
                 else
                     arguments_present = false;
+            }
+        }
+
+        /** Interval written as a string without the `INTERVAL` keyword, as in PostgreSQL: `date_time + '30 days'`.
+          * The same rewrite as in `QueryAnalyzer::resolveFunction`, for expressions that are still analyzed here,
+          * such as `TTL`. The AST of the function is kept as is, so the column name stays as written by the user.
+          */
+        if ((node.name == "plus" || node.name == "minus") && !has_lambda_arguments && arguments_present
+            && argument_types.size() == 2 && node.arguments->children.size() == 2)
+        {
+            for (size_t i = 0; i < 2; ++i)
+            {
+                const auto * literal = node.arguments->children[i]->as<ASTLiteral>();
+                if (!literal || literal->value.getType() != Field::Types::String)
+                    continue;
+
+                if (!isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(removeNullable(removeLowCardinality(argument_types[1 - i]))))
+                    continue;
+
+                auto interval = tryParseIntervalString(literal->value.safeGet<String>());
+                if (!interval)
+                    continue;
+
+                visit(interval, data);
+                auto name_type = getNameAndTypeFromAST(interval, data);
+                if (!name_type)
+                {
+                    arguments_present = false;
+                    break;
+                }
+
+                argument_types[i] = name_type->type;
+                argument_names[i] = name_type->name;
+                break;
             }
         }
 
