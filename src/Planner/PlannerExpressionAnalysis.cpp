@@ -165,6 +165,52 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
     return true;
 }
 
+bool isServerSpecificExpression(
+    const QueryTreeNodePtr & expression, const PlannerContext & planner_context, const NameSet & source_constants, bool only_analyze)
+{
+    std::stack<QueryTreeNodePtr> nodes;
+    nodes.push(expression);
+
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
+    while (!nodes.empty())
+    {
+        const auto node = nodes.top();
+        nodes.pop();
+
+        /// The values of scalar subqueries are sent to all the shards.
+        if (!visited_nodes.insert(node.get()).second || node->getNodeType() == QueryTreeNodeType::QUERY)
+            continue;
+
+        if (const auto * constant_node = node->as<ConstantNode>())
+        {
+            /// A header-only plan describes a query that is sent to another server, with its folded constants as values.
+            if (const auto & source_expression = constant_node->getSourceExpression(); source_expression && !only_analyze)
+                nodes.push(source_expression);
+            continue;
+        }
+
+        if (node->getNodeType() == QueryTreeNodeType::COLUMN)
+        {
+            const auto * identifier = planner_context.getColumnNodeIdentifierOrNull(node);
+            if (identifier && source_constants.contains(*identifier))
+                return true;
+        }
+        else if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->isOrdinaryCall())
+        {
+            /// `__getScalar` is deterministic: its value comes from the initiator.
+            const auto function = function_node->getFunctionOrThrow();
+            if (function->isServerConstant() && !function->isDeterministic())
+                return true;
+        }
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes.push(child);
+    }
+
+    return false;
+}
+
 /// A function of constants only. After aggregation such a key is computed again from the expression.
 bool isFunctionOfConstants(const QueryTreeNodePtr & key)
 {
@@ -850,7 +896,8 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
     const ColumnsWithTypeAndName & join_tree_input_columns,
     const PlannerContextPtr & planner_context,
     const PlannerQueryProcessingInfo & planner_query_processing_info,
-    const NameSet & source_constants)
+    const NameSet & source_constants,
+    bool only_analyze)
 {
     auto & query_node = query_tree->as<QueryNode &>();
 
@@ -1039,6 +1086,23 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
     {
         for (auto & column : project_names_input)
             column.column = nullptr;
+    }
+
+    /// Up to `WithMergeableState` only the first stage computes the projection, and only without aggregation and window functions.
+    /// The initiator creates the other constants again, and a shard can name them differently.
+    if (planner_query_processing_info.isFirstStage()
+        && planner_query_processing_info.getToStage() == QueryProcessingStage::WithMergeableState
+        && !aggregation_analysis_result_optional && !window_analysis_result_optional)
+    {
+        const auto & projection_nodes = query_node.getProjection().getNodes();
+        NameSet server_specific_columns;
+        for (size_t i = 0; i < projection_nodes.size(); ++i)
+            if (isServerSpecificExpression(projection_nodes[i], *planner_context, source_constants, only_analyze))
+                server_specific_columns.insert(projection_analysis_result.projection_column_names[i]);
+
+        for (auto & column : project_names_input)
+            if (server_specific_columns.contains(column.name))
+                column.column = nullptr;
     }
 
     bool has_with_fill = sort_analysis_result_optional.has_value() && sort_analysis_result_optional->has_with_fill;

@@ -221,6 +221,7 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
     const ColumnsWithTypeAndName & join_tree_input_columns,
     const PlannerContextPtr & planner_context,
     const PlannerQueryProcessingInfo & planner_query_processing_info,
-    const NameSet & source_constants = {});
+    const NameSet & source_constants,
+    bool only_analyze);
 
 }
