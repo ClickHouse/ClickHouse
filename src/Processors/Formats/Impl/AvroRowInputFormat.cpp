@@ -1145,6 +1145,7 @@ void AvroDeserializer::Action::deserializeNested(MutableColumns & columns, avro:
         ColumnArray & column_array = assert_cast<ColumnArray &>(*columns[index]);
         arrays_offsets.push_back(&column_array.getOffsets());
         nested_columns.push_back(&column_array.getData());
+        ext.read_columns[index] = true;
     }
 
     size_t total = 0;
@@ -1158,7 +1159,7 @@ void AvroDeserializer::Action::deserializeNested(MutableColumns & columns, avro:
             {
                 if (const auto * deserialize = std::get_if<DeserializeFn>(&field_action))
                 {
-                    ext.read_columns[nested_column_indexes[read_index]] = (*deserialize)(*nested_columns[read_index], decoder);
+                    (*deserialize)(*nested_columns[read_index], decoder);
                     ++read_index;
                 }
                 else
