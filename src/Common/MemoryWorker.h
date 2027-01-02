@@ -123,6 +123,7 @@ struct MemoryWorkerConfig
     bool use_cgroup = true;
     double rss_speculative_reserve_ratio = 0.0;
     double dynamic_hard_limit_ratio = 0.0;
+    uint64_t jemalloc_flush_profile_interval_bytes = 0;
 };
 
 /// Correct MemoryTracker based on external information (e.g. Cgroups or stats.resident from jemalloc)
@@ -191,6 +192,9 @@ private:
 
     std::mutex purge_dirty_pages_mutex;
     std::condition_variable purge_dirty_pages_cv;
+
+    std::mutex flush_jemalloc_profile_mutex;
+    std::condition_variable flush_jemalloc_profile_cv;
 
     bool shutdown = false;
 
@@ -325,6 +329,12 @@ private:
     void setDirtyDecayForAllArenas(size_t decay_ms);
 
     ThreadFromGlobalPool purge_dirty_pages_thread;
+
+    /// Writes a heap profile each time the server's peak memory usage grows by the interval.
+    void flushJemallocProfileThread();
+
+    ThreadFromGlobalPool flush_jemalloc_profile_thread;
+    uint64_t jemalloc_flush_profile_interval_bytes = 0;
 
     /// State machine for dynamic dirty pages decay control
     enum class DecayState : uint8_t

@@ -123,7 +123,6 @@ private:
         /// Randomly sample allocations only smaller or equal to this size
         std::atomic<UInt64> max_allocation_size_bytes = 0;
 
-        UInt64 jemalloc_flush_profile_interval_bytes = 0;
         bool jemalloc_flush_profile_on_memory_exceeded = false;
         UInt64 jemalloc_flush_profile_on_memory_exceeded_interval_s = 0;
 
@@ -311,11 +310,6 @@ public:
     }
 
     void setSampleMinAllocationSize(UInt64 value) { min_allocation_size_bytes.store(value, std::memory_order_relaxed); }
-
-    void setJemallocFlushProfileInterval(UInt64 interval)
-    {
-        jemalloc_flush_profile_interval_bytes = interval;
-    }
 
     void setJemallocFlushProfileOnMemoryExceeded(bool flush)
     {
