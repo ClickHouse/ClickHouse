@@ -226,7 +226,11 @@ void WriteBufferFromHTTPServerResponse::finalizeImpl()
         finishSendHeaders();
     }
 
-    if (!is_http_method_head)
+    const auto status = response.getStatus();
+    const bool has_body = status >= 200
+        && status != Poco::Net::HTTPResponse::HTTP_NO_CONTENT
+        && status != Poco::Net::HTTPResponse::HTTP_NOT_MODIFIED;
+    if (!is_http_method_head && has_body)
     {
         HTTPWriteBuffer::finalizeImpl();
     }
