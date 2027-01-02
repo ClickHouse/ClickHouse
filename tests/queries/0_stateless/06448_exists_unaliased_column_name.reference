@@ -1,0 +1,41 @@
+mv_to	1	1	0
+mv_to	2	1	0
+mv_chained	1	1
+mv_chained	2	1
+mv_own	1	1	1
+mv_own	2	1	2
+mv_shifted	1	6	7	1	0
+mv_shifted	2	6	7	1	0
+mv_literal	1	1	1	0	0
+mv_literal	2	1	1	0	0
+mv_scalar	1	100	1
+mv_scalar	2	100	1
+mv_nested	1	6	1
+mv_nested	2	6	1
+mv_aliased	1	6	2	1
+mv_aliased	2	6	3	1
+mv_folded	1	2	1
+mv_folded	2	3	1
+mv_union	1	6
+mv_union	2	6
+mv_union	11	7
+mv_union	12	7
+mv_cte	1	6
+mv_cte	2	6
+mv_by_value	1	1	5
+mv_by_value	2	77	1
+mv_ephemeral	1	1
+mv_ephemeral	2	1
+mv_to after refresh	3	1	0
+mv_chained after refresh	3	1
+mv_own after refresh	3	1	3
+mv_shifted after refresh	3	6	7	1	0
+rmv_from_src	1	6	1
+rmv_from_src	2	6	1
+rmv_from_src	3	6	1
+mv_dropped	1	6	5	0	9
+mv_dropped_ephemeral	6	5	2
+mv_dropped_named	1	6	9
+mv_dropped_qualified	1	6	9
+mv_dropped_star	1	2	6	9
+mv_dropped_extra	1	6

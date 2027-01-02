@@ -27,6 +27,8 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -55,6 +57,7 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Formats/FormatFactory.h>
@@ -71,6 +74,7 @@
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
@@ -155,6 +159,7 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCOMPATIBLE_COLUMNS;
     extern const int UNKNOWN_TABLE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -571,6 +576,44 @@ static Names columnsStoredBy(const ColumnsDescription & target, const Names & su
 }
 
 
+static bool hasSubquery(const IAST & ast)
+{
+    return ast.as<ASTSubquery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasSubquery(*child); });
+}
+
+
+/// Whether every table has the same columns wherever the two query trees read it. Then the result columns have the same positions.
+/// A tree can miss a table of the other one, for example if a subquery is folded.
+static bool haveSameTableColumns(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+{
+    MapWithMemoryTracking<IQueryTreeNode::Hash, StorageMetadataPtr> tables;
+    bool same_columns = true;
+
+    auto check_table = [&](const QueryTreeNodePtr & node)
+    {
+        StorageMetadataPtr metadata;
+        if (const auto * table_node = node->as<TableNode>())
+        {
+            /// The columns of a temporary table of a CTE are the result columns of its query.
+            if (table_node->isTemporaryTable())
+                return;
+            metadata = table_node->getStorageSnapshot()->metadata;
+        }
+        else if (const auto * table_function_node = node->as<TableFunctionNode>())
+            metadata = table_function_node->getStorageSnapshot()->metadata;
+        else
+            return;
+
+        const auto it = tables.emplace(node->getTreeHash({.compare_aliases = false}), metadata).first;
+        same_columns = same_columns && it->second->getColumns() == metadata->getColumns();
+    };
+
+    traverseQueryTree(lhs, Everything{}, check_table);
+    traverseQueryTree(rhs, Everything{}, check_table);
+    return same_columns;
+}
+
+
 /// For source chunk, execute view query over it.
 template <typename Executor>
 class ExecutingInnerQueryFromViewTransform final : public ExceptionKeepingTransform
@@ -652,6 +695,7 @@ private:
     bool written_columns_recorded = false; // The columns are the same for every block, so they are recorded once.
     bool async_insert = false;
     bool deduplicate_blocks_in_view = false;
+    const bool has_subquery = hasSubquery(*select_query);
 
     struct State
     {
@@ -677,6 +721,48 @@ private:
         written_columns_recorded = true;
     }
 
+    /// Whether the insert loses a column of the result while a column of the view gets no value.
+    bool hasUnmatchedColumns(const Block & header) const
+    {
+        const auto view_columns = view_metadata->getColumns().getInsertable();
+        const size_t matched = std::ranges::count_if(view_columns, [&](const auto & column) { return header.has(column.name); });
+        return matched < header.columns() && matched < view_columns.size();
+    }
+
+    /// The analyzer can name an expression differently when it executes the subqueries: the number in `_subquery_<N>` can change, a folded
+    /// `EXISTS` is named by its value, and `if` with a constant condition by the branch that is taken, if the other one fails.
+    /// This restores the names of the definition. They are matched by position.
+    ColumnsWithTypeAndName restoreDefinitionNames(
+        const Block & header, const InterpreterSelectQueryAnalyzer & execution, InterpreterSelectQueryAnalyzer & definition) const
+    {
+        auto columns = header.getColumnsWithTypeAndName();
+        const auto definition_header = definition.getSampleBlock();
+        const auto definition_names = definition_header->getNames();
+        if (header.getNames() == definition_names)
+            return columns;
+
+        if (columns.size() != definition_names.size() || !haveSameTableColumns(execution.getQueryTree(), definition.getQueryTree()))
+            throw Exception(
+                ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "The columns of a table that materialized view {} reads were changed during the INSERT. Repeat the INSERT, "
+                "or add aliases to the expressions with subqueries in the view",
+                view_id.getNameForLogs());
+
+        const auto target_columns = inner_metadata->getColumns().getInsertable().getNameSet();
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            auto & name = columns[i].name;
+            if (name == definition_names[i])
+                continue;
+
+            /// The target of a view created with `allow_materialized_view_with_bad_select` can have only the executed name.
+            if (target_columns.contains(definition_names[i]) || definition_header->has(name))
+                name = definition_names[i];
+        }
+
+        return columns;
+    }
+
     QueryPipeline process(Block data_block, Chunk::ChunkInfoCollection && chunk_infos)
     {
         /// We create a table with the same name as original table and the same alias columns,
@@ -698,6 +784,7 @@ private:
             local_context->ignoreCallerFiltersForViewSource();
 
         QueryPipelineBuilder pipeline;
+        std::optional<ColumnsWithTypeAndName> restored_columns;
 
         {
             /// Mark this region to avoid counting the `QueryExecutionCounters` metrics several times:
@@ -707,14 +794,31 @@ private:
             InterpreterSelectQueryAnalyzer interpreter(
                 select_query, local_context, SelectQueryOptions().ignoreAccessCheck(), local_context->getViewSource());
             pipeline = interpreter.buildQueryPipeline();
+
+            /// The analysis is the one that `CREATE` does. It executes no subqueries.
+            if (has_subquery && hasUnmatchedColumns(pipeline.getHeader()))
+            {
+                InterpreterSelectQueryAnalyzer definition(
+                    select_query, local_context, SelectQueryOptions().analyze().createView().ignoreAccessCheck(), local_context->getViewSource());
+                restored_columns = restoreDefinitionNames(pipeline.getHeader(), interpreter, definition);
+            }
         }
+
+        pipeline.resize(1);
+        pipeline.dropTotalsAndExtremes();
+
+        if (restored_columns)
+            pipeline.addTransform(std::make_shared<ExpressionTransform>(
+                pipeline.getSharedHeader(),
+                std::make_shared<ExpressionActions>(ActionsDAG::makeConvertingActions(
+                    pipeline.getHeader().getColumnsWithTypeAndName(),
+                    *restored_columns,
+                    ActionsDAG::MatchColumnsMode::Position,
+                    local_context))));
 
         /// Take the result columns of the SELECT before the conversion below replaces the header with the structure
         /// of the target, which adds the DEFAULT columns nobody supplied and drops the columns the target lacks.
         Names written_columns = pipeline.getHeader().getNames();
-
-        pipeline.resize(1);
-        pipeline.dropTotalsAndExtremes();
 
         bool insert_null_as_default = false;
 
