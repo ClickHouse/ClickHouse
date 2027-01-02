@@ -1701,6 +1701,19 @@ Since version 27.1, the setting is disabled by default. Set `compatibility` to a
 arguments.
 )", FEATURE_GATE, \
         {"27.1", true, false, "New setting to reject a non-deterministic function or a subquery in the engine arguments of a new table or database. `compatibility` with an earlier version allows them, as before."}) \
+    DECLARE(Bool, allow_ignored_column_codecs, false, R"(
+Allows a column codec in a table whose engine doesn't apply column codecs, such as `StripeLog`, `File`, `URL` or `S3`.
+The codec has no effect.
+
+The setting applies to `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN` and `MODIFY COLUMN`, and to the structure argument
+of `INSERT INTO FUNCTION`.
+
+A codec that can encrypt, such as `AES_128_GCM_SIV`, is refused regardless of this setting, because the column would be
+stored unencrypted. The `Quantized` codec has its own check, which this setting doesn't change.
+
+Since version 27.1, the setting is disabled by default. Set `compatibility` to an earlier version to allow such codecs.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "New setting to refuse a column codec in a table engine that doesn't apply it. `compatibility` with an earlier version allows such a codec, as before, except an encryption codec."}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
 )", FEATURE_GATE, \

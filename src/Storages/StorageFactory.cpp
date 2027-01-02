@@ -52,6 +52,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_ignored_column_codecs;
     extern const SettingsBool allow_nondeterministic_engine_arguments;
     extern const SettingsBool cloud_mode;
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
@@ -716,7 +717,7 @@ void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, con
 
     if (mode != LoadingStrictnessLevel::RESTORE)
     {
-        checkColumnCodecsAreApplied(engine_name, columns);
+        checkColumnCodecsAreApplied(engine_name, columns, local_context);
         return;
     }
 
@@ -725,29 +726,42 @@ void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, con
     for (const auto & column : columns)
         if (hasEncryptingCodec(column, /*current_default=*/ nullptr, /*may_be_sparse=*/ true))
             encrypted_columns.add(column);
-    checkColumnCodecsAreApplied(engine_name, encrypted_columns);
+    checkColumnCodecsAreApplied(engine_name, encrypted_columns, local_context);
 }
 
 
-void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const
+void StorageFactory::checkColumnCodecsAreApplied(
+    const String & engine_name, const ColumnsDescription & columns, const ContextPtr & context) const
 {
     if (!refusesColumnCodecs(engine_name))
         return;
     for (const auto & column : columns)
+        if (columns.hasPhysical(column.name))
+            checkColumnCodecIsApplied(engine_name, column, context);
+}
+
+
+void StorageFactory::checkColumnCodecIsApplied(
+    const String & engine_name, const ColumnDescription & column, const ContextPtr & context) const
+{
+    if (!refusesColumnCodecs(engine_name))
+        return;
+    /// An ignored encryption codec would leave the column unencrypted, so no setting allows it.
+    if (context->getSettingsRef()[Setting::allow_ignored_column_codecs]
+        && !hasEncryptingCodec(column, /*current_default=*/ nullptr, /*may_be_sparse=*/ true))
+        return;
+    if (column.codec)
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Engine {} doesn't apply column codecs, so column {} cannot have {}. "
+            "Remove the codec, or set allow_ignored_column_codecs = 1 to ignore a codec that doesn't encrypt",
+            engine_name, backQuote(column.name), column.codec->formatForErrorMessage());
+    if (!column.subcolumn_codecs.empty())
     {
-        if (!columns.hasPhysical(column.name))
-            continue;
-        if (column.codec)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                "Engine {} doesn't apply column codecs, so column {} cannot have {}",
-                engine_name, backQuote(column.name), column.codec->formatForErrorMessage());
-        if (!column.subcolumn_codecs.empty())
-        {
-            const auto & [subcolumn_name, codec] = *column.subcolumn_codecs.begin();
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                "Engine {} doesn't apply column codecs, so subcolumn {} cannot have {}",
-                engine_name, backQuote(column.name + "." + subcolumn_name), codec->formatForErrorMessage());
-        }
+        const auto & [subcolumn_name, codec] = *column.subcolumn_codecs.begin();
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Engine {} doesn't apply column codecs, so subcolumn {} cannot have {}. "
+            "Remove the codec, or set allow_ignored_column_codecs = 1 to ignore a codec that doesn't encrypt",
+            engine_name, backQuote(column.name + "." + subcolumn_name), codec->formatForErrorMessage());
     }
 }
 

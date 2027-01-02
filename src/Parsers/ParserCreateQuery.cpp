@@ -2924,6 +2924,8 @@ So does `INSERT INTO FUNCTION` for a codec in the structure of such a table func
 `CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
 Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
 Tables created by earlier versions still load. `RESTORE` accepts them too, except a table with an encryption codec or the `Quantized` codec.
+To allow a codec that the engine doesn't apply, enable [allow_ignored_column_codecs](/reference/settings/session-settings/allow#allow_ignored_column_codecs).
+An encryption codec is refused regardless of the setting. So is the `Quantized` codec in `CREATE TABLE` and `ALTER TABLE`.
 
 ClickHouse supports general purpose codecs and specialized codecs.
 

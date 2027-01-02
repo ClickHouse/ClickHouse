@@ -236,7 +236,7 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
         /// The `structure` argument may declare codecs.
         const auto metadata_snapshot = storage->getInMemoryMetadataPtr(current_context, false);
         StorageFactory::instance().checkColumnCodecsAreApplied(
-            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns());
+            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns(), current_context);
         return storage;
     }
 

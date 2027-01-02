@@ -158,6 +158,7 @@ namespace Setting
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool allow_default_expressions_that_always_fail;
+    extern const SettingsBool allow_ignored_column_codecs;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_subcolumn_codecs;
@@ -1786,6 +1787,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 const bool has_quantized_serialization = hasQuantizedCodec(*column.type);
                 const bool encrypts = std::ranges::any_of(
                     source_default_codecs, [&](const CompressionCodecPtr & codec) { return hasEncryptingCodec(column, codec, source_may_be_sparse); });
+                /// The later check does not know the default codec of the source table.
+                if (encrypts && is_fresh_definition && getContext()->getSettingsRef()[Setting::allow_ignored_column_codecs]
+                    && properties.columns.hasPhysical(column.name))
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                        "Engine {} doesn't apply column codecs, so it would store column {} unencrypted, while its codec in {} can encrypt",
+                        create.storage->engine->name, backQuote(column.name), as_storage->getStorageID().getNameForLogs());
                 if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !encrypts)
                     properties.columns.modify(column.name, [&](ColumnDescription & copied)
                     {

@@ -1,0 +1,11 @@
+id	CODEC(Delta(8), ZSTD(1))
+s	CODEC(ZSTD(1))
+id	CODEC(Delta(8), ZSTD(1))
+s	CODEC(ZSTD(1))
+s2	CODEC(ZSTD(1))
+Nullable(Decimal(18, 2))	CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1)))
+Nullable(Decimal(22, 2))	CODEC(ZSTD(1))
+d	Decimal(9, 2)	
+e	Decimal(20, 2)	CODEC(ZSTD(1))
+f	Decimal(20, 2)	
+id	UInt32	

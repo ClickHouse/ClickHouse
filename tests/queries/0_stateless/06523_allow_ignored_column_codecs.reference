@@ -1,0 +1,14 @@
+1	a
+1
+2
+3
+inner table of t_mv	k	CODEC(ZSTD(1))
+t_compatibility	k	CODEC(ZSTD(1))
+t_file	k	CODEC(ZSTD(1))
+t_function	k	CODEC(ZSTD(1))
+t_mv	k	CODEC(ZSTD(1))
+t_s3	k	CODEC(ZSTD(1))
+t_stripelog	d	CODEC(Default)
+t_stripelog	k	CODEC(Delta(8), ZSTD(1))
+t_url	k	CODEC(ZSTD(1))
+0

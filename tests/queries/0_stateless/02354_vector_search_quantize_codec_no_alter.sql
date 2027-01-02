@@ -35,3 +35,10 @@ CREATE TABLE quantize_alter (id UInt32, vec Array(Float32)) ENGINE = MergeTree O
 ALTER TABLE quantize_alter MODIFY COLUMN vec Array(Float32) CODEC(Quantized('rabitq', 64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE quantize_alter ADD COLUMN vec2 Array(Float32) CODEC(Quantized('rabitq', 64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE quantize_alter;
+
+-- A rejected ALTER leaves the column as it was: the table still accepts vectors of any length.
+CREATE TABLE quantize_alter (id UInt32, vec Array(Float32)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE quantize_alter MODIFY COLUMN vec CODEC(Quantized('int8', 8)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+INSERT INTO quantize_alter VALUES (1, [1, 2, 3, 4]);
+SELECT 'refused_alter', id, vec FROM quantize_alter;
+DROP TABLE quantize_alter;
