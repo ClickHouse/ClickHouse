@@ -1,0 +1,43 @@
+t_compact	1	['Compact']	['s3_no_cache']
+t_five	5	['Wide']	['s3_no_cache']
+t_idx	1	['Wide']	['s3_no_cache']
+t_one	1	['Wide']	['s3_no_cache']
+t_two	2	['Wide']	['s3_no_cache']
+t_upd	1	['Wide']	['s3_no_cache']
+one part, 2 threads: by bytes
+1024	1	1
+3072	1	1
+one part, 4 threads: by bytes
+384	2	1
+768	1	1
+2560	1	1
+a PREWHERE that reads the column: by bytes
+1024	1	1
+3072	1	1
+two parts: by bytes
+960	1	1
+1088	1	1
+2048	1	1
+a skip index read with the data: by marks
+2048	2	1
+two stages: by marks
+1024	2	1
+a row policy and a PREWHERE that read the column: two stages, by marks
+2048	2	1
+two columns: by marks
+2048	2	1
+a patch part: by marks
+2048	2	1
+more than 4 parts: by marks
+512	4	1
+2048	1	1
+a compact part: by marks
+2048	2	1
+without the ReaderExecutor: by marks
+2048	2	1
+2048	2	1
+results
+1
+1
+1
+4096	1
