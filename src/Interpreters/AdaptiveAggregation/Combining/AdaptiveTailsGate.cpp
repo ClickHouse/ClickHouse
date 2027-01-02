@@ -18,10 +18,8 @@ void AdaptiveTailsGate::watchClosedBatch(const UInt64 * hashes, size_t records, 
 {
     chassert(!open);
 
-    /// One record in `partitionsPerBucket` goes to a watched partition, and the first record of each watched
-    /// partition has none to compare with, so this many records give about `watch_window` comparisons.
-    const size_t window_records = (watch_window + watched_hashes.size()) * layout.partitionsPerBucket();
-    const size_t begin = records - std::min(records, window_records);
+    const size_t begin = records - std::min(records, watchRecords());
+
     /// The records before `begin` go unseen, so the comparisons start anew. A batch that is watched from its
     /// first record continues them when its records compare with those of the batch before it: that record
     /// follows the last record of that batch.

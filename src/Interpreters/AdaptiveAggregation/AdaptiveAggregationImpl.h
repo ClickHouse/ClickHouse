@@ -5,9 +5,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
+#include <base/defines.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <Columns/IColumn.h>
 #include <Common/AlignedBuffer.h>
@@ -27,6 +29,7 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptivePartitionTails.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowArguments.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveSharedCombiner.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKAvg.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKNullKey.h>
@@ -55,9 +58,6 @@ constexpr size_t adaptive_learning_slicing_row_multiple = 16;
 constexpr size_t adaptive_bypass_sample_rows = 65'536;
 /// Probing the frozen table pays off only while at least one row in this many hits it.
 constexpr size_t adaptive_bypass_hit_rate_inverse = 4;
-
-/// Relearning and thawing sample the same keys so that one pass over the hashes feeds both estimates.
-constexpr UInt64 adaptive_key_sample_mask = 0xFF;
 
 /// Lookahead of the append-position prefetch into the producer's partitions (see `appendDelayedRecords`).
 constexpr size_t adaptive_append_prefetch_distance = 8;
@@ -144,11 +144,11 @@ constexpr size_t adaptive_parallel_merge_max_work = 1'000'000;
 ///
 /// Each thread decides on its own stream: its baseline table would absorb only the repeats it sees itself,
 /// and a key that every thread stages once costs no more than the one cell per thread the baseline would
-/// keep. The repeat factor is estimated from a sparse sample of distinct staged hashes and the exact number
-/// of staged records. For several producers, the repeats weigh only while the staged records are at least a
-/// share of the rows the frozen table saw (`adaptive_thaw_staged_share_inverse`): a table that absorbs nearly
-/// every row in place loses little to a sliver of repeated misses, and its thaw would give up the frozen
-/// table's merge; a lone producer has no such merge on its ordinary path.
+/// keep. Estimate distinct keys from a sample of misses after local combining, including those absorbed
+/// by the shared table. Repeats that still need staging must cover the state cost at least once. For
+/// several producers, misses must also account for at least one row in `adaptive_thaw_miss_share_inverse`.
+/// A table that absorbs nearly every row in place loses little to a few repeated misses, and a thaw
+/// would give up the frozen table's merge. A lone producer has no such merge on its ordinary path.
 ///
 /// The weighting separates the shapes by how much a repeat costs. With an accurate cardinality estimate,
 /// a near-unique stream has repeat ~ 1 and wasted bytes ~ 0 regardless of the records' size. A stream of
@@ -179,7 +179,7 @@ constexpr size_t adaptive_parallel_merge_max_work = 1'000'000;
 constexpr size_t adaptive_thaw_min_staged_records = 65'536;
 constexpr size_t adaptive_thaw_state_cost_multiplier = 4;
 constexpr size_t adaptive_thaw_lone_producer_state_cost_multiplier = 1;
-constexpr size_t adaptive_thaw_staged_share_inverse = 4;
+constexpr size_t adaptive_thaw_miss_share_inverse = 4;
 
 /// The thaw weighs every staged record at its bytes plus this fixed cost, for the lookup of its group that the merge
 /// pays per record, where an ordinary table updates the state in place. Its value is the cost per record that the
@@ -240,6 +240,9 @@ struct AdaptiveAggregationSession
 
     /// The number of producers: the pipeline's aggregation streams.
     const size_t producers;
+
+    /// Only aggregations that can discard redundant records may share a table.
+    std::optional<AdaptiveSharedCombiner> combiner;
 
     /// Every producer uses the layout chosen for the pipeline's aggregation streams.
     const AdaptivePartitionLayout layout;
@@ -437,11 +440,13 @@ struct AdaptiveAggregationProducer
             Relearn
         };
 
-        FrozenState(size_t learning_rows_, size_t used_arena_bytes_at_freeze_, size_t memory_usage_at_freeze_)
+        FrozenState(size_t learning_rows_, size_t used_arena_bytes_at_freeze_, size_t memory_usage_at_freeze_, bool may_thaw)
             : learning_rows(learning_rows_)
             , used_arena_bytes_at_freeze(used_arena_bytes_at_freeze_)
             , memory_usage_at_freeze(memory_usage_at_freeze_)
         {
+            if (may_thaw)
+                thaw_sample.emplace();
         }
 
         size_t learning_rows;
@@ -523,37 +528,37 @@ struct AdaptiveAggregationProducer
         size_t staged_records = 0;
         size_t staged_bytes = 0;
 
+        /// Records that survived local combining but were absorbed by the shared table.
+        size_t shared_hits = 0;
+        [[nodiscard]] size_t missesBeforeSharing() const { return staged_records + shared_hits; }
+
         /// The staged records at which a lone `count()` under the top-K pruning weighs the pruning again (see
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
         size_t next_pruning_check = 0;
 
-        [[nodiscard]] size_t getEstimatedStagedKeyCount() const { return estimatedKeys(distinct_sampled_hashes); }
-
-        /// Sampled hashes share their low bits (the sample mask) and may be 32-bit, so they are mixed before
-        /// the sketch.
-        void addSampledHash(UInt64 hash, bool may_thaw)
+        /// Samples the keys an ordinary local table would retain, including hits in the shared table.
+        struct ThawSample
         {
-            const auto mixed = intHash64(hash);
-            if (may_thaw)
-                distinct_sampled_hashes.insert(mixed);
-            if (bypass_window)
-                bypass_window->sampled_hashes.insert(mixed);
-        }
+            void add(UInt64 hash, UInt32 row);
 
-        [[nodiscard]] UInt128 estimatedStateGrowth(size_t bytes_per_distinct_input) const
-        {
-            if (!distinct_sampled_inputs)
-                return 0;
-            return static_cast<UInt128>(bytes_per_distinct_input) * distinct_sampled_inputs->size() * (adaptive_key_sample_mask + 1);
-        }
+            [[nodiscard]] size_t estimatedKeyCount() const { return estimatedKeys(keys); }
 
-        /// Adds the hash of a sampled group key together with its aggregate argument tuple.
-        void addSampledInputHash(UInt64 hash)
-        {
-            if (!distinct_sampled_inputs)
-                distinct_sampled_inputs = std::make_unique<KeySample>();
-            distinct_sampled_inputs->insert(hash);
-        }
+            [[nodiscard]] UInt128 estimatedStateGrowth(size_t bytes_per_distinct_input) const
+            {
+                if (!inputs)
+                    return 0;
+                return static_cast<UInt128>(bytes_per_distinct_input) * inputs->size() * AdaptiveMissBatch::key_sample_rate;
+            }
+
+            /// Borrows the growing aggregate's arguments from the current block's instructions.
+            std::span<const IColumn * const> arguments;
+
+        private:
+            KeySample keys;
+            std::unique_ptr<KeySample> inputs;
+        };
+
+        std::optional<ThawSample> thaw_sample;
 
     private:
         size_t sampled_hits = 0;
@@ -564,14 +569,8 @@ struct AdaptiveAggregationProducer
         [[nodiscard]] static size_t estimatedKeys(const KeySample & sample)
         {
             /// A small set of keys can miss the sample entirely. Count an empty sample as one key.
-            return std::max<size_t>(sample.size(), 1) * (adaptive_key_sample_mask + 1);
+            return std::max<size_t>(sample.size(), 1) * AdaptiveMissBatch::key_sample_rate;
         }
-
-        KeySample distinct_sampled_hashes;
-
-        /// Distinct argument tuples of the sampled keys estimate the payload a growing set state would retain.
-        /// The sketch stays bounded even when a sampled key has arbitrarily many distinct arguments.
-        std::unique_ptr<KeySample> distinct_sampled_inputs;
     };
 
     /// Terminal: the thread aggregates exactly as with the feature off, except that its table goes to disk
@@ -597,15 +596,28 @@ struct AdaptiveAggregationProducer
 
     /// Starts a frozen phase. The tails of an earlier phase go, so a record of this phase replaces only
     /// records whose bytes this phase's thaw evidence counted.
-    void freeze(size_t used_arena_bytes_at_freeze, size_t memory_usage_at_freeze)
+    void freeze(size_t used_arena_bytes_at_freeze, size_t memory_usage_at_freeze, bool may_thaw)
     {
         const size_t learning_rows = std::get<LearningState>(phase).rows;
-        phase.emplace<FrozenState>(learning_rows, used_arena_bytes_at_freeze, memory_usage_at_freeze);
+        phase.emplace<FrozenState>(learning_rows, used_arena_bytes_at_freeze, memory_usage_at_freeze, may_thaw);
         tails.reset();
     }
 
     /// Decides what to do on the next block after all misses of this frozen block have been staged.
     void finishFrozenBlock(const AggregatedDataVariants & table, bool can_relearn);
+
+    /// A shared hit never reaches `accountStagedBatch`. The thaw sample and the group limit still
+    /// need its key and sample it by different hashes. Only staged records can trigger relearning.
+    void ALWAYS_INLINE observeSharedHit(UInt64 hash, UInt32 row)
+    {
+        if (AdaptiveMissBatch::isSampledHash(hash)) [[unlikely]]
+            sampleSharedHit(hash, row);
+        if (distinct_key_counter)
+            distinct_key_counter->add(hash);
+    }
+
+    /// Counts shared hits once per batch to avoid accessing the frozen phase on every hit.
+    void accountSharedBatch(size_t saved, size_t local_repeats);
 
     void learnAgain() { phase = LearningState{}; }
     void standDown() { phase = BaselineState{}; }
@@ -615,9 +627,9 @@ struct AdaptiveAggregationProducer
     /// The number of the producer among the producers of the session, from 0.
     const size_t index;
 
-    /// The keys of the thread under a throw-mode `max_rows_to_group_by`, from its start: the keys that its
-    /// tables insert and those that it stages (see `Aggregator::checkEstimatedGroupLimit`). A thawed producer
-    /// drops the counter once its table holds nearly all of them (see `Aggregator::advanceAdaptiveProducer`).
+    /// Under a throw-mode `max_rows_to_group_by`, counts the keys the thread inserts, stages or shares
+    /// from its start (see `Aggregator::checkEstimatedGroupLimit`). A thawed producer drops the counter
+    /// once its table holds nearly all of them (see `Aggregator::advanceAdaptiveProducer`).
     std::unique_ptr<AdaptiveDistinctKeyCounter> distinct_key_counter;
 
     /// Keep the keys and states in their original arenas until a spill or the bucket merge.
@@ -659,6 +671,12 @@ struct AdaptiveAggregationProducer
 
     /// The current block's misses.
     AdaptiveMissBatch misses;
+
+    /// Writes fixed-width key and count records. Open tails that track records supply one position
+    /// per descriptor. The writer fills it with the address of the last record of that descriptor.
+    template <typename Key, bool with_count>
+    AdaptiveStagedBytes appendFixedKeyRecords(const StagedFixedKeyRecord<Key, with_count> & format, char ** positions);
+
     /// The ranks of the current block's rows in each ordering column of the aggregation's row selection,
     /// filled as far as the kernel asks for them (see `AdaptiveRowSelectionRanks`).
     std::array<AdaptiveRowSelectionRanks, adaptive_max_ordering_groups> ordering_ranks;
@@ -673,15 +691,18 @@ struct AdaptiveAggregationProducer
     std::unique_ptr<IAdaptivePartitionTails> tails;
 
     /// The tails, typed by `RecordKey`, the record key of the aggregation, which the first call of a frozen
-    /// phase creates. `compares_arguments` tells that a miss combines only into a record whose rows it
-    /// repeats in `row_arguments`, and `ordering_groups` is the number of ordering groups of the row selection
-    /// (see `AdaptivePartitionTails`). The caller guarantees that the producer is frozen.
+    /// phase creates. A fixed-width key alone needs no record positions. The row selection determines
+    /// which arguments and ranks the tails compare. The caller guarantees that the producer is frozen.
     template <typename RecordKey>
-    AdaptivePartitionTails<RecordKey> & getOrCreateTails(bool compares_arguments, size_t ordering_groups)
+    AdaptivePartitionTails<RecordKey> & getOrCreateTails(bool key_only, const AdaptiveRowSelection * selection)
     {
         if (!tails)
             tails = std::make_unique<AdaptivePartitionTails<RecordKey>>(
-                session->layout, *partitions, compares_arguments ? &row_arguments : nullptr, ordering_groups);
+                session->layout,
+                *partitions,
+                key_only,
+                selection && selection->compares() ? &row_arguments : nullptr,
+                selection ? selection->ordering_groups.size() : 0);
         return assert_cast<AdaptivePartitionTails<RecordKey> &>(*tails);
     }
 
@@ -703,6 +724,9 @@ struct AdaptiveAggregationProducer
 
     AdaptiveTopKBins top_k_bins;
     BucketTopK::Scratch top_k_scratch;
+
+private:
+    void sampleSharedHit(UInt64 hash, UInt32 row);
 };
 
 }

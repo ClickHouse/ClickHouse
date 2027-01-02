@@ -214,6 +214,14 @@ Int64 orderedImageAt(TypeIndex type, const IColumn & column, size_t row)
     return image;
 }
 
+Int64 AdaptiveRowSelectionRanks::rankAt(size_t row) const
+{
+    const Int64 complement = ordering->largest ? 0 : -1;
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(column))
+        return orderedImageAt(ordering->type, sparse->getValuesColumn(), sparse->getValueIndex(row)) ^ complement;
+    return orderedImageAt(ordering->type, *column, row) ^ complement;
+}
+
 void AdaptiveRowSelectionRanks::rankChunk(size_t chunk)
 {
     if (ranked_chunks.empty())

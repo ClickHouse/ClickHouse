@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <utility>
+
 #include <Core/BaseSettings.h>
 #include <Core/Block.h>
 #include <Core/QueryPlanProtocolDefines.h>
@@ -16,6 +18,7 @@ namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows_across_threads;
 }
 }
 
@@ -36,11 +39,15 @@ constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 constexpr UInt64 pre_combine_rows_version
     = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS - 1;
 
-QueryPlanSerializationSettings serializeAggregatingStep(
-    bool enable_adaptive_aggregator, UInt64 version, bool disable_thaw = false, bool combine_rows = false)
+QueryPlanSerializationSettings serializeAggregatingStep(UInt64 version, AggregationSettings aggregation_settings)
 {
     auto type = make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
+    aggregation_settings.max_block_size = 65536;
+    aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization = 0.5f;
+    aggregation_settings.adaptive_aggregator_freeze_threshold = 4096;
+    aggregation_settings.adaptive_aggregator_freeze_threshold_bytes = 4096;
+    aggregation_settings.max_threads = 1;
 
     AggregatingStep step(
         AggregationDescription(
@@ -50,16 +57,7 @@ QueryPlanSerializationSettings serializeAggregatingStep(
             /*grouping_sets=*/{},
             {.final = true, .only_merge = true},
             {}),
-        AggregationSettings{
-            .max_block_size = 65536,
-            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
-            .enable_adaptive_aggregator = enable_adaptive_aggregator,
-            .adaptive_aggregator_freeze_threshold = 4096,
-            .adaptive_aggregator_freeze_threshold_bytes = 4096,
-            .adaptive_aggregator_disable_thaw = disable_thaw,
-            .adaptive_aggregator_combine_rows = combine_rows,
-            .max_threads = 1,
-        },
+        std::move(aggregation_settings),
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
@@ -75,12 +73,14 @@ QueryPlanSerializationSettings serializeAggregatingStep(
     return settings;
 }
 
-/// The names as they appear in the settings stream written by `QueryPlanSerializationSettings::write`.
+/// Include the length so that a setting name cannot match a prefix of another name.
 bool wireCarries(const QueryPlanSerializationSettings & settings, std::string_view name)
 {
     WriteBufferFromOwnString out;
     settings.write(out);
-    return out.str().contains(name);
+    WriteBufferFromOwnString encoded_name;
+    BaseSettingsHelpers::writeString(name, encoded_name);
+    return out.str().contains(encoded_name.str());
 }
 
 }
@@ -91,7 +91,7 @@ TEST(AdaptiveAggregatorPlanSetting, CarriedTowardsAPeerThatKnowsTheNames)
     /// initiator's decision - including an admission that turned it off - reaches the remote aggregation.
     for (bool enabled : {false, true})
     {
-        const auto settings = serializeAggregatingStep(enabled, current_version);
+        const auto settings = serializeAggregatingStep(current_version, {.enable_adaptive_aggregator = enabled});
         EXPECT_TRUE(wireCarries(settings, "enable_adaptive_aggregator")) << "enabled = " << enabled;
         EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_freeze_threshold")) << "enabled = " << enabled;
         EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_freeze_threshold_bytes")) << "enabled = " << enabled;
@@ -104,7 +104,8 @@ TEST(AdaptiveAggregatorPlanSetting, DisableThawCarriedTowardsAPeerThatKnowsTheNa
     /// aggregation as it was set.
     for (bool disable_thaw : {false, true})
     {
-        const auto settings = serializeAggregatingStep(/*enable_adaptive_aggregator=*/true, current_version, disable_thaw);
+        const auto settings = serializeAggregatingStep(
+            current_version, {.enable_adaptive_aggregator = true, .adaptive_aggregator_disable_thaw = disable_thaw});
         EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_disable_thaw")) << "disable_thaw = " << disable_thaw;
         EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw], disable_thaw);
     }
@@ -117,8 +118,7 @@ TEST(AdaptiveAggregatorPlanSetting, CombineRowsCarriedTowardsAPeerThatKnowsTheNa
     for (bool keep : {false, true})
     {
         const auto settings = serializeAggregatingStep(
-            /*enable_adaptive_aggregator=*/true, current_version, /*disable_thaw=*/false,
-            /*combine_rows=*/keep);
+            current_version, {.enable_adaptive_aggregator = true, .adaptive_aggregator_combine_rows = keep});
         EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_combine_rows")) << "keep = " << keep;
         EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows], keep);
     }
@@ -131,10 +131,30 @@ TEST(AdaptiveAggregatorPlanSetting, CombineRowsNotCarriedTowardsAPeerThatPredate
     for (bool keep : {false, true})
     {
         const auto settings = serializeAggregatingStep(
-            /*enable_adaptive_aggregator=*/true, pre_combine_rows_version, /*disable_thaw=*/false,
-            /*combine_rows=*/keep);
+            pre_combine_rows_version, {.enable_adaptive_aggregator = true, .adaptive_aggregator_combine_rows = keep});
         EXPECT_FALSE(wireCarries(settings, "adaptive_aggregator_combine_rows")) << "keep = " << keep;
         EXPECT_TRUE(wireCarries(settings, "enable_adaptive_aggregator")) << "keep = " << keep;
+    }
+}
+
+TEST(AdaptiveAggregatorPlanSetting, CombineRowsAcrossThreads)
+{
+    constexpr auto first_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS_ACROSS_THREADS;
+    for (bool share : {false, true})
+    {
+        const AggregationSettings input{
+            .enable_adaptive_aggregator = true,
+            .adaptive_aggregator_combine_rows = !share,
+            .adaptive_aggregator_combine_rows_across_threads = share,
+        };
+        const auto settings = serializeAggregatingStep(current_version, input);
+        EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_combine_rows_across_threads"));
+        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows_across_threads], share);
+        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows], !share);
+
+        const auto older = serializeAggregatingStep(first_version - 1, input);
+        EXPECT_FALSE(wireCarries(older, "adaptive_aggregator_combine_rows_across_threads"));
+        EXPECT_FALSE(older[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows_across_threads]);
     }
 }
 

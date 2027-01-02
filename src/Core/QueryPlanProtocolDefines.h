@@ -140,6 +140,11 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG
 /// name is an alias of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
 /// Gates writing it in `AggregatingStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+
+/// First query-plan serialization version that carries `adaptive_aggregator_combine_rows_across_threads`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS_ACROSS_THREADS
+    = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+
 /// First query-plan serialization version that writes version 2 of `Aggregating` and version 1 of `MergingAggregated`.
 /// They carry the aggregation hash version (`AggregationHashVersion`) and the choice of the aggregation methods in their
 /// bytes, and do not read them from the plan settings. `AggregationHashVersion::NullableKeysAndPackedString` lets the

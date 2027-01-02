@@ -1,0 +1,27 @@
+<test>
+    <!-- A user appears once per round of events. Each block has different users and a user's
+         latest event can be in any input stream. -->
+    <create_query>
+        CREATE TABLE shared_events (user_id UInt64, event_id UInt64, event_time Int64) ENGINE = Memory AS
+        SELECT (number % 400000) * 1000003, number, toInt64(intHash64(number))
+        FROM numbers(100000000)
+        SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 65536,
+            min_insert_block_size_rows = 65536, min_insert_block_size_bytes = 0
+    </create_query>
+
+    <query>SELECT user_id, argMax(event_id, event_time), max(event_time) FROM shared_events GROUP BY user_id FORMAT Null</query>
+    <query>SELECT user_id, any(event_id % 400000) FROM shared_events GROUP BY user_id FORMAT Null</query>
+    <query>SELECT user_id % 65536 AS bucket FROM shared_events GROUP BY bucket FORMAT Null</query>
+
+    <!-- Three quarters of the bitmap are occupied. Each key appears at most once per block. -->
+    <query>SELECT toUInt32(number % 196608) AS id FROM numbers_mt(67108864) GROUP BY id FORMAT Null</query>
+
+    <!-- Four out of five events belong to returning users. Every other user appears only once. -->
+    <query>
+        SELECT toUInt32(if(intHash32(number) &lt; 3435973836, number % 65536, number + 1048576)) AS id,
+            argMax(toUInt256(number), intHash64(number)), min(intHash64(number))
+        FROM numbers_mt(67108864) GROUP BY id FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS shared_events</drop_query>
+</test>

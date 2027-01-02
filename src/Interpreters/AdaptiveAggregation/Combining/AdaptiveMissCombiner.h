@@ -33,10 +33,10 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// The records that a frozen kernel stages (see `AdaptiveMissCombine`).
+/// How a frozen kernel combines the records it stages (see `AdaptiveMissCombine`).
 enum class AdaptiveMissRecords : UInt8
 {
-    /// Key-only records, of an aggregation without aggregate functions.
+    /// A key match suffices, either because there are no aggregates or because any row serves.
     keys,
     /// Count records, of a lone `count`.
     counts,
@@ -64,7 +64,7 @@ struct AdaptiveMissCombine
         return {.records = AdaptiveMissRecords::rows, .ordering = ordering_, .compares = compared};
     }
 
-    /// Whether the records are those of a row selection, which may carry the number of rows they stand for.
+    /// Whether combining needs the row selection to compare, order or count rows.
     [[nodiscard]] constexpr bool selectsRows() const { return records == AdaptiveMissRecords::rows; }
 
     /// Whether the records keep the best rows of ordering groups, by the ranks of the rows.
@@ -88,6 +88,10 @@ decltype(auto) ALWAYS_INLINE withRowSelectionCombine(const AdaptiveRowSelection 
     switch (selection.ordering_groups.size())
     {
         case 0:
+            /// When every aggregate accepts any row, the first miss supplies its arguments.
+            /// Later misses of the same key need no access to that record.
+            if (!selection.compares() && !selection.countsRows())
+                return callback.template operator()<AdaptiveMissCombine::keys()>();
             return with_ordering.template operator()<AdaptiveMissOrdering::none>();
         case 1:
             return with_ordering.template operator()<AdaptiveMissOrdering::one>();
@@ -355,11 +359,16 @@ public:
         }
         const size_t partition = layout.partitionOf(hash);
         bool pending = true;
-        if (Tail * tail = tails.find(partition, hash, key, !keep_key_bytes))
+        if (tails.matches(partition, hash, key, !keep_key_bytes))
         {
-            pending = tails.isPending(partition);
-            if (stage(*tail, partition, pending, row, hash, key, rows))
+            if constexpr (kind.records == AdaptiveMissRecords::keys)
                 ++tail_hits;
+            else
+            {
+                pending = tails.isPending(partition);
+                if (stage(tails.at(partition), partition, pending, row, hash, key, rows))
+                    ++tail_hits;
+            }
         }
         else
             start(partition, row, hash, key, rows);
@@ -403,14 +412,12 @@ private:
     /// Whether the miss of `key` with `hash` repeats the previous miss, which `remember` kept.
     [[nodiscard]] bool ALWAYS_INLINE repeatsPrevious(UInt64 hash, const RecordKey & key) const
     {
-        if constexpr (kind.records == AdaptiveMissRecords::counts)
-        {
-            if (!previous_count)
-                return false;
-        }
-        else if (!previous_tail)
-            return false;
-        return hasPreviousKey(hash, key);
+        if constexpr (kind.records == AdaptiveMissRecords::keys)
+            return has_previous_key && hasPreviousKey(hash, key);
+        else if constexpr (kind.records == AdaptiveMissRecords::counts)
+            return previous_count && hasPreviousKey(hash, key);
+        else
+            return previous_tail && hasPreviousKey(hash, key);
     }
 
     /// Keeps the miss of `key` with `hash`, whose tail is that of `partition`, as the previous miss. A count
@@ -419,7 +426,9 @@ private:
     void ALWAYS_INLINE remember(size_t partition, bool pending, UInt64 hash, const RecordKey & key)
     {
         rememberKey(hash, key);
-        if constexpr (kind.records == AdaptiveMissRecords::counts)
+        if constexpr (kind.records == AdaptiveMissRecords::keys)
+            has_previous_key = true;
+        else if constexpr (kind.records == AdaptiveMissRecords::counts)
             previous_count = pending ? &misses.multiplicityOf(tails.at(partition).descriptor) : nullptr;
         else
         {
@@ -447,9 +456,7 @@ private:
     bool ALWAYS_INLINE combine(
         Tail & tail, size_t partition, bool & pending, UInt32 row, UInt64 hash, const RecordKey & key, UInt32 rows)
     {
-        if constexpr (kind.records == AdaptiveMissRecords::keys)
-            return true;
-        else if constexpr (kind.records == AdaptiveMissRecords::counts)
+        if constexpr (kind.records == AdaptiveMissRecords::counts)
             return addRows(tail, pending, hash, rows);
         else
         {
@@ -536,7 +543,7 @@ private:
             misses.template addCount<RecordKey>(row, hash, key, rows, keep_key_bytes);
         else
             misses.template add<RecordKey>(row, hash, key, keep_key_bytes);
-        tails.setPending(partition, descriptor, hash, key);
+        tails.template setLast<kind.records == AdaptiveMissRecords::keys>(partition, descriptor, hash, key);
         if constexpr (kind.orders())
         {
             Int64 * tail_ranks = tails.ranksOf(partition);
@@ -553,11 +560,9 @@ private:
     size_t tail_hits = 0;
     AdaptiveTailLookups reported;
 
-    /// The tail of the previous miss, which `remember` keeps for a kernel whose key views outlive their row:
-    /// a count kernel keeps the multiplicity of the tail while the tail is pending, the other kernels the
-    /// tail itself, with its partition and whether it is pending. No batch is staged between two misses of
-    /// such a kernel, so the state stays as the previous miss left it. Null pointers mean that no previous
-    /// miss is kept.
+    /// A repeat needs just the previous key, the multiplicity of a pending count, or the tail of
+    /// a row selection. A kernel whose key views expire after each row keeps none of these.
+    bool has_previous_key = false;
     UInt32 * previous_count = nullptr;
     Tail * previous_tail = nullptr;
     size_t previous_partition = 0;

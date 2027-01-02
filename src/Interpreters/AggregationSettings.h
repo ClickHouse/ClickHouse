@@ -104,6 +104,7 @@ struct AggregationSettings
     /// Whether a frozen producer combines the misses of a key into one record when every aggregate
     /// depends on only some rows of its group (see `AdaptiveRowSelection`).
     bool adaptive_aggregator_combine_rows = false;
+    bool adaptive_aggregator_combine_rows_across_threads = false;
 
     bool use_aggregation_memory_tracker = true;
 

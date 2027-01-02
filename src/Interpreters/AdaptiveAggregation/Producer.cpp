@@ -6,6 +6,7 @@
 #include <bit>
 #include <functional>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -106,12 +107,11 @@ namespace
         return runs <= sample_windows * adaptive_max_key_runs_to_continue;
     }
 
-    /// Whether a block of a lone `count` with `State` may be staged run by run (see `stageBypassedKeyRuns`):
-    /// a single number key of 4 or 8 bytes, which the state reads in place from the column as the record's
-    /// key, on a little-endian target (see `runEndsInWindow`). The key data of the state of a `Nullable`
-    /// key ignores the null map, so it cannot identify runs.
+    /// The run detector and the shared combiner can read a single 4- or 8-byte numeric key in
+    /// place on little-endian targets (see `runEndsInWindow`). For a `Nullable` key the data
+    /// alone cannot identify equal keys because it omits the null map.
     template <typename RecordKey, typename LocalMethod, typename State>
-    constexpr bool adaptive_stages_key_runs = std::endian::native == std::endian::little
+    constexpr bool adaptive_reads_keys_in_place = std::endian::native == std::endian::little
         && (std::is_same_v<RecordKey, UInt32> || std::is_same_v<RecordKey, UInt64>) && !keeps_null_key_slot<LocalMethod>
         && requires(const State & state) { requires std::is_same_v<std::remove_cvref_t<decltype(*state.getKeyData())>, RecordKey>; };
 
@@ -211,7 +211,7 @@ namespace
     void stageBypassedCounts(
         LocalMethod & local_method, State & find_state, Arena & scratch_pool, AdaptiveMissBatch & misses, size_t begin, size_t end)
     {
-        if constexpr (adaptive_stages_key_runs<RecordKey, LocalMethod, State>)
+        if constexpr (adaptive_reads_keys_in_place<RecordKey, LocalMethod, State>)
         {
             if (adaptiveRangeHasKeyRuns(find_state.getKeyData(), begin, end))
             {
@@ -221,7 +221,6 @@ namespace
         }
         stageBypassedRows<AdaptiveMissCombine::counts(), RecordKey>(local_method, find_state, scratch_pool, misses, begin, end);
     }
-
 }
 
 void Aggregator::executeFrozen(
@@ -235,8 +234,14 @@ void Aggregator::executeFrozen(
     bool all_keys_are_const,
     MemoryTracker * local_memory_tracker) const
 {
-    /// The rows of the block are the base of the thaw's staged share (see `adaptiveStagingRepeats`).
-    std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += row_end - row_begin;
+    auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+    frozen.rows += row_end - row_begin;
+    if (adaptive_state_bytes_per_distinct_input && frozen.thaw_sample)
+    {
+        const size_t index = adaptive_distinct_input_aggregate;
+        chassert(index < aggregates_positions.size());
+        frozen.thaw_sample->arguments = {aggregate_instructions[index].arguments, aggregates_positions[index].size()};
+    }
 
     if (tryStageFrozenBlockDirectly(columns, row_begin, row_end, result, key_columns, aggregate_instructions, adaptive, all_keys_are_const))
         return;
@@ -279,7 +284,7 @@ void Aggregator::executeFrozenCountOfGroups(
 {
     chassert(is_simple_count);
 
-    /// The rows of the block, not its groups, are the base of the thaw's staged share, as in `executeFrozen`.
+    /// The thaw decision weighs misses against input rows even when the kernel probes whole groups.
     std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += groups.group_of_row.size();
 
     PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
@@ -369,7 +374,7 @@ void NO_INLINE Aggregator::executeFrozenCountOfGroupsImpl(
         /// while a group looks the tail of its partition up once, however many rows it has, so the gate of
         /// the tails gets the lookups that found their key and the records that the others started.
         constexpr auto kind = AdaptiveMissCombine::counts();
-        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*compares_arguments=*/false, /*ordering_groups=*/0);
+        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*key_only=*/false, /*selection=*/nullptr);
         AdaptiveLocalProbes probes;
         size_t group = 0;
         if (tails.startBlock())
@@ -475,26 +480,48 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
     else
     {
         static_assert(SharedMethod::Data::NUM_BUCKETS == ADAPTIVE_AGGREGATION_NUM_BUCKETS);
-        /// Tails that are open, or that reopen at this block, look the misses up, so the kernel stages the
-        /// block.
-        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*compares_arguments=*/false, /*ordering_groups=*/0);
+
+        /// These keys use a set without aggregates, so only a lone `count` reaches the map here.
+        constexpr bool counts = MapAggregationMethod<LocalMethod>;
+        static_assert(!counts || AggregationMethodWithKeyOnlyTwin<LocalMethod>);
+
+        /// Open tails need to see the misses, so the frozen kernel stages the block.
+        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*key_only=*/!counts, /*selection=*/nullptr);
         if (tails.isOpenForNextBlock())
             return false;
 
         Arena scratch_pool;
         State local_find_state(key_columns, key_sizes, aggregation_state_cache);
-        if constexpr (MapAggregationMethod<LocalMethod>)
-        {
-            /// These keys use a set without aggregates, so only a lone `count` reaches the map here.
-            static_assert(AggregationMethodWithKeyOnlyTwin<LocalMethod>);
-            stageBypassedCounts<RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
-        }
-        else
-            stageBypassedRows<AdaptiveMissCombine::keys(), RecordKey>(
-                local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
-
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationDirectlyStagedBlocks);
         tails.addClosedMisses(row_end - row_begin);
+
+        if constexpr (counts)
+            stageBypassedCounts<RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+        else
+        {
+            if constexpr (adaptive_reads_keys_in_place<RecordKey, LocalMethod, State>)
+            {
+                /// The shared combiner computes the same routing hash as the local table, even
+                /// when the table widens a 32-bit key.
+                static_assert(std::is_base_of_v<HashCRC32<RecordKey>, typename LocalMethod::Data>
+                    || std::is_base_of_v<HashCRC32<UInt64>, typename LocalMethod::Data>);
+                const std::span<const RecordKey> input(local_find_state.getKeyData() + row_begin, row_end - row_begin);
+                auto & combiner = adaptive.session->combiner;
+                if (combiner && combiner->tryCombineDirect(adaptive, input, row_begin))
+                {
+                    tails.watchClosedRuns(input, local_method.data);
+                    if (!adaptive.misses.empty())
+                    {
+                        const auto format = stagedKeyRecordFormat<SharedMethod, false>(adaptive_packed_key_bytes, has_nullable_keys);
+                        accountStagedBatch(columns, adaptive, adaptive.appendFixedKeyRecords(format, nullptr));
+                    }
+                    return true;
+                }
+            }
+            stageBypassedRows<AdaptiveMissCombine::keys(), RecordKey>(
+                local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+        }
+
         accountStagedBatch(
             columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
         return true;
