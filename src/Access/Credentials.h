@@ -101,8 +101,8 @@ private:
 class ScramSHA256Credentials : public Credentials
 {
 public:
-    explicit ScramSHA256Credentials(const String& user_name_, const String& client_proof_, const String& auth_message_, int iterations_)
-        : Credentials(user_name_), client_proof(client_proof_), auth_message(auth_message_), iterations(iterations_)
+    explicit ScramSHA256Credentials(const String& user_name_, const String& client_proof_, const String& auth_message_, int iterations_, const String& salt_)
+        : Credentials(user_name_), client_proof(client_proof_), auth_message(auth_message_), iterations(iterations_), salt(salt_)
     {
         is_ready = true;
     }
@@ -122,10 +122,17 @@ public:
         return iterations;
     }
 
+    /// The salt the server sent to the client, from which the client derived its proof.
+    [[nodiscard]] const String& getSalt() const
+    {
+        return salt;
+    }
+
 private:
     String client_proof;
     String auth_message;
     int iterations;
+    String salt;
 };
 
 class MySQLNative41Credentials : public CredentialsWithScramble

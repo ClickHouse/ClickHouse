@@ -58,6 +58,12 @@ QUERY_LOG = (
     "AND current_database = currentDatabase() ORDER BY event_time_microseconds DESC LIMIT 1"
 )
 STEP = 1.0 / 50                 # between two reads of the log below, which waits for a condition
+# The answers to the SCRAM-SHA-256 exchange that a denied user gets before the error, by the type of the request.
+CLIENT_FIRST = b"n,,n=,r=nonce"
+SCRAM_ANSWERS = {
+    10: b"SCRAM-SHA-256\x00" + struct.pack(">i", len(CLIENT_FIRST)) + CLIENT_FIRST,
+    11: b"c=biws,r=nonce,p=proof",
+}
 
 
 def listening_port():
@@ -96,6 +102,10 @@ def read_until_ready(sock):
         messages.append(message)
         if message[0] in (b"Z", b"E"):
             return messages
+        if message[0] == b"R":
+            answer = SCRAM_ANSWERS.get(struct.unpack(">i", message[1][:4])[0])
+            if answer:
+                sock.sendall(b"p" + struct.pack(">i", 4 + len(answer)) + answer)
 
 
 def describe_error(body):

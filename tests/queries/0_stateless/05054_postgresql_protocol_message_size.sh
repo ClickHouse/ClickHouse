@@ -17,6 +17,9 @@ $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_SCRAM} IDENTIFIED WITH scram_sha2
 $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_PLAIN} IDENTIFIED WITH plaintext_password BY 'x'"
 
 CLICKHOUSE_PORT_POSTGRESQL="$CLICKHOUSE_PORT_POSTGRESQL" USER_SCRAM="$USER_SCRAM" USER_PLAIN="$USER_PLAIN" python3 - <<'PYTHON'
+import base64
+import hashlib
+import hmac
 import os
 import socket
 import struct
@@ -170,11 +173,33 @@ def read_until_ready(sock):
     return data
 
 
+def log_in(sock, password):
+    """Runs the SCRAM-SHA-256 exchange that follows the `StartupMessage`, then waits for `ReadyForQuery`."""
+    message_type, body = read_message(sock)
+    assert message_type == b"R" and struct.unpack(">i", body[:4])[0] == 10, body
+    client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+    client_first = ("n,," + client_first_bare).encode()
+    body = b"SCRAM-SHA-256\x00" + struct.pack(">i", len(client_first)) + client_first
+    sock.sendall(b"p" + struct.pack(">i", 4 + len(body)) + body)
+    message_type, body = read_message(sock)
+    assert message_type == b"R" and struct.unpack(">i", body[:4])[0] == 11, body
+    server_first = body[4:].decode()
+    attributes = dict(attribute.split("=", 1) for attribute in server_first.split(","))
+    salted_password = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), base64.b64decode(attributes["s"]), int(attributes["i"]))
+    client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+    client_final_without_proof = "c=biws,r=" + attributes["r"]
+    auth_message = ",".join([client_first_bare, server_first, client_final_without_proof]).encode()
+    signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
+    proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, signature))).decode()
+    body = (client_final_without_proof + ",p=" + proof).encode()
+    sock.sendall(b"p" + struct.pack(">i", 4 + len(body)) + body)
+    read_until_ready(sock)
+
+
 sock = connect()
 startup(sock, user_plain)
-sock.recv(4096)
-sock.sendall(b"p" + struct.pack(">i", 4 + 2) + b"x\x00")
-read_until_ready(sock)
+log_in(sock, "x")
 sock.sendall(b"Q" + struct.pack(">i", 4 + 9) + b"SELECT 1\x00")
 data = read_until_ready(sock)
 print("well-formed exchange:", "query result received" if b"C\x00\x00\x00\rSELECT 1\x00" in data else "UNEXPECTED REPLY " + repr(data[:96]))
@@ -185,9 +210,7 @@ sock.close()
 # of being read as the next message.
 sock = connect()
 startup(sock, user_plain)
-sock.recv(4096)
-sock.sendall(b"p" + struct.pack(">i", 4 + 2) + b"x\x00")
-read_until_ready(sock)
+log_in(sock, "x")
 body = b"SELECT 1\x00" + b"SELECT 2\x00"
 sock.sendall(b"Q" + struct.pack(">i", 4 + len(body)) + body)
 print("query with a smuggled tail:", first_reply(sock))
@@ -198,9 +221,7 @@ sock.close()
 # rejected instead of being executed with the part of the payload that did arrive.
 sock = connect()
 startup(sock, user_plain)
-sock.recv(4096)
-sock.sendall(b"p" + struct.pack(">i", 4 + 2) + b"x\x00")
-read_until_ready(sock)
+log_in(sock, "x")
 body = b"SELECT 1\x00"
 sock.sendall(b"Q" + struct.pack(">i", 4 + len(body) + 1000) + body)
 sock.shutdown(socket.SHUT_WR)
@@ -211,9 +232,7 @@ sock.close()
 # boundary and be reinterpreted as the next message.
 sock = connect()
 startup(sock, user_plain)
-sock.recv(4096)
-sock.sendall(b"p" + struct.pack(">i", 4 + 2) + b"x\x00")
-read_until_ready(sock)
+log_in(sock, "x")
 body = b"Q" + struct.pack(">i", 4 + 9) + b"SELECT 2\x00"
 sock.sendall(b"S" + struct.pack(">i", 4 + len(body)) + body)
 print("oversized sync:", outcome(sock))

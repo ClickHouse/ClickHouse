@@ -24,9 +24,12 @@ CREATE USER ${PG_USER} HOST IP '127.0.0.1' IDENTIFIED WITH plaintext_password BY
 # timezone-independent (the flaky check randomizes `session_timezone`).
 RUN_START=$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp64Micro(now64(6))")
 
-# Answer the password request with the right password and reset the connection at once, without
-# reading the reply: closing a socket with `SO_LINGER` set to zero sends RST instead of FIN.
+# Run the SCRAM exchange with the right password and reset the connection at once after the final client
+# message, without reading the reply: closing a socket with `SO_LINGER` set to zero sends RST instead of FIN.
 CLICKHOUSE_PORT_POSTGRESQL="$CLICKHOUSE_PORT_POSTGRESQL" PG_USER="$PG_USER" PG_DATABASE="$CLICKHOUSE_DATABASE" ATTEMPTS="$ATTEMPTS" python3 - <<'PYTHON'
+import base64
+import hashlib
+import hmac
 import os
 import socket
 import struct
@@ -51,6 +54,19 @@ def receive_exact(sock, size):
     return data
 
 
+def receive_authentication_request(sock, expected):
+    kind = receive_exact(sock, 1)
+    (size,) = struct.unpack(">i", receive_exact(sock, 4))
+    payload = receive_exact(sock, size - 4)
+    if kind != b"R" or struct.unpack(">i", payload[:4])[0] != expected:
+        sys.exit(f"expected AuthenticationRequest {expected}, got {kind!r} {payload!r}")
+    return payload[4:]
+
+
+def send_password_message(sock, body):
+    sock.sendall(b"p" + struct.pack(">i", 4 + len(body)) + body)
+
+
 for _ in range(int(os.environ["ATTEMPTS"])):
     sock = socket.create_connection(("127.0.0.1", port), timeout=60)
 
@@ -58,15 +74,22 @@ for _ in range(int(os.environ["ATTEMPTS"])):
     body = struct.pack(">i", 196608) + cstring("user") + cstring(user) + cstring("database") + cstring(database) + b"\x00"
     sock.sendall(struct.pack(">i", 4 + len(body)) + body)
 
-    kind = receive_exact(sock, 1)
-    (size,) = struct.unpack(">i", receive_exact(sock, 4))
-    payload = receive_exact(sock, size - 4)
-    if kind != b"R" or struct.unpack(">i", payload[:4])[0] != 3:
-        sys.exit(f"expected AuthenticationCleartextPassword, got {kind!r} {payload!r}")
+    # AuthenticationSASL, then SCRAM-SHA-256 (RFC 5802).
+    receive_authentication_request(sock, 10)
+    client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+    client_first = ("n,," + client_first_bare).encode()
+    send_password_message(sock, cstring("SCRAM-SHA-256") + struct.pack(">i", len(client_first)) + client_first)
+    server_first = receive_authentication_request(sock, 11).decode()
+    attributes = dict(attribute.split("=", 1) for attribute in server_first.split(","))
+    salted_password = hashlib.pbkdf2_hmac("sha256", b"pgpass", base64.b64decode(attributes["s"]), int(attributes["i"]))
+    client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+    client_final_without_proof = "c=biws,r=" + attributes["r"]
+    auth_message = ",".join([client_first_bare, server_first, client_final_without_proof]).encode()
+    signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
+    proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, signature))).decode()
 
-    password = cstring("pgpass")
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    sock.sendall(b"p" + struct.pack(">i", 4 + len(password)) + password)
+    send_password_message(sock, (client_final_without_proof + ",p=" + proof).encode())
     sock.close()
 PYTHON
 

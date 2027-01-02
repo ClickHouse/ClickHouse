@@ -14,6 +14,7 @@ namespace ErrorCodes
 }
 
 class Credentials;
+class ScramSHA256Credentials;
 class ExternalAuthenticators;
 class OneTimePasswordUsageTracker;
 class SettingsChanges;
@@ -62,6 +63,17 @@ struct Authentication
       * response does not carry. Other externally verified methods cannot be checked with a password, so they do not count.
       */
     static bool mysqlNative41CannotVerify(const AuthenticationData & authentication_method);
+
+    /// Whether a SCRAM-SHA-256 client proof derived with `salt` can be checked against this method: a `plaintext_password`,
+    /// or a `scram_sha256_password` with this very salt, neither with a one-time password, which the proof cannot carry.
+    static bool scramProofCanVerify(const AuthenticationData & authentication_method, const String & salt);
+
+    /// Like `mysqlNative41CannotVerify` for a SCRAM-SHA-256 proof derived with `salt`: a locally verified method that narrows the
+    /// session (`GRANTS`, `VALID UNTIL`) but cannot be checked against the proof would drop out of the fail-close combination.
+    static bool scramProofCannotEnforce(const AuthenticationData & authentication_method, const String & salt);
+
+    /// The SCRAM-SHA-256 server-final-message (`v=<ServerSignature>`) for `credentials` accepted by `authentication_method`.
+    static String computeScramServerFinalMessage(const ScramSHA256Credentials & credentials, const AuthenticationData & authentication_method);
 
     /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
     /// with the same checks as a login. Ignores `VALID UNTIL`. Methods verified by an external system (LDAP, HTTP, Kerberos, JWT)
