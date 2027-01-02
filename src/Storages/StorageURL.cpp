@@ -3108,16 +3108,20 @@ std::optional<UInt128> IStorageURLBase::getModificationHash(const StorageSnapsho
     String resolved_uri;
     try
     {
-        /// Like the reader, refuse to send credentials from the URL that `http_forbid_headers` forbids.
-        /// Here it throws inside the `try`, so the probe is not sent and the hash fails closed.
+        /// Like the reader, refuse to send credentials from the URL or stored custom headers that
+        /// `http_forbid_headers` forbids. A stored definition stays loadable after the configuration forbids
+        /// one of its headers, so the current policy must be checked on every request. Here it throws inside
+        /// the `try`, so the probe is not sent and the hash fails closed.
         Poco::Net::HTTPBasicCredentials credentials;
         setCredentialsFromURL(credentials, request_uri, context->getHTTPHeaderFilter());
+        context->getHTTPHeaderFilter().checkHeaders(headers);
 
         auto buf = BuilderRWBufferFromHTTP(request_uri)
                        .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
                        .withSettings(context->getReadSettings())
                        .withTimeouts(getHTTPTimeouts(context))
                        .withHostFilter(&context->getRemoteHostFilter())
+                       .withHeaderFilter(&context->getHTTPHeaderFilter())
                        .withBufSize(settings[Setting::max_read_buffer_size])
                        .withRedirects(settings[Setting::max_http_get_redirects])
                        .withEnableUrlEncoding(enable_url_encoding)
