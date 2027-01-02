@@ -1,0 +1,32 @@
+-- group by a partition column
+1	8
+2	7
+objects read: 0
+-- a partition column with a virtual column
+1	a.parquet	3
+1	b.parquet	5
+2	c.parquet	7
+objects read: 0
+-- filter by a partition column
+1	8
+objects read: 0
+-- without the totals of the scan up front
+1	8
+2	7
+objects read: 0
+-- optimize_count_from_files = 0
+1	8
+2	7
+objects read: 3
+-- a column of the data files
+1	13
+2	21
+objects read: 3
+-- deletion vectors: the rows of a data file are not its numRecords
+1
+-- the chunks are bounded by the bytes of the materialized partition values
+1024	60000
+1024	60000
+-- a codec derived from the name of the data file is left to the reader
+CANNOT_DECOMPRESS
+CANNOT_DECOMPRESS

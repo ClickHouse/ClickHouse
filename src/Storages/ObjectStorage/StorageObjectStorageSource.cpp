@@ -473,6 +473,7 @@ namespace Setting
     extern const SettingsBool use_query_condition_cache_for_top_k;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool use_cache_for_count_from_files;
+    extern const SettingsBool optimize_count_from_files;
     extern const SettingsString filesystem_cache_name;
     extern const SettingsUInt64 filesystem_cache_boundary_alignment;
     extern const SettingsBool use_iceberg_partition_pruning;
@@ -2654,7 +2655,112 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             && context_->getSettingsRef()[Setting::use_cache_for_count_from_files]
         ? try_get_num_rows_from_cache() : std::nullopt;
 
-    if (num_rows_from_cache)
+    /// A query can need nothing from the object itself: a Delta Lake table takes its partition columns from the
+    /// table metadata, so reading only them (and virtual columns) leaves the format header empty, and the reader
+    /// would open the object only to count its rows. The table metadata records the exact number of rows of the
+    /// object (`numRecords`), so take it from there and do not open the object at all.
+    auto try_get_num_rows_from_data_lake_metadata = [&]() -> std::optional<size_t>
+    {
+        if (!context_->getSettingsRef()[Setting::optimize_count_from_files])
+            return std::nullopt;
+
+        const auto & data_lake_metadata = object_info->data_lake_metadata;
+        if (!data_lake_metadata || !data_lake_metadata->num_rows || !data_lake_metadata->schema_transform)
+            return std::nullopt;
+
+        /// Deletes remove rows of the object, a bucket or a set of rows is only a part of it, and the other
+        /// conditions need values that only the reader of the object provides.
+        /// Additional file columns (e.g. `_change_type` of a CDC file) are read from the object itself.
+        if (hasAttachedDeletes(*object_info) || data_lake_metadata->additional_file_columns || object_info->file_bucket_info
+            || object_info->rows_to_read || initial_schema
+            || headers_requested || VirtualColumnUtils::hasRowDependentVirtualColumns(read_from_format_info.requested_virtual_columns))
+            return std::nullopt;
+
+        if (read_from_format_info.format_header.columns() != 0 || read_from_format_info.prewhere_info
+            || read_from_format_info.columns_description.hasDefaults())
+            return std::nullopt;
+
+        if (format_filter_info && (format_filter_info->row_level_filter || format_filter_info->prewhere_info))
+            return std::nullopt;
+
+        /// `numRecords` is the number of rows of the `Parquet` file. Other formats over the same file
+        /// (e.g. `ParquetMetadata`) produce a different number of rows.
+        const String object_format = object_info->getFileFormat().value_or(configuration->format);
+        if (!boost::iequals(object_format, "Parquet"))
+            return std::nullopt;
+
+        /// A codec decodes the object (and fails if it is not compressed with it), so only an object read without
+        /// any codec, neither an explicit one nor the one derived from its name (e.g. `part.gz`), is read as
+        /// `numRecords` describes it. Let the normal reader handle any codec.
+        if (!isCompressionMethodHintAuto(configuration->compression_method)
+            && !boost::iequals(configuration->compression_method, "none"))
+            return std::nullopt;
+        if (chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
+            return std::nullopt;
+
+        if (!getMaterializedRowLineageColumns(*object_info, read_from_format_info, object_format).empty())
+            return std::nullopt;
+
+        return *data_lake_metadata->num_rows;
+    };
+
+    std::optional<size_t> num_rows_from_data_lake_metadata
+        = num_rows_from_cache ? std::nullopt : try_get_num_rows_from_data_lake_metadata();
+
+    if (num_rows_from_data_lake_metadata)
+    {
+        LOG_TEST(
+            log,
+            "Taking {} rows of object '{}' from the table metadata without reading it",
+            *num_rows_from_data_lake_metadata,
+            object_info->getPath());
+
+        /// The schema transform of the object adds the partition columns (constants from the table metadata) to
+        /// chunks without columns, and the virtual columns are added in `generate`.
+        /// As in the reading path below: keep the columns in storage, the requested subcolumns are extracted from them.
+        const auto chunk_header = std::make_shared<const Block>(read_from_format_info.format_header.cloneEmpty());
+        auto schema_transform = object_info->data_lake_metadata->schema_transform->clone();
+        Names needed_names;
+        for (const auto & column : read_from_format_info.requested_columns)
+            needed_names.push_back(column.getNameInStorage());
+        addRequestedSubcolumns(schema_transform, read_from_format_info.requested_columns, *chunk_header, context_);
+        schema_transform.removeUnusedActions(needed_names);
+        auto schema_modifying_actions = std::make_shared<ExpressionActions>(std::move(schema_transform));
+
+        /// Chunks of at most as many rows as the `Parquet` reader would produce. Without columns, the `Parquet`
+        /// reader estimates zero bytes per row, so `prefer_block_bytes` caps a chunk at that many rows (but not
+        /// less than 128).
+        const auto parquet_settings = format_settings ? format_settings->parquet : getFormatSettings(context_).parquet;
+        size_t rows_per_chunk = max_block_size;
+        if (parquet_settings.max_block_size > 0)
+            rows_per_chunk = std::min<size_t>(rows_per_chunk, parquet_settings.max_block_size);
+        if (parquet_settings.prefer_block_bytes > 0)
+            rows_per_chunk = std::min<size_t>(rows_per_chunk, std::max<size_t>(parquet_settings.prefer_block_bytes, 128));
+
+        /// The reader of the object produces a chunk per row group at most, but these chunks can combine the rows
+        /// of many row groups, and the constant partition and virtual columns are materialized later
+        /// (e.g. by `convertToFullColumnIfConst` in `generate`). So bound the bytes of a materialized chunk too.
+        size_t bytes_per_row = 0;
+        for (const auto & column : schema_modifying_actions->getSampleBlock())
+        {
+            if (column.column && isColumnConst(*column.column))
+                bytes_per_row += assert_cast<const ColumnConst &>(*column.column).getDataColumn().byteSize();
+            else if (column.type->haveMaximumSizeOfValue())
+                bytes_per_row += column.type->getMaximumSizeOfValueInMemory();
+        }
+        bytes_per_row += read_from_format_info.requested_virtual_columns.size() * object_info->getPath().size();
+        const size_t max_chunk_bytes = parquet_settings.prefer_block_bytes > 0 ? parquet_settings.prefer_block_bytes : DBMS_DEFAULT_BUFFER_SIZE * 16;
+        if (bytes_per_row > 0)
+            rows_per_chunk = std::min<size_t>(rows_per_chunk, max_chunk_bytes / bytes_per_row);
+
+        builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
+            chunk_header, *num_rows_from_data_lake_metadata, std::max<size_t>(1, rows_per_chunk))));
+        builder.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<ExpressionTransform>(header, schema_modifying_actions);
+        });
+    }
+    else if (num_rows_from_cache)
     {
         /// We should not return single chunk with all number of rows,
         /// because there is a chance that this chunk will be materialized later
