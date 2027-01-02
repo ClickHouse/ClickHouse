@@ -319,7 +319,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                             return nullptr;
                     }
                     return makeASTFunction(
-                        regex ? "countMatches" : "countSubstrings", asString(arguments[0]), asString(arguments[1]));
+                        regex ? "countMatches" : "__kqlCountOf", asString(arguments[0]), asString(arguments[1]));
                 }});
         result.emplace(
             "extract",

@@ -171,6 +171,9 @@ print '-- countof (https://docs.microsoft.com/en-us/azure/data-explorer/kusto/qu
 Customers | project countof('The cat sat on the mat', 'at') | take 1;
 Customers | project countof('The cat sat on the mat', 'at', 'normal') | take 1;
 Customers | project countof('The cat sat on the mat', '\\s.he', 'regex') | take 1;
+print countof('aaaa', 'aa');
+print countof('ababa', 'aba', 'normal');
+print countof('ababa', 'aba', 'regex');
 print '';
 print '-- extract ( https://docs.microsoft.com/en-us/azure/data-explorer/kusto/query/extractfunction)';
 print extract('(\\b[A-Z]+\\b).+(\\b\\d+)', 0, 'The price of PINEAPPLE ice cream is 20');
