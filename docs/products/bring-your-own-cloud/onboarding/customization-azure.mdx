@@ -1,10 +1,83 @@
 ---
 title: 'Azure customized setup'
 sidebarTitle: 'Azure customized setup'
-keywords: ['BYOC', 'cloud', 'bring your own cloud', 'onboarding', 'Azure', 'IAM', 'managed identity']
-description: 'Deploy ClickHouse BYOC on Azure with managed identities and role assignments that you create and control'
+keywords: ['BYOC', 'cloud', 'bring your own cloud', 'onboarding', 'Azure', 'VNet', 'virtual network', 'IAM', 'managed identity']
+description: 'Deploy ClickHouse BYOC on Azure into your existing virtual network, or with managed identities and role assignments that you create and control'
 doc_type: 'reference'
 ---
+
+## Customer-managed virtual network (BYO-VNet) for Azure {#customer-managed-vnet-azure}
+
+<Note>
+Bring-your-own virtual network (BYO-VNet) for Azure is in private preview. Contact ClickHouse Support to enable it for your organization before you prepare network resources or change onboarding permissions as described below.
+</Note>
+
+If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network instead of having ClickHouse Cloud provision a new one, follow the steps below. ClickHouse then observes your network and joins its subnets rather than creating network resources, giving you control over your network topology, egress path, and address space.
+
+<Steps>
+<Step title="Configure your existing virtual network" id="configure-existing-vnet">
+
+In a [region supported by ClickHouse BYOC](/products/cloud/reference/supported-regions), create one virtual network with the subnets below. Every subnet must belong to that virtual network.
+
+| Subnet | Pre-flight minimum | Recommended size | Delegation | Also required |
+|--------|--------------------|------------------|------------|---------------|
+| **Node** | `/27` | `/24` | None | The egress path for your chosen `outboundType` — see the next step. |
+| **Pod** | `/25` | `/22` (at least `/23`) | `Microsoft.ContainerService/managedClusters` | The same egress path as the node subnet. See the sizing notes below. |
+| **API server** (optional, for a private API server) | `/28` | `/28` | `Microsoft.ContainerService/managedClusters` | Used only for [API Server VNet Integration](https://learn.microsoft.com/en-us/azure/aks/api-server-vnet-integration). |
+| **Private Link** (optional, for private link) | `/28` | `/28` | None | `privateLinkServiceNetworkPolicies` set to `Disabled`, so the ingress Private Link Service can be created. |
+
+The pre-flight minimums are the smallest sizes that [pre-flight validation](/products/bring-your-own-cloud/onboarding/standard#preflight-validation) accepts. They are not enough to run the default deployment, so size the node and pod subnets for your workload:
+
+- **Pod subnet.** Azure CNI assigns every pod a real virtual-network IP address and [reserves pod IP addresses in blocks of 16 per node](https://learn.microsoft.com/en-us/azure/aks/concepts-network-azure-cni-pod-subnet#plan-ip-addressing), including the system nodes, and [Azure reserves 5 addresses in every subnet](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-faq#are-there-any-restrictions-on-using-ip-addresses-within-these-subnets). The [default node pools](/products/bring-your-own-cloud/reference/billable-azure-services#default-node-pools) need 11 to 13 nodes before any service runs, and 17 to 19 nodes with one three-replica service. Plan for at least `16 × (number of nodes + upgrade surge nodes) + 5` addresses: a `/23` (507 usable addresses) fits the default deployment with a few services, and a `/22` leaves room to add services and replicas.
+- **Node subnet.** Every node, including the surge nodes that AKS adds during upgrades, takes one address. A `/24` leaves room for growth.
+
+</Step>
+<Step title="Ensure egress and connectivity" id="ensure-network-connectivity">
+
+**Egress (`outboundType`)**
+
+Unlike EKS and GKE, Azure Kubernetes Service (AKS) requires you to state how cluster nodes reach the internet, so you choose an `outboundType` and prepare **both** the node and pod subnets to match. Azure CNI places pods in their own subnet, and NAT gateway and route table associations apply per subnet, so configuring only the node subnet leaves pods without outbound connectivity:
+
+- **`userAssignedNATGateway`** (the default): attach a NAT gateway to both the node and pod subnets. Create a NAT gateway with public IP addresses of the matching SKU — a `StandardV2` NAT gateway with `StandardV2` public IPs for zone redundancy, or a `Standard` NAT gateway with `Standard` public IPs (zonal, not zone-redundant) — and associate it with both subnets. AKS rejects cluster creation if the pod subnet is not associated with a NAT gateway. Azure does not accept `Standard` public IPs on a `StandardV2` NAT gateway; see [NAT gateway requirements](https://learn.microsoft.com/en-us/azure/reliability/reliability-nat-gateway#requirements).
+- **`userDefinedRouting`**: attach a route table to both the node and pod subnets with a `0.0.0.0/0` route to your firewall or network virtual appliance. Use this when all egress must flow through your own inspection point.
+
+Outbound access is required either way, and two things depend on it:
+
+- **Tailscale.** ClickHouse BYOC components register with the Tailscale control plane, which provides secure, zero-trust networking for private management operations without requiring inbound public access.
+- **Container images.** Some images the deployment runs are not mirrored into the BYOC registry, including community images, and are pulled from their upstream registries.
+
+A network whose node or pod subnet has no outbound path will not finish provisioning; pre-flight validation checks that the node subnet has the egress path for your `outboundType`.
+
+**AKS service CIDR**
+
+The AKS service CIDR (the in-cluster service IP range, default `10.0.0.0/16`) must not overlap your virtual network or any of its subnets, or in-cluster service IPs collide with pod and node IPs. If your network uses `10.0.0.0/16`, choose a non-overlapping service CIDR when you set up the infrastructure.
+
+**DNS resolution**
+
+Ensure your virtual network has working DNS resolution and doesn't block, interfere with, or overwrite standard DNS names. ClickHouse BYOC relies on DNS to resolve Tailscale control servers and ClickHouse service endpoints. If DNS is unavailable or misconfigured, BYOC services may fail to connect or operate properly.
+
+</Step>
+<Step title="Grant ClickHouse access to your network" id="grant-access">
+
+Onboard your subscription with the [ClickHouse BYOC Azure onboarding Terraform module](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) (`ClickHouse/byoc-onboarding/azurerm`) and set `include_vpc_write_permissions = false`. ClickHouse then receives read and subnet-join access to your virtual network but cannot create, modify, or delete network resources (the virtual network, its subnets, or the NAT egress path). It still creates and manages the resources it owns inside your network — the AKS cluster, and the Private Link Service that fronts it. See the **Bring your own virtual network (BYO-VNet)** section of the [module's README](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding#bring-your-own-virtual-network-byo-vnet) for details. If you also [bring your own IAM](#customer-managed-iam-azure), the `per-infra-iam` submodule assigns this read-and-join access on the resource group of your virtual network.
+
+</Step>
+<Step title="Set up BYOC infrastructure" id="set-up-byoc-infrastructure">
+<Note>
+When you set up the infrastructure, ClickHouse Cloud automatically runs [pre-flight validation](/products/bring-your-own-cloud/onboarding/standard#preflight-validation) before provisioning. It checks that the provisioner has the required permissions, and it validates the virtual network you bring: that the network and subnets resolve and belong to the network, that each subnet is large enough and has the correct delegation, that the Private Link subnet disables network policies, that the AKS service CIDR does not overlap the network, and that the node subnet has the egress path for your `outboundType`. If anything is missing, setup halts with the specific issues to fix.
+</Note>
+
+Once Azure BYO-VNet is enabled for your organization, when setting up new infrastructure, select the option to use an existing virtual network and provide:
+
+1. The **virtual network resource ID**.
+2. The **node** and **pod** subnet resource IDs (and the **API server** and **Private Link** subnet IDs if you created them).
+3. Your **`outboundType`** (`userAssignedNATGateway` or `userDefinedRouting`).
+4. A **service CIDR** that does not overlap your network.
+
+ClickHouse observes the network at those IDs and provisions the ClickHouse Kubernetes (AKS) cluster into your subnets.
+
+</Step>
+</Steps>
 
 ## Customer-managed IAM (BYO-IAM) for Azure {#customer-managed-iam-azure}
 
