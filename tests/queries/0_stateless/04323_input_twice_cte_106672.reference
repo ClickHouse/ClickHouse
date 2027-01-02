@@ -3,9 +3,14 @@ INVALID_USAGE_OF_INPUT
 --- single CTE ref of input(): allowed
 --- direct input() without CTE: allowed
 --- MATERIALIZED CTE workaround with enable_materialized_cte=1: allowed
+--- materialized input() shared across UNION ALL: allowed
+--- two distinct input() calls across UNION ALL: rejected
+INVALID_USAGE_OF_INPUT
 --- final rows
 2	ok_single
 3	ok_direct
 4	ok_materialized
+5	union
+5	union
 --- server alive
 1

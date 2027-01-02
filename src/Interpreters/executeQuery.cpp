@@ -3352,6 +3352,7 @@ static BlockIO executeQueryImpl(
 
         logQuery(query_for_logging, context, internal, stage);
 
+        ASTPtr input_function_for_tail;
         if (out_ast)
         {
             if (client_info.is_from_introspection_port)
@@ -3538,6 +3539,11 @@ static BlockIO executeQueryImpl(
                 && client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
                 normalizeDivision(*out_ast, context);
 
+            /// Find the input in the original INSERT SELECT. Propagating WITH across UNION arms
+            /// can clone a single materialized CTE containing input(), but it still has one source.
+            if (const auto * insert = out_ast->as<ASTInsertQuery>(); insert && insert->select && insert->tail)
+                insert->tryFindInputFunction(input_function_for_tail);
+
             /// Propagate WITH statement to children ASTSelect.
             if (settings[Setting::enable_global_with_statement])
             {
@@ -3605,32 +3611,27 @@ static BlockIO executeQueryImpl(
         if (insert_query && insert_query->select)
         {
             /// Prepare Input storage before executing interpreter if we already got a buffer with data.
-            if (insert_query->tail)
+            if (input_function_for_tail)
             {
-                ASTPtr input_function;
-                insert_query->tryFindInputFunction(input_function);
-                if (input_function)
+                /// For input('auto'), make sure that Context::insertion_table_info is set.
+                if (insert_table && !context->hasInsertionTableColumnsDescription())
+                    InterpreterInsertQuery::setInsertContextValues(context, *insert_query, insert_table);
+
+                const ASTSelectQuery * select_query_hint = insert_query->select->as<ASTSelectQuery>();
+                if (!select_query_hint)
                 {
-                    /// For input('auto'), make sure that Context::insertion_table_info is set.
-                    if (insert_table && !context->hasInsertionTableColumnsDescription())
-                        InterpreterInsertQuery::setInsertContextValues(context, *insert_query, insert_table);
-
-                    const ASTSelectQuery * select_query_hint = insert_query->select->as<ASTSelectQuery>();
-                    if (!select_query_hint)
-                    {
-                        if (const auto * union_query = insert_query->select->as<ASTSelectWithUnionQuery>();
-                            union_query && union_query->list_of_selects->children.size() == 1)
-                            select_query_hint = union_query->list_of_selects->children.front()->as<ASTSelectQuery>();
-                    }
-                    StoragePtr storage = context->executeTableFunction(input_function, select_query_hint);
-                    auto & input_storage = dynamic_cast<StorageInput &>(*storage);
-                    auto input_metadata_snapshot = input_storage.getInMemoryMetadataPtr(context, false);
-
-                    auto pipe = getSourceFromASTInsertQuery(
-                        out_ast, true, input_metadata_snapshot->getSampleBlock(), context, input_function);
-
-                    input_storage.setPipe(std::move(pipe));
+                    if (const auto * union_query = insert_query->select->as<ASTSelectWithUnionQuery>();
+                        union_query && union_query->list_of_selects->children.size() == 1)
+                        select_query_hint = union_query->list_of_selects->children.front()->as<ASTSelectQuery>();
                 }
+                StoragePtr storage = context->executeTableFunction(input_function_for_tail, select_query_hint);
+                auto & input_storage = dynamic_cast<StorageInput &>(*storage);
+                auto input_metadata_snapshot = input_storage.getInMemoryMetadataPtr(context, false);
+
+                auto pipe = getSourceFromASTInsertQuery(
+                    out_ast, true, input_metadata_snapshot->getSampleBlock(), context, input_function_for_tail);
+
+                input_storage.setPipe(std::move(pipe));
             }
 
             insert_query->tail.reset();
