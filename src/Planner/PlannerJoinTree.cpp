@@ -1935,18 +1935,17 @@ void pushOrderByIntoView(
 /// to the underlying MergeTree and applies the MergeTree / replication gates.
 bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const ContextPtr & context, const Settings & query_settings)
 {
-    const auto * table_ptr = current_storage.get();
+    /// Must own the table: some databases, e.g. `Remote`, create a new table object on every lookup.
+    StoragePtr storage = current_storage;
 
     if (query_settings[Setting::parallel_replicas_allow_view_over_mergetree])
     {
         const auto * view = typeid_cast<const StorageView *>(current_storage.get());
         if (view)
         {
-            auto underlying_storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
-            if (!underlying_storage)
+            storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
+            if (!storage)
                 return false;
-
-            table_ptr = underlying_storage.get();
         }
     }
 
@@ -1960,17 +1959,17 @@ bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const
         if (mv->isRefreshable())
             return false;
 
-        table_ptr = mv->getTargetTable().get();
+        storage = mv->getTargetTable();
     }
 
-    if (!table_ptr->isMergeTree())
+    if (!storage->isMergeTree())
         return false;
 
     /// TODO(unique-key): support parallel replicas.
-    if (table_ptr->hasUniqueKey())
+    if (storage->hasUniqueKey())
         return false;
 
-    if (!table_ptr->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
+    if (!storage->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
         return false;
 
     return true;
@@ -3962,7 +3961,8 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     /// hash table read as is, so it cannot be filtered at all.
     bool right_table_has_row_policy = !right_join_tree_query_plan.used_row_policies.empty();
 
-    PreparedJoinStorage prepared_join = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), planner_context);
+    PreparedJoinStorage prepared_join
+        = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), right_join_tree_query_plan.query_plan, planner_context);
     if (prepared_join.storage_join && right_table_has_row_policy)
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot join table {} with the Join engine because a row policy is applied on it",
@@ -3994,9 +3994,12 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());
-        auto join_lookup_step = std::make_unique<JoinStepLogicalLookup>(std::move(right_join_tree_query_plan.query_plan), std::move(prepared_join), use_nulls);
-        right_join_tree_query_plan.query_plan = {};
-        right_join_tree_query_plan.query_plan.addStep(std::move(join_lookup_step));
+        QueryPlan lookup_plan;
+        /// The target of an `Alias` is locked only by the replaced plan.
+        lookup_plan.takeResourcesFrom(right_join_tree_query_plan.query_plan);
+        lookup_plan.addStep(std::make_unique<JoinStepLogicalLookup>(
+            std::move(right_join_tree_query_plan.query_plan), std::move(prepared_join), use_nulls));
+        right_join_tree_query_plan.query_plan = std::move(lookup_plan);
     }
     else
     {
@@ -4107,7 +4110,7 @@ JoinTreeQueryPlan buildQueryPlanForArrayJoinNode(const QueryTreeNodePtr & array_
     };
 }
 
-const StorageDistributed * getDistributedStorageFromTableExpression(const QueryTreeNodePtr & table_expression)
+std::shared_ptr<const StorageDistributed> getDistributedStorageFromTableExpression(const QueryTreeNodePtr & table_expression)
 {
     StoragePtr storage;
     if (const auto * table_node = table_expression->as<TableNode>())
@@ -4122,7 +4125,7 @@ const StorageDistributed * getDistributedStorageFromTableExpression(const QueryT
     /// fans out across shards, so look through the wrappers before deciding.
     for (size_t i = 0; storage && i < 16; ++i)
     {
-        if (const auto * distributed = typeid_cast<const StorageDistributed *>(storage.get()))
+        if (auto distributed = typeid_cast<std::shared_ptr<const StorageDistributed>>(storage))
             return distributed;
 
         if (const auto * proxy = dynamic_cast<const StorageProxy *>(storage.get()))
@@ -4172,7 +4175,7 @@ void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
 
     /// Only the left table fans the query out across shards, so only its shard count decides whether
     /// the rows of the preserved side get emitted more than once. What the right side is does not matter.
-    const auto * left_storage = getDistributedStorageFromTableExpression(join_node->getLeftTableExpressionNode());
+    const auto left_storage = getDistributedStorageFromTableExpression(join_node->getLeftTableExpressionNode());
     if (!left_storage || left_storage->getShardCount() < 2)
         return;
 
@@ -4433,7 +4436,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
           */
         if (!should_wrap_left_table && has_global_join_preserving_broadcast_rows)
         {
-            const auto * left_storage = getDistributedStorageFromTableExpression(left_table_expression);
+            const auto left_storage = getDistributedStorageFromTableExpression(left_table_expression);
             should_wrap_left_table = left_storage && left_storage->getShardCount() > 1;
         }
     }
