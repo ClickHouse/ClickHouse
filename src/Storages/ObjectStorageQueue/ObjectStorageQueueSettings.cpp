@@ -184,14 +184,22 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
     {
         size_t i = 0;
         const auto & name = change.getName();
-        res_columns[i++]->insert(database_name);
-        res_columns[i++]->insert(table_name);
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(render_value(change));
-        res_columns[i++]->insert(change.getTypeName());
-        res_columns[i++]->insert(is_changed(name));
-        res_columns[i++]->insert(change.getDescription());
-        res_columns[i++]->insert(is_changeable(name));
+        res_columns[i]->insert(database_name);
+        ++i;
+        res_columns[i]->insert(table_name);
+        ++i;
+        res_columns[i]->insert(name);
+        ++i;
+        res_columns[i]->insert(render_value(change));
+        ++i;
+        res_columns[i]->insert(change.getTypeName());
+        ++i;
+        res_columns[i]->insert(is_changed(name));
+        ++i;
+        res_columns[i]->insert(change.getDescription());
+        ++i;
+        res_columns[i]->insert(is_changeable(name));
+        ++i;
     }
 }
 
@@ -205,6 +213,17 @@ void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
     impl->applyChanges(changes);
 }
 
+SettingsChanges ObjectStorageQueueSettings::normalizeChanges(const SettingsChanges & changes)
+{
+    SettingsChanges normalized = changes;
+    for (auto & change : normalized)
+    {
+        if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
+            change.name = std::string{*maybe_new_name};
+    }
+    return normalized;
+}
+
 void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id)
 {
     if (storage_def.settings)
@@ -212,16 +231,13 @@ void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is
         try
         {
             std::vector<std::string> ignore_settings;
-            auto settings_changes = storage_def.settings->changes;
+            /// We support settings starting with `s3queue_` for compatibility.
+            auto settings_changes = normalizeChanges(storage_def.settings->changes);
 
             std::set<std::string> names;
 
-            /// We support settings starting with s3_ for compatibility.
-            for (auto & change : settings_changes)
+            for (const auto & change : settings_changes)
             {
-                if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
-                    change.name = std::string{*maybe_new_name};
-
                 if (change.name == "current_shard_num")
                     ignore_settings.push_back(change.name);
                 else if (change.name == "total_shards_num")

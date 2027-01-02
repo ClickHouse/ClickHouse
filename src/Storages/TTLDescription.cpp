@@ -21,7 +21,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
@@ -61,6 +61,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
+
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
@@ -274,8 +280,11 @@ std::vector<ColumnPtr> collectSuspectMaterializations(const DataTypePtr & type, 
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
+            while (i < selection.size())
             {
+                ++selection[i];
+                if (selection[i] != element_payloads[i].size())
+                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -442,8 +451,11 @@ std::vector<ColumnPtr> makeRepresentativeColumns(const DataTypePtr & type, std::
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
+            while (i < selection.size())
             {
+                ++selection[i];
+                if (selection[i] != element_payloads[i].size())
+                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -817,8 +829,11 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
                                 }
 
                                 size_t r = 0;
-                                while (r < selection.size() && ++selection[r] == representative_columns[r].size())
+                                while (r < selection.size())
                                 {
+                                    ++selection[r];
+                                    if (selection[r] != representative_columns[r].size())
+                                        break;
                                     selection[r] = 0;
                                     ++r;
                                 }
@@ -893,8 +908,11 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
 
                     /// Advance the mixed-radix counter over the candidates of each suspect argument.
                     size_t s = 0;
-                    while (s < selection.size() && ++selection[s] == suspect_columns[s]->size())
+                    while (s < selection.size())
                     {
+                        ++selection[s];
+                        if (selection[s] != suspect_columns[s]->size())
+                            break;
                         selection[s] = 0;
                         ++s;
                     }
@@ -1034,13 +1052,6 @@ void checkTTLExpressionForAggregateFunctions(const ExpressionActionsPtr & expres
 /// garbage decide deletion. Even `allow_suspicious_ttl_expressions` must not allow that. Loading already
 /// stored metadata is the one place that has to accept it, because a rejection there fails the whole load
 /// rather than the one table; `buildExpression` below then stops such a TTL before it ever executes.
-///
-/// The built DAG only carries an `ARRAY_JOIN` node when `ActionsVisitor` recognised the literal name
-/// `arrayJoin`, which it does not do for the `unnest` alias when `normalize_function_names = 0` left
-/// the name uncanonicalized (the expression is then built as an ordinary call of a special function
-/// that throws `FUNCTION_IS_SPECIAL` on every later TTL evaluation). The AST is therefore checked as
-/// well, by canonical function name, so the verdict does not depend on that setting or on the
-/// spelling of the alias.
 ///
 /// Either argument may be null: the check on a stored expression runs before that expression is built,
 /// and a stored `GROUP BY ... SET` assignment is checked through the expressions built from it.
@@ -1220,6 +1231,8 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     if (!same_settings)
         ttl_context->setSettings(global_settings);
     ttl_context->setAllowCompoundTableIdentifierQualification(false);
+    if (ttl_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        ttl_context->setSetting("enable_case_insensitive_syntax", false);
     return ttl_context;
 }
 
@@ -1499,9 +1512,7 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
 
     /// The part of a `GROUP BY ... SET` assignment after the aggregation is stored as prebuilt `ExpressionActions`, so it
     /// is screened through the built expression, and it is screened here, because setting up the
-    /// `TTLAggregationAlgorithm` that executes it goes through this function too. A spelling that
-    /// `ActionsVisitor` does not recognise as `arrayJoin` is not built as an `ARRAY_JOIN` node at all and
-    /// throws `FUNCTION_IS_SPECIAL` when executed, which already fails closed.
+    /// `TTLAggregationAlgorithm` that executes it goes through this function too.
     for (const auto & set_part : set_parts)
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 
@@ -1751,8 +1762,6 @@ TTLDescription TTLDescription::getTTLFromAST(
         }
     }
 
-    checkTTLExpression(expression, result.result_column, skip_validation);
-
     if (validation_mode != TTLValidationMode::Attach)
     {
         checkTTLExpressionPreservesRowCount(expression, result.expression_ast, /*expression_kind=*/ "");
@@ -1760,6 +1769,7 @@ TTLDescription TTLDescription::getTTLFromAST(
             checkTTLExpressionPreservesRowCount(where_expression, result.where_expression_ast, /*expression_kind=*/ "WHERE ");
     }
 
+    checkTTLExpression(expression, result.result_column, skip_validation);
     if (where_expression && !skip_validation)
         checkTTLExpressionForAggregateFunctions(where_expression, /*expression_kind=*/ "WHERE ");
 

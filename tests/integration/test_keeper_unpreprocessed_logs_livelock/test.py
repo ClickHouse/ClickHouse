@@ -5,7 +5,7 @@ un-preprocessed local logs and is behind the leader.
 
 Background
 ----------
-With `async_replication` + `nuraft_streaming_mode` + `use_new_dispatcher` (the
+With `async_replication` + `nuraft_streaming_mode` (the
 defaults), the follower handles `append_entries` on the pipelined,
 parallel-log-appending path. A freshly restarted node whose on-disk logs are not
 covered by a snapshot has `localLogsPreprocessed() == false` until it manages to

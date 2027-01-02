@@ -169,6 +169,15 @@ class RandomDisruptor:
         "ICEBERG METADATA CACHE",
         "PAIMON METADATA CACHE",
         "PARQUET METADATA CACHE",
+        "VORTEX METADATA CACHE",
+        "AI CALL RESULT CACHE",
+        "ENCRYPTION HEADERS CACHE",
+        "POINT IN POLYGON CACHE",
+        "FORMAT SCHEMA CACHE",
+        "AVRO SCHEMA CACHE",
+        "S3 CLIENT CACHE",
+        "TIME SERIES CACHES",
+        "DISK METADATA CACHE",
         "DNS CACHE",
         "CONNECTIONS CACHE",
     )
@@ -440,8 +449,39 @@ class RandomDisruptor:
     def _drop_random_cache(self) -> None:
         """Empty one of the caches server-wide."""
         cache = random.choice(self._CACHES)
+        if cache == "TIME SERIES CACHES":
+            self._drop_random_time_series_caches()
+            return
+        if cache == "DISK METADATA CACHE":
+            self._drop_random_disk_metadata_cache()
+            return
         if self._run_system_statement(f"DROP {cache}"):
             logging.info("SYSTEM DROP %s", cache)
+
+    def _drop_random_time_series_caches(self) -> None:
+        """Empty the caches of a random `TimeSeries` table, the statement requires a table."""
+        rows = self._select_rows(
+            "SELECT database, name FROM system.tables "
+            "WHERE engine = 'TimeSeries' ORDER BY rand() LIMIT 1"
+        )
+        if not rows or self._stop_event.is_set():
+            return
+        name = f"{quote_identifier(rows[0]['database'])}.{quote_identifier(rows[0]['name'])}"
+        # Quiet: a test may drop the table at any moment.
+        if self._run_query(f"SYSTEM DROP TIME SERIES CACHES {name}", quiet=True)[0]:
+            logging.info("SYSTEM DROP TIME SERIES CACHES %s", name)
+
+    def _drop_random_disk_metadata_cache(self) -> None:
+        """Reload the metadata of a random object storage disk, the statement requires a disk."""
+        rows = self._select_rows(
+            "SELECT name FROM system.disks WHERE metadata_type != 'None' ORDER BY rand() LIMIT 1"
+        )
+        if not rows or self._stop_event.is_set():
+            return
+        name = quote_identifier(rows[0]["name"])
+        # Quiet: a disk that a test created may have lost its storage by now.
+        if self._run_query(f"SYSTEM DROP DISK METADATA CACHE {name}", quiet=True)[0]:
+            logging.info("SYSTEM DROP DISK METADATA CACHE %s", name)
 
     def _run_one_shot_statement(self) -> None:
         """Run one of `_ONE_SHOT_STATEMENTS`."""
@@ -808,6 +848,15 @@ def get_options(i: int, upgrade_check: bool, encrypted_storage: bool) -> str:
         # concurrent merges, mutations and `ALTER`s change the parts under the query.
         client_options.append(
             f"merge_tree_storage_snapshot_sleep_ms={random.choice([1, 5, 20])}"
+        )
+
+    # Detach and attach back each idle table of the current database with this probability before
+    # every query. Does nothing in a `Replicated` database, and the previous release may not have it.
+    if i % 3 != 2 and not upgrade_check and random.random() < 0.3:
+        # A database shared by all tests of a worker has many tables, so keep it low there.
+        probability = 0.01 if i % 2 == 1 else random.choice([0.01, 0.1, 0.5])
+        client_options.append(
+            f"reattach_tables_before_query_execution_probability={probability}"
         )
 
     if random.random() < 0.2:
@@ -1326,20 +1375,30 @@ def prepare_for_hung_check(drop_databases: bool, max_clients: int) -> bool:
     # Wait for last queries to finish if any, not longer than 300 seconds
     cutoff_time = time.time() + 300
     while time.time() < cutoff_time:
-        queries = int(
-            check_output(
-                make_query_command(
-                    "SELECT count() FROM system.processes WHERE query NOT LIKE '%FROM system.processes%'"
-                ),
-                shell=True,
-                stderr=STDOUT,
-                timeout=30,
+        try:
+            queries = int(
+                check_output(
+                    make_query_command(
+                        "SELECT count() FROM system.processes WHERE query NOT LIKE '%FROM system.processes%'"
+                    ),
+                    shell=True,
+                    stderr=STDOUT,
+                    timeout=30,
+                )
+                .decode("utf-8")
+                .strip()
             )
-            .decode("utf-8")
-            .strip()
-        )
-        if queries == 0 and not any(worker.is_alive() for worker in detach_workers):
-            break
+        except Exception as ex:
+            # A server at its memory limit refuses connections for a few seconds at a time.
+            output = getattr(ex, "output", None) or b""
+            logging.warning(
+                "Failed to count running queries, will retry until the cutoff: %s %s",
+                ex,
+                output.decode("utf-8", errors="replace").strip(),
+            )
+        else:
+            if queries == 0 and not any(worker.is_alive() for worker in detach_workers):
+                break
         time.sleep(1)
 
     long_running = "elapsed > 300"

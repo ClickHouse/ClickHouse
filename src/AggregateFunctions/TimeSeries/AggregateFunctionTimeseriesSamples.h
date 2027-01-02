@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <algorithm>
 #include <bit>
 #include <memory>
@@ -188,44 +190,29 @@ public:
         return *this;
     }
 
-    void add(TimestampType timestamp, ValueType value)
+    ALWAYS_INLINE void add(TimestampType timestamp, ValueType value)
     {
         auto & samples = growing_chunk.samples;
-        if (samples.empty())
+        chassert(samples.capacity() <= MAX_GROWING_CHUNK_SIZE);
+        /// The capacity of the growing chunk is at most `MAX_GROWING_CHUNK_SIZE`, so the chunk doesn't get full here.
+        if (!samples.empty() && samples.back().first < timestamp && samples.size() + 1 < samples.capacity()) [[likely]]
         {
-            allocateGrowingChunk();
+            samples.emplace_back(timestamp, value);
+            return;
         }
-        /// Out-of-order and duplicate timestamps are rare (measured ~1 per 1.5 billion adds on production-shaped multithreaded reads), hence `[[unlikely]]`.
-        else if (timestamp <= samples.back().first) [[unlikely]]
-        {
-            auto & last = samples.back();
-            if (timestamp == last.first)
-            {
-                last.second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(last.second, value);
-                return;
-            }
-            if (growing_chunk.is_sorted)
-            {
-                if (samples.size() >= MIN_SORTED_CHUNK_SIZE)
-                {
-                    flushGrowingChunk();
-                    allocateGrowingChunk();
-                }
-                else
-                {
-                    growing_chunk.is_sorted = false;
-                }
-            }
-        }
-        chassert(samples.capacity() != 0);
-        samples.emplace_back(timestamp, value);
-        if (samples.size() >= MAX_GROWING_CHUNK_SIZE)
-            onGrowingChunkFull();
+        addSlow(timestamp, value);
     }
 
     ALWAYS_INLINE void addMany(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
     {
         addSamples(SamplesInTwoArrays{timestamps, values}, count);
+    }
+
+    /// Like `addMany`, but in pieces of at most `MAX_GROWING_CHUNK_SIZE` samples: samples in timestamp order then make the same chunks as with `add`.
+    ALWAYS_INLINE void addManyInGrowingChunks(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
+    {
+        for (size_t i = 0; i < count; i += MAX_GROWING_CHUNK_SIZE)
+            addMany(timestamps + i, values + i, std::min(count - i, MAX_GROWING_CHUNK_SIZE));
     }
 
     void merge(const AggregateFunctionTimeseriesSamples & other)
@@ -331,6 +318,14 @@ public:
     {
         sort();
         return std::span<const ChunkPtr>(sorted_chunks.chunks.data(), sorted_chunks.chunks.size());
+    }
+
+    /// A sorted state has no duplicate timestamps, even across chunk boundaries.
+    [[nodiscard]] std::optional<size_t> sizeIfSorted() const
+    {
+        if (!isSorted())
+            return std::nullopt;
+        return sorted_chunks.num_samples + growing_chunk.samples.size();
     }
 
     /// Sorts the samples and returns all of them as one bucket.
@@ -446,6 +441,42 @@ private:
         growing_chunk.samples.reserve_exact(sorted_chunks.chunks.empty() ? INITIAL_GROWING_CHUNK_CAPACITY : MAX_GROWING_CHUNK_SIZE);
     }
 
+    /// The first sample, an out-of-order or duplicate one, or one which needs more memory or fills the growing chunk.
+    NO_INLINE void addSlow(TimestampType timestamp, ValueType value)
+    {
+        auto & samples = growing_chunk.samples;
+        if (samples.empty())
+        {
+            allocateGrowingChunk();
+        }
+        /// Out-of-order and duplicate timestamps are rare (measured ~1 per 1.5 billion adds on production-shaped multithreaded reads), hence `[[unlikely]]`.
+        else if (timestamp <= samples.back().first) [[unlikely]]
+        {
+            auto & last = samples.back();
+            if (timestamp == last.first)
+            {
+                last.second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(last.second, value);
+                return;
+            }
+            if (growing_chunk.is_sorted)
+            {
+                if (samples.size() >= MIN_SORTED_CHUNK_SIZE)
+                {
+                    flushGrowingChunk();
+                    allocateGrowingChunk();
+                }
+                else
+                {
+                    growing_chunk.is_sorted = false;
+                }
+            }
+        }
+        chassert(samples.capacity() != 0);
+        samples.emplace_back(timestamp, value);
+        if (samples.size() >= MAX_GROWING_CHUNK_SIZE)
+            onGrowingChunkFull();
+    }
+
     /// Adds new samples in any order: they are split into runs with ascending timestamps.
     template <typename NewSamples>
     ALWAYS_INLINE void addSamples(const NewSamples & new_samples, size_t count)
@@ -545,7 +576,10 @@ private:
             if (samples[i].first == samples[last_unique].first)
                 samples[last_unique].second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(samples[last_unique].second, samples[i].second);
             else
-                samples[++last_unique] = samples[i];
+            {
+                ++last_unique;
+                samples[last_unique] = samples[i];
+            }
         }
         samples.resize_assume_reserved(last_unique + 1);
     }
@@ -663,7 +697,8 @@ private:
 
             if (left->first == right->first)
             {
-                *out++ = Sample{left->first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(left->second, right->second)};
+                *out = Sample{left->first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(left->second, right->second)};
+                ++out;
                 ++left;
                 ++right;
                 continue;
@@ -711,7 +746,8 @@ private:
                     out = mergeSortedRuns(runs[i].first, runs[i].second, runs[i + 1].first, runs[i + 1].second, out);
                 else
                     out = std::copy(runs[i].first, runs[i].second, out);
-                runs[num_runs_after_pass++] = Run{merged_begin, out};
+                runs[num_runs_after_pass] = Run{merged_begin, out};
+                ++num_runs_after_pass;
             }
             runs.resize(num_runs_after_pass);
             /// The next pass writes no more samples than this pass has written.
@@ -733,8 +769,8 @@ private:
         void append(Sample sample)
         {
             reserveCurrentChunk();
-            current_chunk.data()[current_chunk.size()] = sample;
             current_chunk.resize_assume_reserved(current_chunk.size() + 1);
+            current_chunk.back() = sample;
             flushFullChunk();
         }
 
@@ -743,9 +779,10 @@ private:
             while (!samples.empty())
             {
                 reserveCurrentChunk();
-                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - current_chunk.size());
-                std::copy_n(samples.data(), count, current_chunk.data() + current_chunk.size());
-                current_chunk.resize_assume_reserved(current_chunk.size() + count);
+                const size_t old_size = current_chunk.size();
+                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - old_size);
+                current_chunk.resize_assume_reserved(old_size + count);
+                std::copy_n(samples.data(), count, current_chunk.data() + old_size);
                 samples = samples.subspan(count);
                 flushFullChunk();
             }
@@ -958,7 +995,10 @@ private:
             size_t batch_samples = group[batch_begin]->size();
             while (batch_end != group.size() && batch_samples < MIN_SAMPLES_FOR_CHUNKED_MERGE
                 && group[batch_end]->size() < MIN_SAMPLES_FOR_CHUNKED_MERGE)
-                batch_samples += group[batch_end++]->size();
+            {
+                batch_samples += group[batch_end]->size();
+                ++batch_end;
+            }
 
             ChunkList list;
             if (batch_end - batch_begin > 1)
@@ -984,12 +1024,14 @@ private:
                 if (i + 1 < lists.size())
                 {
                     ChunkList merged = mergeOrderedChunkLists(std::move(lists[i]), std::move(lists[i + 1]));
-                    lists[num_lists_after_pass++] = std::move(merged);
+                    lists[num_lists_after_pass] = std::move(merged);
+                    ++num_lists_after_pass;
                 }
                 else
                 {
                     /// The list without a pair is the last of at least three, so it never moves to itself.
-                    lists[num_lists_after_pass++] = std::move(lists[i]);
+                    lists[num_lists_after_pass] = std::move(lists[i]);
+                    ++num_lists_after_pass;
                 }
             }
             lists.resize(num_lists_after_pass);

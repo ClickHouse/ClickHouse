@@ -293,7 +293,7 @@ private:
 
     struct Session
     {
-        ZooKeeperResponseCallback response_callback;
+        std::shared_ptr<const ZooKeeperResponseCallback> response_callback;
         std::atomic<bool> dead {};
 
         /// Latest InFlightBatch that has read or write requests from this session.

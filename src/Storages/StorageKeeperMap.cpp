@@ -222,7 +222,7 @@ class StorageKeeperMapSink final : public SinkToStorage
 
 public:
     StorageKeeperMapSink(StorageKeeperMap & storage_, SharedHeader header, ContextPtr context_)
-        : SinkToStorage(header), storage(storage_), context(std::move(context_))
+        : SinkToStorage(std::move(header)), storage(storage_), context(std::move(context_))
     {
         auto primary_key = storage.getPrimaryKey();
         chassert(primary_key.size() == 1);
@@ -391,7 +391,7 @@ public:
         KeyContainerIter end_,
         bool with_version_column_,
         ContextPtr context_)
-        : ISource(header)
+        : ISource(std::move(header))
         , WithContext(std::move(context_))
         , storage(storage_)
         , max_block_size(max_block_size_)
@@ -1023,7 +1023,7 @@ String StorageKeeperMap::getRootPathWithPrefix(const String & path_prefix, const
     return String(prefix) + zk_root_path;
 }
 
-void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger)
+void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, const String & path_prefix_, String zk_root_path_, const String & uuid, LoggerPtr logger)
 {
     zk_root_path_ = getRootPathWithPrefix(path_prefix_, zk_root_path_);
 
@@ -1108,9 +1108,17 @@ bool StorageKeeperMap::dropTableData(
     {
         throw zkutil::KeeperException(Coordination::Error::ZOPERATIONTIMEOUT, "Manually triggered operation timeout");
     });
+    auto throw_if_shutting_down = [&]
+    {
+        if (DatabaseCatalog::instance().isShuttingDown())
+            throw Exception(
+                ErrorCodes::TABLE_WAS_NOT_DROPPED,
+                "Stopped removing the data of the table at {} because the server is shutting down",
+                zk_root_path_);
+    };
     bool remove_data_recursively = zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::REMOVE_RECURSIVE);
     if (!remove_data_recursively)
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true, zkutil::RemoveException{}, throw_if_shutting_down);
 
     bool completely_removed = false;
     Coordination::Requests ops;
@@ -1136,7 +1144,7 @@ bool StorageKeeperMap::dropTableData(
     if (code == Coordination::Error::ZNOTEMPTY && remove_data_recursively)
     {
         remove_data_recursively = false;
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true, zkutil::RemoveException{}, throw_if_shutting_down);
         code = remove_metadata();
     }
     using enum Coordination::Error;

@@ -92,6 +92,14 @@ if (OS_WINDOWS)
 endif ()
 
 add_library(cxx ${SRCS})
+
+# Keep `std::__call_once` out of line: inlined into `std::use_facet`, it makes `use_facet` too big to inline into its
+# callers, and `use_facet` is called per character, e.g. by `boost::to_lower`. CFI builds keep LTO, because `__call_once`
+# makes an indirect call that CFI checks.
+if (NOT ENABLE_CFI)
+    clickhouse_add_no_lto_sources(cxx "${LIBCXX_SOURCE_DIR}/src/call_once.cpp")
+endif ()
+
 set_target_properties(cxx PROPERTIES FOLDER "contrib/libcxx-cmake")
 
 # `std::filesystem::temp_directory_path`: `TMPDIR` (and `TMP`, `TEMP`, `TEMPDIR`), which our code relies on,

@@ -15,16 +15,16 @@ SELECT 'm', map('host', 'h' || toString(number), 'dc', if(number % 2, 'a', 'b'))
 FROM numbers(8);
 
 SELECT '-- selector';
-SELECT * FROM prometheusQuery('prometheus', 'm', 100);
+SELECT * FROM prometheusQuery('prometheus', 'm', time = 100);
 SELECT '-- binary operator';
-SELECT * FROM prometheusQuery('prometheus', 'm * 2', 100);
+SELECT * FROM prometheusQuery('prometheus', 'm * 2', time = 100);
 SELECT '-- aggregation';
-SELECT * FROM prometheusQuery('prometheus', 'sum by (host) (m)', 100);
+SELECT * FROM prometheusQuery('prometheus', 'sum by (host) (m)', time = 100);
 SELECT '-- limitk';
-SELECT * FROM prometheusQuery('prometheus', 'limitk(8, m)', 100);
+SELECT * FROM prometheusQuery('prometheus', 'limitk(8, m)', time = 100);
 
 SELECT '-- topk and bottomk keep the value order';
-SELECT * FROM prometheusQuery('prometheus', 'topk(3, m)', 100);
-SELECT * FROM prometheusQuery('prometheus', 'bottomk(3, m)', 100);
+SELECT * FROM prometheusQuery('prometheus', 'topk(3, m)', time = 100);
+SELECT * FROM prometheusQuery('prometheus', 'bottomk(3, m)', time = 100);
 
 DROP TABLE prometheus;

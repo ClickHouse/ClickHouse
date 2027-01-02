@@ -90,6 +90,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event ExternalProcessingFilesFallbackFromCache;
+    extern const Event FilesystemCacheLoadMetadataMicroseconds;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadRun;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNothingToEvict;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
@@ -119,6 +120,7 @@ namespace DB::ErrorCodes
 {
     extern const int FILECACHE_ACCESS_DENIED;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CANNOT_SCHEDULE_TASK;
 }
 namespace DB::FileCacheSetting
 {
@@ -393,6 +395,21 @@ static void increasePriority(const HolderPtr & holder)
 {
     for (auto & it : *holder)
         it->increasePriority();
+}
+
+/// A promotion skips its downgrade walk when a writer holds or waits for the priority guard, e.g. the
+/// background maintenance task of the cache; the hit is then repeated, as the next read of the segment would do.
+static void increasePriorityWhenGuardIsFree(const HolderPtr & holder)
+{
+    for (size_t attempt = 0; attempt < 1000; ++attempt)
+    {
+        const auto skipped_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheSkippedBusyPriorityLock];
+        increasePriority(holder);
+        if (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheSkippedBusyPriorityLock] == skipped_before)
+            return;
+        sleepForMilliseconds(1);
+    }
+    ADD_FAILURE() << "The promotion was skipped because the priority guard stayed busy";
 }
 
 [[maybe_unused]] static void increasePriority(const HolderPtr & holder, size_t pos)
@@ -801,6 +818,7 @@ TEST_F(FileCacheTest, LRUPolicy)
             bool lets_start_download = false;
             std::mutex mutex;
             std::condition_variable cv;
+            std::promise<void> holder_destroyed;
 
             std::thread other_1([&]
             {
@@ -828,6 +846,9 @@ TEST_F(FileCacheTest, LRUPolicy)
                 file_segment2->wait(file_segment2->range().left, TEST_WAIT_FOR_DOWNLOAD_TIMEOUT_MS);
                 ASSERT_EQ(file_segment2->state(), DB::FileSegment::State::EMPTY);
                 ASSERT_EQ(file_segment2->getOrSetDownloader(), DB::FileSegment::getCallerId());
+                /// The destructor of `holder` wakes this thread while it still holds the key lock,
+                /// and an eviction skips the file segments of a locked key.
+                holder_destroyed.get_future().wait();
                 download(file_segment2);
             });
 
@@ -837,9 +858,13 @@ TEST_F(FileCacheTest, LRUPolicy)
             }
 
             holder = nullptr;
+            holder_destroyed.set_value();
             other_1.join();
             ASSERT_TRUE(file_segment->state() == DB::FileSegment::State::DOWNLOADED);
         }
+
+        assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(2, 4), Range(5, 23), Range(24, 26), Range(27, 27), Range(28, 29) });
+        assertEqual(cache.dumpQueue(), { Range(2, 4), Range(24, 26), Range(27, 27), Range(28, 29), Range(5, 23) });
     }
 
     /// Current cache:    [___][        ][___][_][__]
@@ -1862,6 +1887,74 @@ TEST_F(FileCacheTest, CachedReadBufferReadBigAtPastEndOfFile)
     }
 }
 
+TEST_F(FileCacheTest, CachedReadBufferStopsAtWriteOffset)
+{
+    TestQueryScope query_scope;
+
+    ReadSettings read_settings;
+    read_settings.enable_filesystem_cache = true;
+    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+
+    const std::string data = makeSourceData(10);
+    std::string file_path = fs::current_path() / "test_stops_at_write_offset";
+    writeSourceFile(file_path, data);
+
+    auto read_buffer_creator = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
+    {
+        return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+    };
+
+    DB::FileCacheSettings settings;
+    setupCacheSettings(settings, /* max_file_segment_size */ 10);
+    auto cache = std::make_shared<DB::FileCache>("stops_at_write_offset", settings);
+    cache->initialize();
+
+    auto key = DB::FileCacheKey::fromPath(file_path);
+    const auto & user = FileCache::getCommonOrigin();
+
+    auto make_cached_buffer = [&](size_t buffer_size)
+    {
+        return std::make_shared<CachedOnDiskReadBufferFromFile>(
+            file_path, key, cache, user, read_buffer_creator,
+            read_settings.filesystem_cache_settings, /* remote_fs_buffer_size */ buffer_size, /* local_fs_buffer_size */ buffer_size,
+            "test", data.size(), false, false, std::nullopt, nullptr);
+    };
+
+    /// Pin the single segment [0, 9].
+    auto probe = cache->getOrSet(key, 0, data.size(), data.size(), {}, 0, user);
+    ASSERT_EQ(probe->size(), 1);
+
+    auto first_reader = make_cached_buffer(2);
+    ASSERT_TRUE(first_reader->next());
+    ASSERT_EQ(probe->front().state(), State::PARTIALLY_DOWNLOADED);
+    ASSERT_EQ(probe->front().getCurrentWriteOffset(), 2);
+
+    /// The file as a reader can see it during the append of the next 4 bytes: it has the new size, but not the data yet.
+    const std::string cache_file_path = probe->front().getPath();
+    {
+        WriteBufferFromFile wb(cache_file_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_APPEND | O_CLOEXEC);
+        wb.write(std::string(4, '\0').data(), 4);
+        wb.finalize();
+    }
+    ASSERT_EQ(fs::file_size(cache_file_path), 6);
+
+    auto second_reader = make_cached_buffer(8);
+
+    /// The callback cancels the read after its first step.
+    std::vector<char> to(data.size(), '*');
+    EXPECT_EQ(second_reader->readBigAt(to.data(), to.size(), 0, [](size_t) { return true; }), 2);
+    EXPECT_EQ(std::string(to.data(), 2), data.substr(0, 2));
+
+    ASSERT_TRUE(second_reader->next());
+    EXPECT_EQ(std::string(second_reader->buffer().begin(), second_reader->buffer().end()), data.substr(0, 2));
+
+    fs::resize_file(cache_file_path, 2);
+    WriteBufferFromOwnString result;
+    copyData(*second_reader, result);
+    EXPECT_EQ(result.str(), data);
+    EXPECT_EQ(probe->front().state(), State::DOWNLOADED);
+}
+
 TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 {
     ServerUUID::setRandomForUnitTests();
@@ -1887,12 +1980,12 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 
         /// We allocate buffer of size min(stat.compressed_size, DBMS_DEFAULT_BUFFER_SIZE)
         /// We do care about buffer size because realistic external group by could generate 10^5 temporary files
-        ASSERT_EQ(stat.compressed_size, 64);
+        ASSERT_EQ(stat.compressed_size, 65);
 
         auto reader = stream.getReadStream();
         auto * read_buf = reader.getHolder();
         const auto & internal_buffer = static_cast<TemporaryDataReadBuffer *>(read_buf)->compressed_buf.getHolder()->internalBuffer();
-        ASSERT_EQ(internal_buffer.size(), 64);
+        ASSERT_EQ(internal_buffer.size(), 65);
     }
 
     /// Temporary data stored on disk
@@ -1910,8 +2003,229 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
         stream->write(block);
         auto stat = stream.finishWriting();
 
-        ASSERT_EQ(stat.compressed_size, 64);
+        ASSERT_EQ(stat.compressed_size, 65);
     }
+}
+
+/// A temporary buffer created with a reservation in the cache: the space is taken before anything is written, the data
+/// reads back, and the file and its reservation go with the buffer. A reservation the cache cannot hold is refused with
+/// nothing created or reserved.
+TEST_F(FileCacheTest, TemporaryDataWithReservation)
+try
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+
+    DB::FileCache file_cache("temporary_data_with_reservation", settings);
+    file_cache.initialize();
+
+    auto tmp_data_scope = std::make_shared<TemporaryDataOnDiskScope>(TemporaryDataOnDiskSettings{}, &file_cache);
+
+    {
+        auto reserved = TemporaryDataBuffer::tryCreateWithReservation(tmp_data_scope, 4_KiB);
+        ASSERT_EQ(reserved.result, TemporaryDataReserveResult::Reserved);
+        ASSERT_TRUE(reserved.buffer);
+        ASSERT_GE(file_cache.getUsedCacheSize(), 4_KiB);
+        ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 4_KiB);
+
+        reserved.buffer->write("1234567890", 10);
+        reserved.buffer->write("abcde", 5);
+        auto read_buf = reserved.buffer->read();
+
+        char buf[15];
+        ASSERT_EQ(read_buf->read(buf, 15), 15);
+        ASSERT_EQ(std::string(buf, 15), "1234567890abcde");
+        ASSERT_EQ(read_buf->read(buf, 15), 0);
+    }
+
+    ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+    ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 0);
+
+    {
+        auto reserved = TemporaryDataBuffer::tryCreateWithReservation(tmp_data_scope, 20_KiB);
+        ASSERT_NE(reserved.result, TemporaryDataReserveResult::Reserved);
+        ASSERT_FALSE(reserved.buffer);
+        ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+        ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 0);
+    }
+}
+catch (...)
+{
+    LOG_ERROR(testLog(), "{}", getCurrentExceptionMessage(true));
+    throw;
+}
+
+/// A limit of temporary data in bytes wins over a ratio; a ratio applies to the root limit capped by the total size, or
+/// to the one of them that is known.
+TEST(TemporaryDataLimit, BytesOrRatioOfTotalSize)
+{
+    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 0, 1000), 100);
+    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 0, std::nullopt), 100);
+    ASSERT_EQ(getTemporaryDataLimit(100, 0.5, 10, 1000), 100);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 0, 1000), 300);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 0, std::nullopt), 0);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0, 0, 1000), 0);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0, 100, 1000), 0);
+    /// A ratio that rounds down to nothing still limits, since 0 means no limit.
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.001, 0, 10), 1);
+
+    /// A root limit smaller than the total size, larger than it, and with the total size unknown.
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 100, 1000), 30);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 10000, 1000), 300);
+    ASSERT_EQ(getTemporaryDataLimit(0, 0.3, 100, std::nullopt), 30);
+}
+
+/// The reservation of a temporary buffer in the cache grows while it is written. A refusal by a limit of the scopes
+/// changes nothing; a refusal by the cache makes the file unwritable, but what it holds is finished and reads back.
+TEST_F(FileCacheTest, TemporaryDataReserveMore)
+try
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+
+    DB::FileCache file_cache("temporary_data_reserve_more", settings);
+    file_cache.initialize();
+
+    /// The limit of the scopes is above the cache's size, so that the cache is the one to refuse at the end.
+    TemporaryDataOnDiskSettings root_settings;
+    root_settings.max_size_on_disk = 32_KiB;
+    auto root_scope = std::make_shared<TemporaryDataOnDiskScope>(root_settings, &file_cache);
+    auto tmp_data_scope = root_scope->childScope({});
+    /// The limit of the parent counts for the child.
+    ASSERT_EQ(tmp_data_scope->getRemainingSize(), 32_KiB);
+
+    const std::string first(100, 'a');
+    const std::string second(100, 'b');
+    {
+        auto reserved = TemporaryDataBuffer::tryCreateWithReservation(tmp_data_scope, 2_KiB);
+        ASSERT_EQ(reserved.result, TemporaryDataReserveResult::Reserved);
+        auto & buffer = *reserved.buffer;
+        ASSERT_EQ(tmp_data_scope->getRemainingSize(), 30_KiB);
+
+        buffer.write(first.data(), first.size());
+        buffer.flushToFile();
+        ASSERT_EQ(buffer.tryReserveMore(2_KiB), TemporaryDataReserveResult::Reserved);
+        ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 4_KiB);
+        ASSERT_GE(file_cache.getUsedCacheSize(), 4_KiB);
+
+        /// The limit of the parent refuses before the cache is asked.
+        ASSERT_EQ(buffer.tryReserveMore(40_KiB), TemporaryDataReserveResult::NotEnoughSpace);
+        ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 4_KiB);
+
+        buffer.write(second.data(), second.size());
+        buffer.flushToFile();
+        /// More than the cache can hold: the cache refuses, and the segment takes no more writes.
+        ASSERT_NE(buffer.tryReserveMore(8_KiB), TemporaryDataReserveResult::Reserved);
+        ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 4_KiB);
+
+        auto read_buf = buffer.read();
+        std::string read_back(first.size() + second.size(), '\0');
+        ASSERT_EQ(read_buf->read(read_back.data(), read_back.size()), read_back.size());
+        ASSERT_EQ(read_back, first + second);
+        char extra = 0;
+        ASSERT_EQ(read_buf->read(&extra, 1), 0);
+    }
+
+    ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+    ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 0);
+    ASSERT_EQ(root_scope->currentCompressedSize(), 0);
+}
+catch (...)
+{
+    LOG_ERROR(testLog(), "{}", getCurrentExceptionMessage(true));
+    throw;
+}
+
+namespace
+{
+
+/// A local disk that counts the bytes its live reservations hold.
+class DiskLocalCountingReservations final : public DiskLocal
+{
+public:
+    using DiskLocal::DiskLocal;
+    using DiskLocal::reserve;
+
+    ReservationPtr reserve(UInt64 bytes) override
+    {
+        auto reservation = DiskLocal::reserve(bytes);
+        if (!reservation)
+            return {};
+        return std::make_unique<CountedReservation>(std::move(reservation), reserved_bytes);
+    }
+
+    size_t reserved_bytes = 0;
+
+private:
+    class CountedReservation final : public IReservation
+    {
+    public:
+        CountedReservation(ReservationPtr impl_, size_t & counter_) : impl(std::move(impl_)), counter(counter_) { counter += impl->getSize(); }
+        ~CountedReservation() override { counter -= impl->getSize(); }
+
+        [[nodiscard]] UInt64 getSize() const override { return impl->getSize(); }
+        [[nodiscard]] std::optional<UInt64> getUnreservedSpace() const override { return impl->getUnreservedSpace(); }
+        [[nodiscard]] DiskPtr getDisk(size_t i) const override { return impl->getDisk(i); }
+        [[nodiscard]] Disks getDisks() const override { return impl->getDisks(); }
+
+        void update(UInt64 new_size) override
+        {
+            counter -= impl->getSize();
+            impl->update(new_size);
+            counter += new_size;
+        }
+
+    private:
+        ReservationPtr impl;
+        size_t & counter;
+    };
+};
+
+}
+
+/// A temporary file on a local disk keeps reserved only what its writes have not used yet, since the disk counts the
+/// written bytes as used space already.
+TEST(TemporaryDataOnLocalDisk, ReservationShrinksAsWritten)
+{
+    DiskPtr directory;
+    SCOPE_EXIT_SAFE(destroyDisk(directory));
+    directory = createDisk("temporary_data_local_reservation_test_dir");
+
+    auto disk = std::make_shared<DiskLocalCountingReservations>("local_disk", directory->getPath());
+    VolumePtr volume = std::make_shared<SingleDiskVolume>("volume", disk);
+    auto tmp_data_scope = std::make_shared<TemporaryDataOnDiskScope>(TemporaryDataOnDiskSettings{}, volume);
+
+    const std::string data(100, 'a');
+    {
+        auto reserved = TemporaryDataBuffer::tryCreateWithReservation(tmp_data_scope, 2_KiB);
+        ASSERT_EQ(reserved.result, TemporaryDataReserveResult::Reserved);
+        auto & buffer = *reserved.buffer;
+        ASSERT_EQ(disk->reserved_bytes, 2_KiB);
+
+        buffer.write(data.data(), data.size());
+        buffer.flushToFile();
+        ASSERT_EQ(disk->reserved_bytes, 2_KiB - buffer.getStat().compressed_size);
+
+        /// The unused part of the two reservations stays reserved, in one of them.
+        ASSERT_EQ(buffer.tryReserveMore(2_KiB), TemporaryDataReserveResult::Reserved);
+        buffer.write(data.data(), data.size());
+        buffer.flushToFile();
+        ASSERT_EQ(disk->reserved_bytes, 4_KiB - buffer.getStat().compressed_size);
+
+        buffer.finishWriting();
+        ASSERT_EQ(disk->reserved_bytes, 0);
+    }
+    ASSERT_EQ(tmp_data_scope->currentCompressedSize(), 0);
 }
 
 /// With a fallback volume, a temporary file is written to the cache while the cache has space for it,
@@ -2123,7 +2437,8 @@ try
     const auto & user = FileCache::getCommonOrigin();
 
     {
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), settings);
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), settings);
         cache.initialize();
         auto key = FileCacheKey::fromPath("key1");
 
@@ -2137,7 +2452,7 @@ try
             assertEqual(holder, { Range(offset, offset + size - 1) }, { State::DOWNLOADED });
         };
 
-        auto check_covering_range = [&](size_t offset, size_t size, Ranges covering_ranges)
+        auto check_covering_range = [&](size_t offset, size_t size, const Ranges & covering_ranges)
         {
             auto holder = cache.getOrSet(key, offset, size, file_size, {}, 0, user);
             std::vector<State> states(covering_ranges.size(), State::DOWNLOADED);
@@ -2496,7 +2811,8 @@ TEST_F(FileCacheTest, DynamicResizeConcurrentWithReservations)
             try
             {
                 DB::FileCacheSettings new_settings = resizer_actual_settings;
-                new_settings[FileCacheSetting::max_size] = (toggle++ % 2 == 0) ? max_size_small : max_size_large;
+                new_settings[FileCacheSetting::max_size] = (toggle % 2 == 0) ? max_size_small : max_size_large;
+                ++toggle;
                 cache->applySettingsIfPossible(new_settings, resizer_actual_settings);
             }
             catch (...)
@@ -2902,6 +3218,61 @@ TEST_F(FileCacheTest, FileCacheGetOrSet)
     {
         auto holder = cache.getOrSet(key, 0, 25, /* file_size */20, {}, 0, user, /* boundary_alignment */30);
         assertEqual(holder, { Range(0, 19) }, { State::EMPTY });
+    }
+}
+
+TEST_F(FileCacheTest, GetOrSetSplitIntoCells)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 1_GiB;
+    settings[FileCacheSetting::max_elements] = 100;
+    settings[FileCacheSetting::max_file_segment_size] = 32_MiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_MiB;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+
+    const auto & origin = FileCache::getCommonOrigin();
+    const size_t file_size = 10_MiB;
+
+    auto cache = DB::FileCache("split_into_cells", settings);
+    cache.initialize();
+
+    {
+        /// A hole that starts off the grid ends at the next cell line (cell = 4 MiB over the 1 MiB alignment).
+        const auto key = DB::FileCacheKey::fromPath("key1");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 99), Range(100, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key2");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key3");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin);
+        assertEqual(holder, { Range(0, 99), Range(100, file_size - 1) }, { State::EMPTY, State::EMPTY });
+    }
+    {
+        /// An alignment of at least 4 MiB is the cell itself.
+        const auto key = DB::FileCacheKey::fromPath("key4");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, 8_MiB, /* split_into_cells */true);
+        assertEqual(holder, { Range(0, 8_MiB - 1), Range(8_MiB, file_size - 1) }, { State::EMPTY, State::EMPTY });
     }
 }
 
@@ -3408,6 +3779,69 @@ TEST_F(FileCacheTest, FailedEvictionRestorePreservesInvariants)
     }
 }
 
+TEST_F(FileCacheTest, DynamicResizeEvictsManyFileSegmentsOfOneKey)
+{
+    /// More candidates of one key than `EvictionCandidates::evict` handles per key lock hold.
+    const size_t file_segments_num = 1500;
+    const size_t file_segments_num_after_resize = 10;
+
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    Poco::XML::DOMParser dom_parser;
+    std::string xml(R"CONFIG(<clickhouse></clickhouse>)CONFIG");
+    Poco::AutoPtr<Poco::XML::Document> document = dom_parser.parseString(xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(document);
+    getMutableContext().context->setConfig(config);
+
+    auto query_context = DB::Context::createCopy(getContext().context);
+    query_context->makeQueryContext();
+    query_context->setCurrentQueryId("resize_evicts_many_file_segments");
+    chassert(&DB::CurrentThread::get() == &thread_status);
+    auto query_scope_holder = DB::QueryScope::create(query_context);
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = file_segments_num;
+    settings[FileCacheSetting::max_elements] = file_segments_num;
+    settings[FileCacheSetting::max_file_segment_size] = 1;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    settings[FileCacheSetting::allow_dynamic_cache_resize] = true;
+
+    auto cache = std::make_shared<DB::FileCache>("resize_evicts_many_file_segments", settings);
+    cache->initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = DB::FileCacheKey::fromPath("resize_evicts_many_file_segments_key");
+
+    {
+        auto holder = cache->getOrSet(key, 0, file_segments_num, /*file_size=*/file_segments_num, {}, 0, user);
+        ASSERT_EQ(holder->size(), file_segments_num);
+        download(holder);
+    }
+    ASSERT_EQ(cache->getFileSegmentsNum(), file_segments_num);
+
+    DB::FileCacheSettings new_settings = settings;
+    new_settings[FileCacheSetting::max_size] = file_segments_num_after_resize;
+    new_settings[FileCacheSetting::max_elements] = file_segments_num_after_resize;
+    DB::FileCacheSettings actual_settings = settings;
+
+    ASSERT_NO_THROW(cache->applySettingsIfPossible(new_settings, actual_settings));
+    ASSERT_EQ(actual_settings[FileCacheSetting::max_elements].value, file_segments_num_after_resize);
+
+    const auto infos = cache->getFileSegmentInfos(key, user.user_id);
+    ASSERT_EQ(infos.size(), file_segments_num_after_resize);
+
+    /// Exactly the files of the remaining file segments are left on disk.
+    const auto key_str = key.toString();
+    const auto key_directory = fs::path(cache_base_path) / key_str.substr(0, 3) / key_str;
+    ASSERT_EQ(std::distance(fs::directory_iterator(key_directory), fs::directory_iterator{}), file_segments_num_after_resize);
+    for (const auto & info : infos)
+        ASSERT_TRUE(fs::exists(info.path));
+}
+
 TEST_F(FileCacheTest, EvictionMetricsTryIncreasePriority)
 {
     /// Regression: when tryIncreasePriority promotes a probationary entry and the
@@ -3489,7 +3923,7 @@ TEST_F(FileCacheTest, EvictionMetricsTryIncreasePriority)
 
     /// Promote C: protected full → downgrade A (releasable) → probationary has no
     /// room (C holds its slot with a Moving flag) → D (releasable) is evicted.
-    increasePriority(holderC);
+    increasePriorityWhenGuardIsFree(holderC);
 
     EXPECT_GT(sum_dim("filesystem_cache_evictions_total") - evictions_before, 0.0)
         << "Promotion-induced probationary eviction must be counted in the metric";
@@ -3703,7 +4137,8 @@ TEST_F(FileCacheTest, EvictionMetricsRuntimeToggle)
     size_t round = 0;
     auto force_evictions = [&]
     {
-        auto key = FileCacheKey::fromPath("toggle_key_" + std::to_string(round++));
+        auto key = FileCacheKey::fromPath("toggle_key_" + std::to_string(round));
+        ++round;
         for (size_t i = 0; i < 8; ++i)
         {
             auto holder = cache.getOrSet(key, i * 10, 5, static_cast<size_t>(-1), {}, 0, FileCache::getCommonOrigin());
@@ -3745,14 +4180,14 @@ namespace
     /// Creators for SplitFileCachePriority inner queues used by the split-cache tests below.
     std::unique_ptr<IFileCachePriority> makeLRUInner(
         IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements,
-        double /* size_ratio */, size_t /* overcommit_step */, String desc)
+        double /* size_ratio */, size_t /* overcommit_step */, const String & desc)
     {
         return std::make_unique<LRUFileCachePriority>(queue_type, max_size, max_elements, desc);
     }
 
     std::unique_ptr<IFileCachePriority> makeSLRUInner(
         IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements,
-        double size_ratio, size_t /* overcommit_step */, String desc)
+        double size_ratio, size_t /* overcommit_step */, const String & desc)
     {
         return std::make_unique<SLRUFileCachePriority>(queue_type, max_size, max_elements, size_ratio, desc);
     }
@@ -4868,7 +5303,7 @@ TEST_F(FileCacheTest, SLRUPromotionSkippedWhilePriorityGuardIsBusy)
     assertProbationary(cache->dumpQueue(), { Range(50, 59) });
 
     /// With the guard free the same hit downgrades [0, 9] and promotes.
-    hit(50, 10);
+    increasePriorityWhenGuardIsFree(cache->getOrSet(key, 50, 10, file_size, {}, 0, user));
     assertProtected(cache->dumpQueue(), { Range(10, 29), Range(30, 49), Range(50, 59) });
     assertProbationary(cache->dumpQueue(), { Range(0, 9) });
 }
@@ -6306,6 +6741,63 @@ TEST_F(FileCacheTest, FailedLoadDoesNotLeaveEmptyKeyDirectoriesInCleanupQueue)
         ASSERT_FALSE(fs::exists(directory)) << directory;
 }
 
+TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    /// A directory which is not empty and not named by a key fails the load.
+    const auto bad_directory = getKeyDirectory(FileCacheKey::fromPath("key")).parent_path() / "not_a_key";
+    fs::create_directories(bad_directory);
+    std::ofstream(bad_directory / "0").close();
+
+    /// Take an error which an earlier test may have left in the global thread pool.
+    {
+        CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+        SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+        try
+        {
+            ThreadFromGlobalPool([] {}).join();
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: only the error of the failed load below is checked
+        {
+        }
+    }
+
+    auto settings = getSettingsForLoadTests(/* max_size */ 1000);
+    settings[FileCacheSetting::load_metadata_asynchronously] = true;
+    const auto load_metadata_microseconds_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds];
+    {
+        auto cache = DB::FileCache("FailedAsynchronousLoad", settings);
+        cache.initialize();
+
+        /// The cache shutdown stops the load, so it must fail before the cache is destroyed.
+        Stopwatch watch;
+        while (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds] == load_metadata_microseconds_before)
+        {
+            ASSERT_LT(watch.elapsedSeconds(), 60) << "The metadata load did not finish";
+            sleepForMilliseconds(10);
+        }
+        ASSERT_THROW(cache.getEvictionPolicyType(), DB::Exception);
+    }
+
+    /// The pool worker keeps the error of a finished job only after `join` returns.
+    sleepForMilliseconds(100);
+
+    /// A thread which fails to start must report its own error and not the one of the failed load.
+    CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+    SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+    try
+    {
+        ThreadFromGlobalPool([] {}).join();
+        FAIL() << "Expected CANNOT_SCHEDULE_TASK";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::CANNOT_SCHEDULE_TASK) << e.displayText();
+    }
+}
+
 TEST_F(FileCacheTest, LoadMetadataCountsKeysWithoutFileSegments)
 {
     ServerUUID::setRandomForUnitTests();
@@ -6500,4 +6992,189 @@ TEST_F(FileCacheTest, RemovedKeyDoesNotComeBackFromDuplicateFile)
     cache.initialize();
     ASSERT_EQ(cache.getUsedCacheSize(), 0);
     ASSERT_EQ(countFilesInKeyDirectories(), 0);
+}
+
+namespace
+{
+
+/// More than the removal and the walks handle per key lock hold.
+constexpr size_t MANY_FILE_SEGMENTS = 2500;
+
+DB::FileCacheSettings getSettingsForManyFileSegments()
+{
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    /// All file segments are held at once, which would not fit into the probationary queue of SLRU.
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    settings[FileCacheSetting::max_size] = 2 * MANY_FILE_SEGMENTS;
+    settings[FileCacheSetting::max_elements] = 2 * MANY_FILE_SEGMENTS;
+    settings[FileCacheSetting::max_file_segment_size] = 1;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    return settings;
+}
+
+/// Drops the cache in another thread, which stops at `pause_point` until `finish` is called.
+class PausedCacheDrop
+{
+public:
+    PausedCacheDrop(DB::FileCache & cache, const std::string & pause_point_)
+        : pause_point(pause_point_)
+    {
+        FailPointInjection::enableFailPoint(pause_point);
+        thread = std::thread([&cache]
+        {
+            DB::ThreadStatus thread_status;
+            cache.removeAllReleasable(FileCache::getCommonOrigin().user_id);
+        });
+        FailPointInjection::waitForPause(pause_point);
+    }
+
+    ~PausedCacheDrop() { finish(); }
+
+    void finish()
+    {
+        FailPointInjection::disableFailPoint(pause_point);
+        if (thread.joinable())
+            thread.join();
+    }
+
+private:
+    const std::string pause_point;
+    std::thread thread;
+};
+
+/// Downloads the first file segment of a key whose directory does not exist.
+void downloadToNewKeyDirectory(DB::FileCache & cache, const FileCacheKey & key, size_t size, size_t file_size)
+{
+    auto holder = cache.getOrSet(key, 0, size, file_size, {}, 0, FileCache::getCommonOrigin());
+    auto file_segment = get(holder, 0);
+    ASSERT_EQ(file_segment->getOrSetDownloader(), FileSegment::getCallerId());
+    std::string failure_reason;
+    ASSERT_TRUE(file_segment->reserve(size, 1000, failure_reason)) << failure_reason;
+    /// The reservation creates the directory. Checked before `download`, which would create a missing one itself.
+    ASSERT_TRUE(fs::exists(getKeyDirectory(key)));
+    download(cache_base_path, *file_segment);
+}
+
+}
+
+TEST_F(FileCacheTest, DropCacheRemovesManyFileSegmentsExceptHeld)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto cache = DB::FileCache("drop_many_file_segments", getSettingsForManyFileSegments());
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const auto key = DB::FileCacheKey::fromPath("drop_many_file_segments");
+    download(cache.getOrSet(key, 0, MANY_FILE_SEGMENTS, MANY_FILE_SEGMENTS, {}, 0, user));
+    ASSERT_EQ(cache.getFileSegmentsNum(), MANY_FILE_SEGMENTS);
+
+    const size_t held_offset = MANY_FILE_SEGMENTS / 2;
+    auto held = cache.getOrSet(key, held_offset, 1, MANY_FILE_SEGMENTS, {}, 0, user);
+    cache.removeAllReleasable(user.user_id);
+
+    assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(held_offset, held_offset) });
+    ASSERT_EQ(cache.getUsedCacheSize(), 1);
+    ASSERT_EQ(countFilesInKeyDirectories(), 1);
+
+    held = nullptr;
+    cache.removeAllReleasable(user.user_id);
+    ASSERT_EQ(cache.getUsedCacheSize(), 0);
+    ASSERT_FALSE(fs::exists(getKeyDirectory(key)));
+}
+
+TEST_F(FileCacheTest, KeyIsUsedAgainWhileDropCacheRemovesIt)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto settings = getSettingsForManyFileSegments();
+    settings[FileCacheSetting::max_file_segment_size] = 10;
+    auto cache = DB::FileCache("reuse_key_during_drop", settings);
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = 100;
+    const auto key = DB::FileCacheKey::fromPath("reuse_key_during_drop");
+    download(cache.getOrSet(key, 0, 10, file_size, {}, 0, user));
+
+    PausedCacheDrop drop(cache, "file_cache_pause_key_removal_after_deleting_directory");
+    ASSERT_FALSE(fs::exists(getKeyDirectory(key)));
+
+    ASSERT_NO_FATAL_FAILURE(downloadToNewKeyDirectory(cache, key, 10, file_size));
+    drop.finish();
+
+    assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(0, 9) });
+    ASSERT_EQ(countFilesInKeyDirectories(), 1);
+}
+
+TEST_F(FileCacheTest, KeyIsUsedAndEmptiedAgainWhileDropCacheRemovesIt)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto settings = getSettingsForManyFileSegments();
+    settings[FileCacheSetting::max_file_segment_size] = 10;
+    auto cache = DB::FileCache("empty_key_again_during_drop", settings);
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const size_t file_size = 100;
+    const auto key = DB::FileCacheKey::fromPath("empty_key_again_during_drop");
+    download(cache.getOrSet(key, 0, 10, file_size, {}, 0, user));
+
+    /// Keeps the key in metadata until the drop has checked it.
+    const std::string cleanup_pause_point = "file_cache_pause_cleanup_of_emptied_key";
+    FailPointInjection::enableFailPoint(cleanup_pause_point);
+    SCOPE_EXIT({ FailPointInjection::disableFailPoint(cleanup_pause_point); });
+
+    PausedCacheDrop drop(cache, "file_cache_pause_key_removal_after_deleting_directory");
+    ASSERT_NO_FATAL_FAILURE(downloadToNewKeyDirectory(cache, key, 10, file_size));
+    cache.removeFileSegment(key, 0, user.user_id);
+    drop.finish();
+
+    /// The drop must leave the key to the cleanup thread, or nobody would remove the new directory.
+    FailPointInjection::disableFailPoint(cleanup_pause_point);
+    Stopwatch watch;
+    while (fs::exists(getKeyDirectory(key)))
+    {
+        ASSERT_LT(watch.elapsedSeconds(), 60) << "The key directory was not removed";
+        sleepForMilliseconds(10);
+    }
+}
+
+TEST_F(FileCacheTest, WalkAndSyncManyFileSegments)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    auto cache = DB::FileCache("walk_many_file_segments", getSettingsForManyFileSegments());
+    cache.initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    const auto key = DB::FileCacheKey::fromPath("walk_many_file_segments");
+    const auto other_key = DB::FileCacheKey::fromPath("walk_many_file_segments_other");
+    download(cache.getOrSet(key, 0, MANY_FILE_SEGMENTS, MANY_FILE_SEGMENTS, {}, 0, user));
+    download(cache.getOrSet(other_key, 0, 1, 1, {}, 0, user));
+
+    std::set<std::pair<FileCacheKey, size_t>> visited;
+    cache.iterate([&](const FileSegmentInfo & info) { ASSERT_TRUE(visited.emplace(info.key, info.offset).second); }, user.user_id);
+    ASSERT_EQ(visited.size(), MANY_FILE_SEGMENTS + 1);
+
+    const size_t offset_without_file = 5;
+    const size_t offset_with_wrong_size = MANY_FILE_SEGMENTS - 5;
+    /// Taken before the file is removed: `getOrSet` randomly checks that the files of all file segments exist.
+    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
+    fs::remove(cache.getFileSegmentPath(key, offset_without_file, FileSegmentKind::Regular, user, /* size */1));
+    fs::resize_file(cache.getFileSegmentPath(key, offset_with_wrong_size, FileSegmentKind::Regular, user, /* size */1), 3);
+
+    /// A broken file segment in use is left until it is released.
+    assertEqual(cache.sync(), { Range(offset_with_wrong_size, offset_with_wrong_size) });
+    held = nullptr;
+    assertEqual(cache.sync(), { Range(offset_without_file, offset_without_file) });
+    ASSERT_EQ(cache.getFileSegmentsNum(), MANY_FILE_SEGMENTS - 1);
+    ASSERT_TRUE(cache.sync().empty());
 }

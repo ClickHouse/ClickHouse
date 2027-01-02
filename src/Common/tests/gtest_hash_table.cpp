@@ -4,6 +4,7 @@
 #include <random>
 #include <ranges>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <Interpreters/AggregationCommon.h>
 
@@ -600,7 +601,10 @@ void checkGrowthAllocations()
         GrowthTrackingAllocator::peak_bytes = initial_bytes;
         const size_t growth_memory = table.estimateGrowthMemory(additional_keys);
         for (size_t i = 0; i < additional_keys; ++i)
-            table.insert(next_key++);
+        {
+            table.insert(next_key);
+            ++next_key;
+        }
         EXPECT_EQ(GrowthTrackingAllocator::peak_bytes, initial_bytes + growth_memory);
     }
 }
@@ -876,6 +880,52 @@ TEST(HashTableRobinHood, ReserveSerializationAndTwoLevel)
     deserialized.checkInvariants();
 }
 
+
+namespace
+{
+
+template <typename T>
+size_t countDistinctDefaultHashes(const std::vector<T> & keys)
+{
+    std::unordered_set<size_t> hashes;
+    for (const auto & key : keys)
+        hashes.insert(DefaultHash<T>{}(key));
+    return hashes.size();
+}
+
+}
+
+TEST(DefaultHash, WideIntegersAndDecimalsMixAllWords)
+{
+    /// These keys collide if the 64-bit words are folded with XOR: their words are equal, or they differ only in the highest word.
+    std::vector<Int128> keys128;
+    std::vector<Int256> keys256;
+    for (Int64 k = -100; k <= 100; ++k)
+    {
+        keys128.push_back(Int128(k) * ((Int128(1) << 64) + 1));
+        keys256.push_back(Int256(k) << 192);
+    }
+
+    EXPECT_EQ(countDistinctDefaultHashes(keys128), keys128.size());
+    EXPECT_EQ(countDistinctDefaultHashes(keys256), keys256.size());
+    EXPECT_EQ(countDistinctDefaultHashes(std::vector<Decimal128>(keys128.begin(), keys128.end())), keys128.size());
+    EXPECT_EQ(countDistinctDefaultHashes(std::vector<Decimal256>(keys256.begin(), keys256.end())), keys256.size());
+
+    /// With XOR folding, `v` collides with `-v - 1`.
+    std::vector<Int128> small128;
+    std::vector<Int256> small256;
+    for (Int64 k = -100; k <= 100; ++k)
+    {
+        small128.push_back(k);
+        small256.push_back(k);
+    }
+
+    EXPECT_EQ(countDistinctDefaultHashes(small128), small128.size());
+    EXPECT_EQ(countDistinctDefaultHashes(small256), small256.size());
+    EXPECT_EQ(countDistinctDefaultHashes(std::vector<Decimal128>(small128.begin(), small128.end())), small128.size());
+    EXPECT_EQ(countDistinctDefaultHashes(std::vector<Decimal256>(small256.begin(), small256.end())), small256.size());
+}
+
 namespace
 {
 
@@ -969,56 +1019,91 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     ASSERT_FALSE(never_sized.isRobinHood());
 }
 
-TEST(HashTableRobinHood, HalveInRobinHoodMode)
+TEST(HashTableRobinHood, GrowerFallsBackToHalfFullOnLongShifts)
 {
-    struct Map : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>
+    RobinHoodTestGrower grower;
+    grower.set(1000);
+    ASSERT_EQ(grower.bufSize(), 2048);
+    ASSERT_TRUE(grower.isRobinHood());
+    ASSERT_FALSE(grower.overflow(1843));
+    ASSERT_TRUE(grower.overflow(1844));
+
+    /// Short shifts change nothing, however many.
+    for (size_t i = 0; i < 1000; ++i)
+        ASSERT_FALSE(grower.onCellsShifted(64, 500));
+    ASSERT_FALSE(grower.overflow(1843));
+
+    /// Long shifts, one after another: the hash table that is less than half full will grow when it is half full.
+    for (size_t i = 0; i < 4; ++i)
+        ASSERT_FALSE(grower.onCellsShifted(1000, 500));
+    ASSERT_TRUE(grower.onCellsShifted(1000, 500));
+    ASSERT_TRUE(grower.isRobinHood());
+    ASSERT_FALSE(grower.overflow(1024));
+    ASSERT_TRUE(grower.overflow(1025));
+
+    /// The growth restores the higher load factor.
+    grower.increaseSize();
+    ASSERT_EQ(grower.bufSize(), 4096);
+    ASSERT_FALSE(grower.overflow(3686));
+    ASSERT_TRUE(grower.overflow(3687));
+
+    /// The hash table that is more than half full grows on the insert that moved the cells.
+    for (size_t i = 0; i < 4; ++i)
+        ASSERT_FALSE(grower.onCellsShifted(1000, 3000));
+    ASSERT_TRUE(grower.onCellsShifted(1000, 3000));
+    ASSERT_FALSE(grower.overflow(3000));
+    ASSERT_TRUE(grower.overflow(3001));
+
+    /// A hash table that is in the Robin Hood mode to save memory does not grow sooner.
+    LatchingBudget yes(1);
+    RobinHoodTestGrower on_memory_pressure;
+    on_memory_pressure.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &yes);
+    on_memory_pressure.set(600);
+    ASSERT_EQ(on_memory_pressure.bufSize(), 1024);
+    ASSERT_TRUE(on_memory_pressure.isRobinHood());
+    for (size_t i = 0; i < 100; ++i)
+        ASSERT_FALSE(on_memory_pressure.onCellsShifted(1000, 300));
+    ASSERT_FALSE(on_memory_pressure.overflow(921));
+    ASSERT_TRUE(on_memory_pressure.overflow(922));
+}
+
+TEST(HashTableRobinHood, FallsBackToHalfFullWhenKeysPileUp)
+{
+    /// The place of a key is the key modulo the buffer size.
+    using Map = HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, TrivialHash, RobinHoodTestGrower>>;
+    static constexpr UInt64 num_keys = 1500;
+    static constexpr UInt64 buf_size = 4096;
+
+    const auto fill = [](Map & map, UInt64 offset_of_second_half)
     {
-        void setMode(RobinHoodMode mode, HashTableGrowthBudget * budget) { this->grower.setRobinHoodMode(mode, budget); }
+        map.reserve(2 * num_keys);
+        ASSERT_EQ(map.getBufferSizeInCells(), buf_size);
+        ASSERT_TRUE(map.isRobinHoodMode());
+
+        for (UInt64 key = 1; key <= num_keys; ++key)
+            map[key] = key;
+        for (UInt64 key = 1; key <= num_keys; ++key)
+            map[offset_of_second_half + key] = key;
+
+        map.checkInvariants();
+        ASSERT_EQ(map.size(), 2 * num_keys);
+        for (UInt64 key = 1; key <= num_keys; ++key)
+        {
+            ASSERT_TRUE(map.find(key));
+            ASSERT_TRUE(map.find(offset_of_second_half + key));
+        }
     };
-    constexpr size_t cell_bytes = sizeof(Map::cell_type);
-    LatchingBudget never_latches(size_t(1) << 40);
 
-    /// 300 keys grow the hash table to 1024 cells. Half the cells hold up to 460 keys in the Robin Hood mode.
-    Map map;
-    map.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
-    for (UInt64 key = 0; key < 300; ++key)
-        map[key] = key * 10;
-    ASSERT_EQ(map.getBufferSizeInBytes(), 1024 * cell_bytes);
-    ASSERT_FALSE(map.isRobinHoodMode());
+    /// Every key has a place of its own, so no insert moves other cells, and the keys fit into the buffer.
+    Map spread;
+    fill(spread, 2000);
+    ASSERT_EQ(spread.getBufferSizeInCells(), buf_size);
 
-    ASSERT_EQ(map.bytesFreedByHalving(), 512 * cell_bytes);
-    ASSERT_EQ(map.halveInRobinHoodMode(), 512 * cell_bytes);
-    map.checkInvariants();
-    ASSERT_TRUE(map.isRobinHoodMode());
-    ASSERT_EQ(map.getBufferSizeInBytes(), 512 * cell_bytes);
-    ASSERT_EQ(map.size(), 300);
-    for (UInt64 key = 0; key < 300; ++key)
-    {
-        auto * it = map.find(key);
-        ASSERT_TRUE(it);
-        ASSERT_EQ(it->getMapped(), key * 10);
-    }
-
-    /// A hash table in the Robin Hood mode is not halved again, and grows by doubling.
-    ASSERT_EQ(map.bytesFreedByHalving(), 0);
-    ASSERT_EQ(map.halveInRobinHoodMode(), 0);
-    for (UInt64 key = 300; key < 2000; ++key)
-        map[key] = key * 10;
-    map.checkInvariants();
-    ASSERT_TRUE(map.isRobinHoodMode());
-    for (UInt64 key = 0; key < 2000; ++key)
-        ASSERT_TRUE(map.find(key));
-
-    /// 470 keys do not fit half the cells, so nothing changes.
-    Map full;
-    full.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
-    for (UInt64 key = 0; key < 470; ++key)
-        full[key] = key;
-    ASSERT_EQ(full.getBufferSizeInBytes(), 1024 * cell_bytes);
-    ASSERT_EQ(full.bytesFreedByHalving(), 0);
-    ASSERT_EQ(full.halveInRobinHoodMode(), 0);
-    ASSERT_FALSE(full.isRobinHoodMode());
-    full.checkInvariants();
+    /// The keys of the second half have the places of the first half, so each insert moves the rest of the first half.
+    /// The hash table grows when it is half full, and then every key has a place of its own.
+    Map piled;
+    fill(piled, buf_size);
+    ASSERT_EQ(piled.getBufferSizeInCells(), 2 * buf_size);
 }
 
 TEST(HashTableRobinHood, OnMemoryPressureLeavesACellForUndoingAnInsert)
@@ -1072,13 +1157,4 @@ TEST(HashTableRobinHood, OnMemoryPressureMovesCellsThatOwnMemory)
         switched[key] = std::make_unique<UInt64>(key * 10);
     ASSERT_TRUE(switched.isRobinHoodMode());
     check(switched, 1000);
-
-    LatchingBudget never_latches(size_t(1) << 40);
-    Map halved;
-    halved.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
-    for (UInt64 key = 0; key < 300; ++key)
-        halved[key] = std::make_unique<UInt64>(key * 10);
-    ASSERT_GT(halved.halveInRobinHoodMode(), 0);
-    ASSERT_TRUE(halved.isRobinHoodMode());
-    check(halved, 300);
 }
