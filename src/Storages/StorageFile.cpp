@@ -21,6 +21,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
 
 #include <Parsers/ASTCreateQuery.h>
@@ -543,7 +544,8 @@ void listFilesWithRegexpMatchingImpl(
     size_t depth,
     PruningState & pruning,
     bool deduplicate_by_canonical_path,
-    bool & collapsed_a_match)
+    bool & collapsed_a_match,
+    const QueryStatusPtr & query_status)
 {
     if (depth > MAX_LIST_FILES_RECURSION_DEPTH)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
@@ -554,6 +556,10 @@ void listFilesWithRegexpMatchingImpl(
     /// because each recursion frame can be large. Probe the remaining stack periodically.
     if (depth % 16 == 0)
         checkStackSize();
+
+    /// In `break` mode this does not throw, and the walk goes on: a partial list would pass for the complete one.
+    if (query_status)
+        query_status->checkTimeLimit();
 
     /// Set when this invocation claimed a frame, so the stack is popped on every exit from here.
     bool frame_pushed = false;
@@ -823,7 +829,7 @@ void listFilesWithRegexpMatchingImpl(
     if (current_glob == "/**" && looking_for_directory)
         listFilesWithRegexpMatchingImpl(prefix_without_globs + "/", suffix_with_globs.substr(next_slash_after_glob_pos),
                                         total_bytes_to_read, result, matched_paths, false, depth + 1,
-                                        pruning, deduplicate_by_canonical_path, collapsed_a_match);
+                                        pruning, deduplicate_by_canonical_path, collapsed_a_match, query_status);
 
     /// One subdirectory to descend into: where to list, the pattern left to match there, and
     /// whether that descent may recurse further.
@@ -856,6 +862,7 @@ void listFilesWithRegexpMatchingImpl(
 
     const fs::directory_iterator end;
     std::error_code ec;
+    size_t num_entries = 0;
     for (fs::directory_iterator it(pathFromString(prefix_without_globs), ec); it != end; it.increment(ec))
     {
         if (ec)
@@ -865,6 +872,9 @@ void listFilesWithRegexpMatchingImpl(
             /// pass, and dropping them now would lose their matches.
             break;
         }
+
+        if (query_status && ++num_entries % 128 == 0)
+            query_status->checkTimeLimit();
 
         const std::string full_path = pathToGenericString(it->path());
         const size_t last_slash = full_path.rfind('/');
@@ -943,13 +953,14 @@ void listFilesWithRegexpMatchingImpl(
     for (const auto & descent : descents)
         listFilesWithRegexpMatchingImpl(descent.path_for_ls, descent.pattern,
                                         total_bytes_to_read, result, matched_paths, descent.recursive, depth + 1,
-                                        pruning, deduplicate_by_canonical_path, collapsed_a_match);
+                                        pruning, deduplicate_by_canonical_path, collapsed_a_match, query_status);
 }
 
 std::vector<std::string> listFilesWithRegexpMatching(
     const std::string & for_match,
     size_t & total_bytes_to_read,
-    bool & collapsed_a_match)
+    bool & collapsed_a_match,
+    const QueryStatusPtr & query_status)
 {
     std::vector<std::string> result;
 
@@ -997,7 +1008,7 @@ std::vector<std::string> listFilesWithRegexpMatching(
         }
 
         listFilesWithRegexpMatchingImpl(path_for_ls, pattern, total_bytes_to_read, result, matched_paths, false, 0,
-                                        pruning, deduplicate_by_canonical_path, collapsed_a_match);
+                                        pruning, deduplicate_by_canonical_path, collapsed_a_match, query_status);
 
         /// A path that failed only because of how it was spelled names files that may still be readable, so,
         /// like any other unreadable path, it fails the glob unless another name returned what it would have.
@@ -1108,6 +1119,7 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
     fs::path pattern_path = fs::absolute(fs_pattern).lexically_normal(); /// Normalize path.
     String pattern = pathToGenericString(pattern_path);
     bool can_be_directory = true;
+    const auto query_status = context->getProcessListElementSafe();
 
     if (pattern.contains(PartitionedSink::PARTITION_ID_WILDCARD))
     {
@@ -1129,14 +1141,14 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
         else
         {
             /// We list non-directory files under that directory.
-            paths = listFilesWithRegexpMatching(pathToGenericString(pattern_path / "*"), total_bytes_to_read, collapsed_a_match);
+            paths = listFilesWithRegexpMatching(pathToGenericString(pattern_path / "*"), total_bytes_to_read, collapsed_a_match, query_status);
             can_be_directory = false;
         }
     }
     else
     {
         /// We list only non-directory files.
-        paths = listFilesWithRegexpMatching(pattern, total_bytes_to_read, collapsed_a_match);
+        paths = listFilesWithRegexpMatching(pattern, total_bytes_to_read, collapsed_a_match, query_status);
         can_be_directory = false;
     }
 
