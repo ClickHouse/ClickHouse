@@ -105,7 +105,6 @@ namespace ErrorCodes
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
@@ -2594,9 +2593,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     const auto virtuals = metadata->virtuals;
 
-    bool share_nested = true;
-    if (table_merge_tree)
-        share_nested = (*table_merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+    const bool share_nested = table->sharesNestedOffsets();
 
     auto all_columns = metadata->columns;
     struct DefaultToCheck
@@ -3071,14 +3068,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
            }
 
             /// TODO Implement nested rename
-            if (all_columns.hasNested(command.column_name))
-            {
-                bool skip = false;
-                if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
-                    skip = !(*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-                if (!skip)
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename whole Nested struct");
-            }
+            if (share_nested && all_columns.hasNested(command.column_name))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename whole Nested struct");
 
             if (!all_columns.has(command.column_name))
             {
@@ -3127,13 +3118,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
             /// When share_nested_offsets is disabled, dotted-name columns are independent
             /// and not part of a Nested group, so they can be freely renamed.
-            if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+            if (!share_nested)
             {
-                if (!(*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets])
-                {
-                    from_nested = false;
-                    to_nested = false;
-                }
+                from_nested = false;
+                to_nested = false;
             }
 
             if (new_default_columns.erase(command.column_name))

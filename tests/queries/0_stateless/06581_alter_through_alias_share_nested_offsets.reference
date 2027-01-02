@@ -1,0 +1,17 @@
+mutations	0
+direct	id	UInt64
+direct	m	Array(String)
+direct	n.b	Array(String)
+direct	s.a	String
+direct	n	UInt32
+direct	s	String
+target	id	UInt64
+target	m	Array(String)
+target	n.b	Array(String)
+target	s.a	String
+target	n	UInt32
+target	s	String
+direct	1	['x','y']	['z']	w	2	
+target	1	['x','y']	['z']	w	2	
+shared	id	UInt64
+shared	n.a	Array(String)
