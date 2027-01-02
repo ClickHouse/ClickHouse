@@ -100,6 +100,8 @@ private:
     /// `positionDeleteMatchKey` of the lower and upper `file_path` bounds of `position_deletes_by_data_file.other[i]`.
     std::vector<std::pair<Iceberg::PositionDeleteMatchKey, Iceberg::PositionDeleteMatchKey>> position_delete_bound_keys;
     std::vector<Iceberg::ProcessedManifestFileEntryPtr> equality_deletes_files;
+    /// The equality delete files written with an unpartitioned spec: they apply to the data files of every partition.
+    std::vector<Iceberg::ProcessedManifestFileEntryPtr> global_equality_deletes_files;
     std::mutex deletes_mutex;
     std::condition_variable delete_manifest_parsed;
     /// Delete manifests not yet taken.

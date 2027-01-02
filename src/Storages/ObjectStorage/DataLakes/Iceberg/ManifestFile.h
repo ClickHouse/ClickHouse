@@ -232,6 +232,11 @@ struct PositionDeletesByDataFile
 PositionDeletesByDataFile groupPositionDeletesByDataFile(
     const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const IcebergPathResolver & path_resolver);
 
+/// Returns the global equality delete files that apply to the data file by sequence number; `global_equality_deletes` must be
+/// sorted by sequence number.
+std::span<const ProcessedManifestFileEntryPtr> defineGlobalEqualityDeletesSpan(
+    const ProcessedManifestFileEntryPtr & data_object, const std::vector<ProcessedManifestFileEntryPtr> & global_equality_deletes);
+
 }
 
 #endif
