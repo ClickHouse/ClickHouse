@@ -75,6 +75,7 @@ bool subjectCovers(std::string_view pattern, std::string_view subject);
 struct ConnectionSettings
 {
     std::vector<ServerAddress> servers;
+    String inbox_prefix;
     Authentication authentication;
     TLSSettings tls;
     Poco::Timespan connect_timeout{5, 0};
