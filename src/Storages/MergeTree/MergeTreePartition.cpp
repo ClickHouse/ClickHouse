@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/readIntText.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Common/DateLUTImpl.h>
@@ -25,7 +26,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int INVALID_PARTITION_VALUE;
 }
 
 namespace
@@ -314,7 +314,8 @@ std::optional<Row> MergeTreePartition::tryParseValueFromID(const String & partit
     if (num_keys == 0)
     {
         checkString("all", buf);
-        assertEOF(buf);
+        if (!buf.eof())
+            return {};
         return res;
     }
 
@@ -351,12 +352,10 @@ std::optional<Row> MergeTreePartition::tryParseValueFromID(const String & partit
             case DATE:
             {
                 UInt32 date_yyyymmdd = 0;
-                readText(date_yyyymmdd, buf);
                 constexpr UInt32 min_yyyymmdd = 10000000;
                 constexpr UInt32 max_yyyymmdd = 99999999;
-                if (date_yyyymmdd < min_yyyymmdd || max_yyyymmdd < date_yyyymmdd)
-                    throw Exception(
-                        ErrorCodes::INVALID_PARTITION_VALUE, "Cannot parse partition_id: got unexpected Date: {}", date_yyyymmdd);
+                if (!tryReadIntText(date_yyyymmdd, buf) || date_yyyymmdd < min_yyyymmdd || max_yyyymmdd < date_yyyymmdd)
+                    return {};
 
                 UInt32 date = DateLUT::serverTimezoneInstance().YYYYMMDDToDayNum(date_yyyymmdd);
                 res.emplace_back(date);
@@ -365,29 +364,31 @@ std::optional<Row> MergeTreePartition::tryParseValueFromID(const String & partit
             case UNSIGNED:
             {
                 UInt64 value = 0;
-                readText(value, buf);
+                if (!tryReadIntText(value, buf))
+                    return {};
                 res.emplace_back(value);
                 break;
             }
             case SIGNED:
             {
                 Int64 value = 0;
-                readText(value, buf);
+                if (!tryReadIntText(value, buf))
+                    return {};
                 res.emplace_back(value);
                 break;
             }
         }
 
-        if (i + 1 != num_keys)
-            assertChar('-', buf);
+        if (i + 1 != num_keys && !checkChar('-', buf))
+            return {};
     }
 
-    assertEOF(buf);
+    if (!buf.eof())
+        return {};
 
     String expected_partition_id = MergeTreePartition{res}.getID(partition_key_sample);
     if (expected_partition_id != partition_id)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Partition ID was parsed incorrectly: expected {}, got {}",
-                        expected_partition_id, partition_id);
+        return {};
 
     return res;
 }

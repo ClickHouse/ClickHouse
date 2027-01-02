@@ -36,6 +36,7 @@ struct MergeTreePartition
     [[nodiscard]] String getID(const MergeTreeData & storage) const;
     [[nodiscard]] String getID(const Block & partition_key_sample) const;
 
+    /// Returns std::nullopt if the ID cannot be converted back into the partition key value, e.g. for a hash ID.
     static std::optional<Row> tryParseValueFromID(const String & partition_id, const Block & partition_key_sample);
 
     /// `partition_key_sample` must be the adjusted partition key (see `adjustPartitionKey`): it is the key
