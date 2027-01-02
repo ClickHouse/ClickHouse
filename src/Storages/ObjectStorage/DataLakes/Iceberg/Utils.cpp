@@ -21,7 +21,6 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/NestedUtils.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>

@@ -62,6 +62,7 @@ namespace ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
+extern const int LOGICAL_ERROR;
 }
 
 
