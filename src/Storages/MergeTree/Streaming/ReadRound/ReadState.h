@@ -21,7 +21,7 @@ struct ClassifiedPartitions;
 class ReadState
 {
 public:
-    explicit ReadState(const StreamSettings & stream_settings_);
+    ReadState(const StreamSettings & stream_settings_, const MergeTreeBoundsSubscription & subscription);
 
     void startReadRound(const ClassifiedPartitions & partitions);
     void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers);

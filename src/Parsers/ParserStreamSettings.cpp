@@ -321,6 +321,10 @@ SELECT * FROM events STREAM CURSOR {'all': {'block_number': 8, 'block_offset': 5
 
 The keys of a cursor are partition identifiers; a table without a partition key has one partition, `all`. The position of a row is in its virtual columns `_partition_id`, `_block_number` and `_block_offset`.
 
+On a read-only replica, a stream sees new parts when the table refreshes its part list. Set [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) on the reader to refresh it periodically. If the reader first discovers a partition on a later refresh, `STREAM CURSOR` still resumes after the row named by the cursor for that partition.
+
+Enable `enable_block_number_column` and `enable_block_offset_column` on the writer as well as the reader. If the writer merges new rows with rows the stream has already read, the reader needs the original block numbers and offsets to tell them apart.
+
 ### Bounded streams {#bounded-streams}
 
 With `STREAM BOUNDED` the query reads the rows that the table has when the query starts, and ends. `WATERMARK`, `PROCTIME`, `TUMBLE` and `HOP` cannot be used with `STREAM BOUNDED`.

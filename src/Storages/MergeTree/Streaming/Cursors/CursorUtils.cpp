@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
+#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
@@ -17,7 +18,8 @@
 namespace DB
 {
 
-std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNodePtr & cursor)
+std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(
+    const CursorTreeNodePtr & cursor, const MergeTreeBoundsSubscription & subscription)
 {
     std::map<String, PartitionCursor> merge_tree_cursor;
 
@@ -26,6 +28,9 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
 
     for (const auto & [partition_id, _] : *cursor)
     {
+        if (!subscription.ownsPartition(partition_id))
+            continue;
+
         const auto & partition_node = cursor->getSubtree(partition_id);
         merge_tree_cursor[partition_id] = PartitionCursor{
             .block_number = partition_node->getValue("block_number"),

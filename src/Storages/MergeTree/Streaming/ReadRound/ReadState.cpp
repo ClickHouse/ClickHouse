@@ -11,9 +11,9 @@
 namespace DB
 {
 
-ReadState::ReadState(const StreamSettings & stream_settings_)
+ReadState::ReadState(const StreamSettings & stream_settings_, const MergeTreeBoundsSubscription & subscription)
     : stream_settings(stream_settings_)
-    , partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor))
+    , partition_cursors(cursorTreeToMergeTreeCursor(stream_settings.cursor, subscription))
 {
 }
 
@@ -62,7 +62,14 @@ void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
     table_partitions.insert_range(partitions.caught_up_partitions);
     table_partitions.insert_range(partitions.idle_partitions);
 
-    std::erase_if(partition_cursors, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
+    /// A read-only table may first see a partition on a later refresh. Keep its starting cursor
+    /// until then. Only partitions seen in a previous snapshot have a last read time.
+    std::erase_if(partition_cursors, [&](const auto & entry)
+    {
+        if (table_partitions.contains(entry.first))
+            return false;
+        return !stream_settings.subscribe_for_updates || partition_last_read_time.contains(entry.first);
+    });
     std::erase_if(partition_last_read_time, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
     std::erase_if(partition_watermarks, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
 

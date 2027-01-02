@@ -7,9 +7,10 @@
 #include <base/defines.h>
 #include <base/types.h>
 
+#include <functional>
 #include <map>
-#include <set>
 #include <mutex>
+#include <set>
 
 namespace DB
 {
@@ -26,6 +27,11 @@ struct MergeTreeBoundsSubscription : public IStreamSubscription
 public:
     MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_);
 
+    [[nodiscard]] bool ownsPartition(const String & partition_id) const
+    {
+        return std::hash<String>{}(partition_id) % query_subscriptions_count == current_subscription_index;
+    }
+
     bool update(std::map<std::string, int64_t> promoted_partitions, std::set<std::string> removed_partitions);
     Snapshot snapshot() const;
 
@@ -37,10 +43,10 @@ public:
     int fd() const { return wake.fd(); }
     void drain() { wake.drain(); }
 
+private:
     const size_t query_subscriptions_count;
     const size_t current_subscription_index;
 
-private:
     mutable std::mutex mutex;
 
     /// Local parts information.
