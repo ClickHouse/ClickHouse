@@ -2016,8 +2016,9 @@ namespace
                         std::string_view(cur, 1))
                 ++cur;
 
+                /// The run length of 'Z' is not a width: the hour and the minute have two digits each.
                 Int32 hour = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, std::max(repetitions, 2uz), fragment, hour)))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, 2, fragment, hour)))
                 if (hour < 0 || hour > 23)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
@@ -2026,7 +2027,7 @@ namespace
                         std::string_view(cur, end - cur),
                         hour)
                 Int32 minute = 0;
-                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, std::max(repetitions, 2uz), fragment, minute)))
+                ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, 2, fragment, minute)))
                 if (minute < 0 || minute > 59)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
