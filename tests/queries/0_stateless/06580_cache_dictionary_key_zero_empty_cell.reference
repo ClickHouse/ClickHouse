@@ -1,0 +1,7 @@
+another key is cached
+one	1
+	0
+the cache is empty
+(NULL,[])
+the absence of key 0 is cached
+(NULL,[])	0
