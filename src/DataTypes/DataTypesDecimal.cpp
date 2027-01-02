@@ -3,6 +3,7 @@
 
 #include <Common/typeid_cast.h>
 #include <Common/NaNUtils.h>
+#include <Common/intExp10.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/DecimalScaleBounds.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -597,17 +598,35 @@ void convertFromDecimal128OfWideScaleBatch(
 {
     using ToFieldType = typename ToDataType::FieldType;
 
+    chassert(DecimalUtils::hasWideMultiplier128(scale));
+    const Int128 multiplier = DecimalUtils::scaleMultiplier<Int128>(scale);
+    const UInt64 second_divisor = intExp10(scale - DecimalUtils::max_scale_of_64_bit_multiplier);
+
+    /// The magnitude is at most 2^127, so its quotient by 10^19 fits in UInt64, and the whole part, as the scale is
+    /// at least 20, fits in Int64.
+    auto whole_part = [multiplier, second_divisor](const Decimal128 & decimal) -> Decimal64
+    {
+        const Int128 value = decimal.value;
+        if (value < multiplier && value > -multiplier)
+            return Decimal64(0);
+
+        constexpr UInt64 first_divisor = intExp10(DecimalUtils::max_scale_of_64_bit_multiplier);
+        const UInt128 magnitude = value < 0 ? -static_cast<UInt128>(value) : static_cast<UInt128>(value);
+        const auto whole = static_cast<Int64>(static_cast<UInt64>(magnitude / first_divisor) / second_divisor);
+        return Decimal64(value < 0 ? -whole : whole);
+    };
+
     if (!source_null_map)
     {
         for (size_t i = 0; i < size; ++i)
-            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal128, void, true>(from[i], scale, to[i]);
+            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(whole_part(from[i]), 0, to[i]);
         return;
     }
 
     /// See `convertFromDecimalBatch`.
     bool all_converted = true;
     for (size_t i = 0; i < size; ++i)
-        [[clang::always_inline]] all_converted &= DecimalUtils::convertToImpl<ToFieldType, Decimal128, bool, true>(from[i], scale, to[i]);
+        [[clang::always_inline]] all_converted &= DecimalUtils::convertToImpl<ToFieldType, Decimal64, bool>(whole_part(from[i]), 0, to[i]);
     if (all_converted)
         return;
 
@@ -616,7 +635,7 @@ void convertFromDecimal128OfWideScaleBatch(
         if (source_null_map[i])
             to[i] = ToFieldType{};
         else
-            DecimalUtils::convertToImpl<ToFieldType, Decimal128, void, true>(from[i], scale, to[i]);
+            DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(whole_part(from[i]), 0, to[i]);
     }
 }
 

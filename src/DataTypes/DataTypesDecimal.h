@@ -260,7 +260,7 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef DISPATCH
 
 /// `convertFromDecimalBatch` from a `Decimal128` of a scale with a multiplier wider than 64 bits (see
-/// `DecimalUtils::getWholePart`) to an integer. A function of its own, so that the other scales keep their code.
+/// `DecimalUtils::hasWideMultiplier128`) to an integer. A function of its own, so that the other scales keep their code.
 template <typename ToDataType>
 void convertFromDecimal128OfWideScaleBatch(
     const Decimal128 * __restrict from,
