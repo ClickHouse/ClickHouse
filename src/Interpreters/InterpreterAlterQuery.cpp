@@ -622,7 +622,10 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
 
     /// The defaults of the commands share the aliases with each other and with the defaults of the other columns
     /// of the table. A rename or a drop by the query is not taken into account, which may only reject more.
-    if (needs_capture_check)
+    /// A `Replicated` database replays a query that its initiator has already committed (`isSecondaryDDLReplay`): the
+    /// initiator has made the check, or it is a previous version without the check, and a replica that rejects a
+    /// committed entry stops applying the following ones.
+    if (needs_capture_check && !isSecondaryDDLReplay(context))
     {
         if (!table)
         {
