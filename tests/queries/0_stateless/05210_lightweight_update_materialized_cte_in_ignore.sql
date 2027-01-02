@@ -50,7 +50,7 @@ SELECT * FROM t_lwu_cte_in_ignore ORDER BY id;
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 SELECT count() > 0
 FROM system.processors_profile_log
-WHERE query_id IN
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id IN
 (
     SELECT query_id FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'

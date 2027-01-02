@@ -27,10 +27,11 @@ ${CLICKHOUSE_CLIENT} --query "
         countIf(name LIKE 'ScatterByPartition%') > 0,
         countIf(name = 'DistinctTransform') > 0
     FROM system.processors_profile_log
-    WHERE initial_query_id = '$query_id' AND query_id != initial_query_id"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600
+        AND initial_query_id = '$query_id' AND query_id != initial_query_id"
 
 # The local unordered query also deduplicates in parallel.
 ${CLICKHOUSE_CLIENT} --query "
     SELECT countIf(name LIKE 'ScatterByPartition%') > 0
     FROM system.processors_profile_log
-    WHERE initial_query_id = '$query_id_local'"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND initial_query_id = '$query_id_local'"

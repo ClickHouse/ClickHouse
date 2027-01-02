@@ -58,7 +58,7 @@ FROM
             AND log_comment = 'squash_copy' AND type = 'QueryFinish' AND event_date >= yesterday()) AS copy_id
     SELECT multiIf(query_id = replication_id, 'replication', query_id = indexing_id, 'indexing', 'copy') AS label, input_bytes, output_bytes
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND query_id IN (replication_id, indexing_id, copy_id)
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id IN (replication_id, indexing_id, copy_id)
         AND name = 'SimpleSquashingTransform' AND input_rows = 32768
 );
 

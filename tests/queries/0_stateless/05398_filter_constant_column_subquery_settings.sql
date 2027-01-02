@@ -127,6 +127,11 @@ ENGINE = MergeTree ORDER BY tuple()
 SETTINGS ratio_of_defaults_for_sparse_serialization = 1.0;
 INSERT INTO t_filter_const_subquery_settings_projection SELECT number % 10, number % 100, 1 FROM numbers(100000);
 
+-- The log scan below starts at this time: a scan of the whole log of a busy CI server exceeds `max_rows_to_read`.
+DROP TABLE IF EXISTS test_start;
+CREATE TABLE test_start (ts DateTime) ENGINE = Memory;
+INSERT INTO test_start SELECT now();
+
 SELECT 'aggregate projection, inner disabled, outer enabled';
 SELECT count() FROM
 (
@@ -156,12 +161,14 @@ SELECT q.log_comment, sum(p.output_bytes) < 16 * sum(p.output_rows)
 FROM system.processors_profile_log AS p
 INNER JOIN system.query_log AS q ON p.query_id = q.query_id
 WHERE q.current_database = currentDatabase() AND q.type = 'QueryFinish' AND q.event_date >= yesterday()
+    AND q.event_time >= (SELECT min(ts) FROM test_start)
     AND q.log_comment IN ('05398_projection_inner_disabled', '05398_projection_inner_enabled')
-    AND p.event_date >= yesterday() AND p.name = 'FilterTransform'
+    AND p.event_date >= yesterday() AND p.event_time >= (SELECT min(ts) FROM test_start) AND p.name = 'FilterTransform'
 GROUP BY q.log_comment
 ORDER BY q.log_comment;
 
 DROP TABLE t_filter_const_subquery_settings_projection;
+DROP TABLE test_start;
 
 -- An explicit `PREWHERE` deferred until after `FINAL` is applied by a filter added by the read itself.
 DROP TABLE IF EXISTS t_filter_const_subquery_settings_final;

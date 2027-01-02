@@ -34,7 +34,7 @@ SYSTEM FLUSH LOGS query_log, processors_profile_log;
 SELECT '-- the join-stage build read all 100 keys on the transported path';
 SELECT sum(input_rows) = 100
 FROM system.processors_profile_log
-WHERE event_date >= yesterday()
+WHERE event_date >= yesterday() AND event_time >= now() - 600
   AND name = 'BuildRuntimeFilterPartialTransform'
   AND query_id IN (
       SELECT query_id FROM system.query_log

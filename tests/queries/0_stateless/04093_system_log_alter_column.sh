@@ -35,7 +35,7 @@ $CLICKHOUSE_LOCAL --config-file "${CONFIG_FILE}" --multiquery "
     SELECT 1 FORMAT Null;
     SYSTEM FLUSH LOGS processors_profile_log;
 
-    SELECT count() > 0 FROM system.processors_profile_log;
+    SELECT count() > 0 FROM system.processors_profile_log WHERE event_date >= yesterday() AND event_time >= now() - 600;
 
     ALTER TABLE system.processors_profile_log DROP COLUMN IF EXISTS extra_test_column;
 

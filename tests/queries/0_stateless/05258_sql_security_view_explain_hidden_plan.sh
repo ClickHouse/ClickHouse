@@ -88,7 +88,7 @@ for view in definer_view none_view; do
     ${CLICKHOUSE_CLIENT} --query "
         SELECT countIf(plan_step_name = 'ReadFromSealedView') > 0, countIf(plan_step_name = 'ReadFromSystemNumbers')
         FROM system.processors_profile_log
-        WHERE event_date >= yesterday() AND query_id = '$query_id'"
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$query_id'"
 done
 
 echo "-- the default user holds every privilege, so it sees both plans"

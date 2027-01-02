@@ -84,6 +84,8 @@ same_result wide "$WIDE" 16
 same_result nested "$NESTED" 16
 
 QUERY_ID_PREFIX="${CLICKHOUSE_DATABASE}_$(random_str 10)_readers"
+# The log scans below start at this time: a scan of the whole log of a busy CI server exceeds `max_rows_to_read`.
+TEST_START=$(${CLICKHOUSE_CLIENT} --query "SELECT toUnixTimestamp(now())")
 # The reader count is read from `system.processors_profile_log`.
 run_counted()
 {
@@ -157,7 +159,7 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS processors_profile_log"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT replaceOne(query_id, '${QUERY_ID_PREFIX}_', '') AS threads_kind, countIf(name = 'LazyReadFromObjectStorageSource') - 1 AS readers
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND startsWith(query_id, '${QUERY_ID_PREFIX}_')
+    WHERE event_date >= yesterday() AND event_time >= toDateTime(${TEST_START}) AND startsWith(query_id, '${QUERY_ID_PREFIX}_')
     GROUP BY query_id ORDER BY query_id
 "
 
@@ -166,7 +168,8 @@ echo '-- the rows of the readers are balanced'
 ${CLICKHOUSE_CLIENT} --query "
     SELECT max(output_rows) * count() <= 2 * sum(output_rows)
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND query_id = '${QUERY_ID_PREFIX}_04_narrow' AND name = 'LazyReadFromObjectStorageSource' AND input_rows = 0
+    WHERE event_date >= yesterday() AND event_time >= toDateTime(${TEST_START})
+        AND query_id = '${QUERY_ID_PREFIX}_04_narrow' AND name = 'LazyReadFromObjectStorageSource' AND input_rows = 0
 "
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"
