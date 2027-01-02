@@ -828,7 +828,7 @@ public:
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
     /// Returns the broken parts of rolled back transactions: the caller removes them, after their deduplication entries.
-    /// `query_status` is the status of the query that attaches the table, null if there is none. The load stops when the query is cancelled.
+    /// Throws when the query of `query_status` (can be null) is cancelled.
     MutableDataPartsVector loadDataParts(
         bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts, const QueryStatusPtr & query_status);
 
