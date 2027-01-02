@@ -18,8 +18,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/Streaming/CursorTree.h>
-#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotCoordinator.h>
-#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotParticipant.h>
 #include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotStore.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -1707,8 +1705,6 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     /// then resumes from that cursor and does not also persist it in the Keeper znode.
     bool cursor_persisted_by_target = false;
     std::shared_ptr<LocalQuerySnapshotStore> query_snapshot_store;
-    std::shared_ptr<LocalQuerySnapshotCoordinator> query_snapshot_coordinator;
-    std::shared_ptr<LocalQuerySnapshotParticipant> query_snapshot_participant;
 
     try
     {
@@ -1730,10 +1726,17 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 stream_cursor = object_storage->loadRefreshCursor(refresh_context);
             }
 
+            /// Start from the cursor of the previous refresh: a part of the source that is not read this time (e.g. a table
+            /// of a `Merge` table that does not match its regexp for a while) keeps its position instead of being read
+            /// again from the beginning. A part that is read replaces its previous cursor, see `StreamingCursor::merge`.
+            auto cursor = std::make_shared<StreamingCursor>();
+            cursor->tree = stream_cursor ? buildCursorTree(cursorTreeToMap(stream_cursor)) : std::make_shared<CursorTreeNode>();
+            refresh_context->setStreamingCursor(std::move(cursor));
+
+            /// The reads of the source (local, of the shards of a `Distributed` table, of the tables of a `Merge` table)
+            /// report their cursors into the holder above. Once every read has reported, `WaitForStreamingCursorTransform`
+            /// commits the snapshot of the query with that cursor to this store, before the target commits its data.
             query_snapshot_store = std::make_shared<LocalQuerySnapshotStore>();
-            query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);
-            query_snapshot_participant = std::make_shared<LocalQuerySnapshotParticipant>(query_snapshot_coordinator);
-            query_snapshot_coordinator->setParticipant(query_snapshot_participant);
         }
 
         syncDependenciesForRefresh(deps, refresh_context);
@@ -1800,13 +1803,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* is_initial_insert */ false,
                 /* positional_arguments_already_resolved */ false,
                 query_snapshot_store,
-                query_snapshot_participant);
+                /* query_snapshot_participant */ nullptr);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
 
             pipeline.setProcessListElement(process_list_entry->getQueryStatus());
-            if (query_snapshot_coordinator)
-                query_snapshot_coordinator->startSnapshot();
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.

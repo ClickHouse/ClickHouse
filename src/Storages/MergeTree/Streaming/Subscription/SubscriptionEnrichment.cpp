@@ -3,7 +3,7 @@
 namespace DB
 {
 
-static bool partitionBelongsToSubscription(const String & partition_id, size_t subscriptions_count, size_t subscription_index)
+bool partitionBelongsToSubscription(const String & partition_id, size_t subscriptions_count, size_t subscription_index)
 {
     return std::hash<String>{}(partition_id) % subscriptions_count == subscription_index;
 }

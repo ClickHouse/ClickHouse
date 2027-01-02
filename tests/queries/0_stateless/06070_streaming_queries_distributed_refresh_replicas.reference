@@ -1,0 +1,4 @@
+plain: requires the underlying table on the shards to be replicated
+plain	0
+replicated	1	3	6
+replicated	2	4	10
