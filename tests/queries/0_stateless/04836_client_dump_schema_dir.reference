@@ -1,0 +1,65 @@
+--- files, in the printed order
+Dumped database d_z schema to WORK/dir/d_z.sql
+Dumped database d_o schema to WORK/dir/d_o.sql
+Dumped database d_a schema to WORK/dir/d_a.sql
+Dumped database d_b schema to WORK/dir/d_b.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+d_z.sql:
+CREATE DATABASE d_z
+CREATE TABLE d_z.u
+CREATE TABLE d_z.t
+d_o.sql:
+CREATE DATABASE d_o
+d_a.sql:
+CREATE DATABASE d_a
+CREATE TABLE d_a.base
+CREATE TABLE d_a.tgt
+CREATE MATERIALIZED VIEW d_a.mv
+CREATE MATERIALIZED VIEW d_a.mv_merge
+d_b.sql:
+CREATE DATABASE d_b
+CREATE MATERIALIZED VIEW d_b.mv
+CREATE VIEW d_b.v
+--- stdout writes an Overlay after its source, and a reader of the Overlay after the source table
+CREATE DATABASE d_a
+CREATE DATABASE d_b
+CREATE DATABASE d_z
+CREATE DATABASE d_o
+CREATE TABLE d_a.base
+CREATE TABLE d_a.tgt
+CREATE TABLE d_z.u
+CREATE TABLE d_z.t
+CREATE MATERIALIZED VIEW d_a.mv
+CREATE MATERIALIZED VIEW d_a.mv_merge
+CREATE MATERIALIZED VIEW d_b.mv
+CREATE VIEW d_b.v
+replay rc=0
+--- replaying the files in that order gives the same dump
+equal
+--- a reader through Remote databases follows the source table
+CREATE DATABASE d_rb
+CREATE DATABASE d_rc
+CREATE DATABASE d_rh
+CREATE DATABASE d_rm
+CREATE DATABASE d_ry
+CREATE DATABASE d_rz
+CREATE TABLE d_ry.t
+CREATE TABLE d_rz.t
+CREATE MATERIALIZED VIEW d_rc.mv
+CREATE MATERIALIZED VIEW d_ry.mv
+Dumped database d_rb schema to WORK/remote/d_rb.sql
+Dumped database d_rh schema to WORK/remote/d_rh.sql
+Dumped database d_rm schema to WORK/remote/d_rm.sql
+Dumped database d_ry schema to WORK/remote/d_ry.sql
+Dumped database d_rz schema to WORK/remote/d_rz.sql
+Dumped database d_rc schema to WORK/remote/d_rc.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+replay rc=0
+equal
+--- a cycle between databases is refused in dir mode only
+Cannot dump to `--dump-schema-dir`: these databases have circular cross-database table dependencies, so no file order would replay correctly; use `--dump-schema` without `--dump-schema-dir` instead, which orders individual tables directly. (BAD_ARGUMENTS)
+rc=36
+Warning: cyclic dependencies between dumped objects: d_c1.v, d_c2.v; they are written last and may fail to replay.
+--- a file that cannot be opened
+Cannot open WORK/bad/d_z.sql for writing. (CANNOT_OPEN_FILE)
+rc=76

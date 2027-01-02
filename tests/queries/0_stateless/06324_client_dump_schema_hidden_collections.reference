@@ -1,0 +1,13 @@
+0
+Warning: database d_p may use named collection d_nc, which this session cannot see. Make sure it exists before replaying.
+CREATE DATABASE d_a
+CREATE DATABASE d_p
+CREATE DATABASE d_z
+CREATE TABLE d_z.t
+CREATE MATERIALIZED VIEW d_a.mv
+replay rc=0
+Warning: database d_p may use named collection d_nc, which this session cannot see. Make sure it exists before replaying.
+Warning: d_a.d may use named collection d_table_nc, which this session cannot see. Make sure it exists before replaying.
+Warning: d_a.t may use named collection d_table_nc, which this session cannot see. Make sure it exists before replaying.
+Warning: d_a.u may use named collection d_url_nc, which this session cannot see. Make sure it exists before replaying.
+Warning: d_a.v may use named collection d_table_nc, which this session cannot see. Make sure it exists before replaying.

@@ -1,0 +1,54 @@
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_loop
+CREATE TABLE d_loop.base
+CREATE VIEW d_loop.zzz_src
+CREATE MATERIALIZED VIEW d_loop.a_computed
+CREATE MATERIALIZED VIEW d_loop.a_merge
+CREATE MATERIALIZED VIEW d_loop.a_collection
+cyclic dependencies: 0
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_remote
+CREATE TABLE d_remote.base
+CREATE VIEW d_remote.zzz_src
+CREATE MATERIALIZED VIEW d_remote.a_database
+CREATE MATERIALIZED VIEW d_remote.a_empty
+CREATE DICTIONARY d_remote.a_query
+CREATE MATERIALIZED VIEW d_remote.a_table
+CREATE DICTIONARY d_remote.a_collection
+cyclic dependencies: 0
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_w
+CREATE TABLE d_w.base
+CREATE VIEW d_w.zzz_src
+CREATE DICTIONARY d_w.aab
+CREATE MATERIALIZED VIEW d_w.aaa
+CREATE VIEW d_w.aac
+cyclic dependencies: 0
+dump rc=0
+Dumped database d_dz schema to WORK/dir_read/d_dz.sql
+Dumped database d_da schema to WORK/dir_read/d_da.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+Warning: d_da.d uses named collection d_dir_nc, which the dump does not create; create it before replaying.
+equal
+dump rc=0
+Dumped database d_dx schema to WORK/dir_own/d_dx.sql
+Dumped database d_dy schema to WORK/dir_own/d_dy.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+Warning: d_dx.d uses named collection d_own_nc, which the dump does not create; create it before replaying.
+Warning: d_dx.d reads a named collection, so it may read a table of database d_dy, whose file is replayed after its own.
+equal
+Warning: d_cc.aaa uses named collection d_base_nc, which the dump does not create; create it before replaying.
+Warning: d_cc.zzz uses named collection d_aaa_nc, which the dump does not create; create it before replaying.
+Warning: d_cc.aaa, d_cc.zzz read named collections whose values this session cannot see, so their order among themselves is a guess; re-run with a session allowed to see secrets to order them.
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_u
+CREATE TABLE d_u.zzz_src
+CREATE TABLE d_u.aaa_proxy
