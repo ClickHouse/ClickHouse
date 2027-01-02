@@ -136,12 +136,15 @@ DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFiles
 void removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync)
 {
     auto & storage = clone.getDataPartStorage();
-    if (!storage.existsFile(PACKED_FILE_NAME))
-        return;
+    /// Not `existsFile`: the disk does not list the files of a clone that is still in a disk transaction.
+    if (clone.checksums.has(PACKED_FILE_NAME))
+    {
+        storage.removeFile(PACKED_FILE_NAME);
+        clone.checksums.remove(PACKED_FILE_NAME);
+    }
 
-    storage.removeFile(PACKED_FILE_NAME);
-    clone.checksums.remove(PACKED_FILE_NAME);
-
+    /// It can be a hardlink, and a write in place would change the source's file too.
+    storage.removeFile("checksums.txt");
     {
         auto out = storage.writeFile("checksums.txt", /*buf_size=*/4096, WriteSettings{});
         clone.checksums.write(*out);

@@ -6,6 +6,7 @@
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
@@ -220,18 +221,6 @@ protected:
     KillsByPart written_kills;
 };
 
-/// Rename `part` and make it active, but not visible to other transactions.
-static void addPartToActiveSet(MergeTreeData & storage, MergeTreeMutableDataPartPtr & part, const MergeTreeTransactionPtr & txn)
-{
-    /// Created outside the parts lock: on an exceptional path its destructor re-acquires it.
-    MergeTreeData::Transaction transaction(storage, txn.get());
-    {
-        auto parts_lock = storage.lockParts();
-        storage.renameTempPartAndAdd(part, transaction, parts_lock, /*rename_in_transaction=*/false);
-        transaction.commit(parts_lock);
-    }
-}
-
 class UniqueKeyTxnCommit::InsertCommit : public UniqueKeyCommitBase
 {
 public:
@@ -267,7 +256,7 @@ public:
     const IMergeTreeDataPart & publish(
         const PartitionWriteGuard &, const MergeTreeTransactionPtr & txn, const StagedWrite &) override
     {
-        addPartToActiveSet(storage, own_part, txn);
+        storage.publishUniqueKeyPart(own_part, deduplication_hashes, txn, context);
         allocation->registerBlock(txn);
 
         /// The window a read sees the part Active before its commit point, otherwise too narrow to hit.
@@ -303,7 +292,7 @@ private:
     /// Compute the kills of the conflicting rows in the probed parts
     [[nodiscard]] KillsByPart computeKillsPerPart() const;
 
-    StorageMergeTree & storage;
+    MergeTreeData & storage;
     StorageMetadataPtr metadata_snapshot;
     ContextPtr context;
     const MergeTreeTemporaryPart & temp_part;
@@ -361,7 +350,7 @@ static void sortNewestFirst(std::vector<MergeTreeDataPartPtr> & parts)
         /// `RolledBackCSN` is the `UInt64` max and would sort ahead of every real commit, and a
         /// non-transactional part -- an attached one -- shares csn 1 with all the others. Those
         /// fall back to the tiebreaker together.
-        const CSN csn = part->version->getInfo().creation_csn;
+        const CSN csn = tryGetCreationCSN(*part);
         const bool committed = csn > Tx::MaxReservedCSN && csn <= Tx::MaxCommittedCSN;
         keyed.emplace_back(committed ? csn : 0, std::move(part));
     }
@@ -386,7 +375,7 @@ void UniqueKeyTxnCommit::InsertCommit::probeNewParts()
     std::erase_if(active_parts, [&](const auto & part) { return probed_parts.contains(part); });
 
     /// Before the first bitmap is read, so that a key has at most one live row among the parts kept
-    std::erase_if(active_parts, [](const auto & part) { return !part->version->getInfo().isCreated(); });
+    std::erase_if(active_parts, [](const auto & part) { return !isCreationCommitted(part->version->getInfo()); });
 
     sortNewestFirst(active_parts);
 
@@ -504,9 +493,7 @@ UniqueKeyCommitBase::KillsByPart UniqueKeyTxnCommit::InsertCommit::computeKillsP
 
 bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 {
-    allocation = std::make_unique<BlockAllocation>(
-        storage.log.load(), storage.allocateBlockNumber(CommittingBlock::Op::NewPart), storage.getDeduplicationLog(), *own_part,
-        deduplication_hashes);
+    allocation = storage.allocateUniqueKeyBlock(*own_part, deduplication_hashes, transaction.getTransaction());
     if (!allocation->dedupConflicts().empty())
         return false;
 
@@ -559,7 +546,7 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
+    storage.uniqueKeyTxnManager().commitTransaction(transaction, *this, context);
     return allocation->dedupConflicts();
 }
 
@@ -578,7 +565,7 @@ UniqueKeyInsertOutcome UniqueKeyTxnCommit::insert(InsertRequest request)
 class UniqueKeyTxnCommit::MergeCommit : public UniqueKeyCommitBase
 {
 public:
-    MergeCommit(StorageMergeTree & storage_, const MergeRequest & request_)
+    MergeCommit(MergeTreeData & storage_, const MergeRequest & request_)
         : UniqueKeyCommitBase(storage_.uniqueKeyTxnManager().deleteBitmapStore(), needSync(storage_, request_))
         , storage(storage_)
         , request(request_)
@@ -609,7 +596,7 @@ public:
     }
 
 protected:
-    static bool needSync(const StorageMergeTree & storage, const MergeRequest & request)
+    static bool needSync(const MergeTreeData & storage, const MergeRequest & request)
     {
         size_t rows = 0;
         size_t bytes = 0;
@@ -646,11 +633,7 @@ protected:
             throw Exception(ErrorCodes::ABORTED, "Injected failure of a UNIQUE KEY merge before it publishes");
         });
 
-        MergeTreeData::Transaction transaction(storage, commit_txn.get());
-        storage.merger_mutator.renameMergedTemporaryPart(
-            own_part, request.source_parts, commit_txn, transaction);
-        transaction.commit();
-
+        request.publish(commit_txn);
         return *own_part;
     }
 
@@ -658,7 +641,7 @@ private:
 
     DeleteBitmapPtr computeMergeLateKills();
 
-    StorageMergeTree & storage;
+    MergeTreeData & storage;
     const MergeRequest & request;
 };
 
@@ -667,9 +650,23 @@ private:
 DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
 {
     const auto & sources = request.source_parts;
-    const auto & read_snapshot = request.read_snapshot;
-    const auto & offsets = request.merged_part_offsets;
     const IMergeTreeDataPart & merged_part = *request.merged_part;
+
+    /// A mutation has one source and keeps every row in place, dead ones too.
+    if (!request.merge_task)
+    {
+        const IMergeTreeDataPart & source = *sources.front();
+        if (merged_part.rows_count != source.rows_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
+                merged_part.name, merged_part.rows_count, source.name, source.rows_count);
+        auto kills = std::make_shared<DeleteBitmap>();
+        kills->merge(*delete_bitmap_store.readLatestBitmap(source.info));
+        return kills->empty() ? nullptr : kills;
+    }
+
+    const auto & read_snapshot = request.merge_task->getDeleteBitmapSnapshot();
+    const auto & offsets = request.merge_task->getUniqueKeyMergedPartOffsets();
 
     if (merged_part.rows_count == 0)
         return nullptr;
@@ -702,10 +699,10 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
     return late_kills->empty() ? nullptr : late_kills;
 }
 
-void UniqueKeyTxnCommit::merge(StorageMergeTree & storage, MergeRequest request)
+void UniqueKeyTxnCommit::merge(MergeTreeData & storage, MergeRequest request)
 {
     MergeCommit op(storage, request);
-    storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op);
+    storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op, storage.getContext()->getBackgroundContext());
 
     const String & partition_id = request.merged_part->info.getPartitionId();
 
@@ -722,7 +719,7 @@ void UniqueKeyTxnCommit::merge(StorageMergeTree & storage, MergeRequest request)
 class UniqueKeyTxnCommit::DeleteCommit : public UniqueKeyCommitBase
 {
 public:
-    DeleteCommit(StorageMergeTree & storage_, DeleteRequest & request_)
+    DeleteCommit(MergeTreeData & storage_, DeleteRequest & request_)
         : UniqueKeyCommitBase(storage_.uniqueKeyTxnManager().deleteBitmapStore(),
             (*storage_.getSettings())[MergeTreeSetting::fsync_after_insert])
         , storage(storage_)
@@ -767,7 +764,7 @@ private:
     /// Create a marker part to carry this commit's csn, under a temporary number.
     void createOwnerMarkerPart();
 
-    StorageMergeTree & storage;
+    MergeTreeData & storage;
     DeleteRequest & request;
 
     std::unique_ptr<BlockAllocation> marker_allocation;
@@ -823,9 +820,7 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
         }
     }
 
-    marker_allocation = std::make_unique<BlockAllocation>(
-        log, storage.allocateBlockNumber(CommittingBlock::Op::NewPart), /*deduplication_log_=*/nullptr, *own_part,
-        /*deduplication_hashes=*/std::vector<DeduplicationHash>{});
+    marker_allocation = storage.allocateUniqueKeyBlock(*own_part, /*deduplication_hashes=*/{}, request.transaction.getTransaction());
 
     return true;
 }
@@ -833,7 +828,7 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
 const IMergeTreeDataPart & UniqueKeyTxnCommit::DeleteCommit::publish(
     const PartitionWriteGuard &, const MergeTreeTransactionPtr & commit_txn, const StagedWrite &)
 {
-    addPartToActiveSet(storage, own_part, commit_txn);
+    storage.publishUniqueKeyPart(own_part, /*deduplication_hashes=*/{}, commit_txn, request.context);
     return *own_part;
 }
 
@@ -850,8 +845,10 @@ void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
         auto target = storage.getActiveContainingPart(entry.part_name, parts_lock);
         if (!target || target->name != entry.part_name)
         {
-            /// Until the csn of the merge that replaced the part is loaded, a rescan finds the part again.
-            const CSN creation_csn = target ? target->version->getInfo().creation_csn : Tx::UnknownCSN;
+            /// Until the csn of the merge that replaced the part is loaded, a rescan finds the part again. The csn is not
+            /// resolved under the parts lock, as that can read Keeper.
+            parts_lock.unlock();
+            const CSN creation_csn = target ? tryGetCreationCSN(*target) : Tx::UnknownCSN;
             if (request.out_conflict_csn && Tx::isCommittedCSN(creation_csn))
                 *request.out_conflict_csn = creation_csn;
             throw Exception(ErrorCodes::ABORTED,
@@ -875,10 +872,10 @@ void UniqueKeyTxnCommit::DeleteCommit::createOwnerMarkerPart()
 }
 
 
-size_t UniqueKeyTxnCommit::deleteRows(StorageMergeTree & storage, DeleteRequest request)
+size_t UniqueKeyTxnCommit::deleteRows(MergeTreeData & storage, DeleteRequest request)
 {
     DeleteCommit op(storage, request);
-    storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op);
+    storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op, request.context);
 
     const size_t rows = op.committedRows();
 
@@ -887,6 +884,33 @@ size_t UniqueKeyTxnCommit::deleteRows(StorageMergeTree & storage, DeleteRequest 
         request.partition_id, rows, request.rows_by_part.size());
 
     return rows;
+}
+
+std::unique_ptr<BlockAllocation> StorageMergeTree::allocateUniqueKeyBlock(
+    IMergeTreeDataPart & part, const std::vector<DeduplicationHash> & deduplication_hashes, const MergeTreeTransactionPtr &)
+{
+    return std::make_unique<BlockAllocation>(
+        log.load(), allocateBlockNumber(CommittingBlock::Op::NewPart), getDeduplicationLog(), part, deduplication_hashes);
+}
+
+void StorageMergeTree::publishUniqueKeyPart(
+    MutableDataPartPtr & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr & txn, const ContextPtr &)
+{
+    /// Created outside the parts lock: on an exceptional path its destructor re-acquires it.
+    MergeTreeData::Transaction transaction(*this, txn.get());
+    {
+        auto parts_lock = lockParts();
+        renameTempPartAndAdd(part, transaction, parts_lock, /*rename_in_transaction=*/false);
+        transaction.commit(parts_lock);
+    }
+}
+
+void StorageMergeTree::publishUniqueKeyMerge(
+    MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn)
+{
+    MergeTreeData::Transaction transaction(*this, txn.get());
+    merger_mutator.renameMergedTemporaryPart(part, source_parts, txn, transaction);
+    transaction.commit();
 }
 
 }

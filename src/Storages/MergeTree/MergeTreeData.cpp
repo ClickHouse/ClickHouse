@@ -1755,8 +1755,10 @@ void MergeTreeData::checkProperties(
     const MergeTreeSettings * alter_effective_settings,
     bool is_projection) const
 {
+    const auto current_settings = getSettings();
+
     /// The settings the table will have after this operation, used by the checks that also run on load.
-    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
+    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *current_settings;
 
     if (!new_metadata.sorting_key.definition_ast && !allow_empty_sorting_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ORDER BY cannot be empty");
@@ -2069,7 +2071,7 @@ void MergeTreeData::checkProperties(
     /// `effective_settings` (no pending change). On the `checkAlterIsPossible` path it is the OLD
     /// (pre-`ALTER`) value, while `effective_settings` is the post-`ALTER` value; the difference
     /// lets us detect an `ALTER` that flips a gate from enabled to disabled.
-    const MergeTreeSettings & live_settings = *getSettings();
+    const MergeTreeSettings & live_settings = *current_settings;
 
     for (const auto & projection : new_metadata.projections)
     {
@@ -6838,14 +6840,14 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
     /// An explicit transaction, or `implicit_transaction=1`, is already the pin.
     if (auto txn = local_context->getCurrentTransaction())
     {
-        /// Delete bitmaps are kept for the snapshot a transaction registers when it begins, until it ends:
-        /// `SET TRANSACTION SNAPSHOT` registers nothing.
+        /// `SET TRANSACTION SNAPSHOT` refuses a snapshot below the watermark, except the reserved ones, and no delete
+        /// bitmaps are kept for those.
         const auto state = txn->getState();
         const CSN snapshot_csn = txn->getSnapshot();
-        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < txn->tid.start_csn)
+        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < Tx::MaxReservedCSN)
             throw Exception(ErrorCodes::INVALID_TRANSACTION,
-                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot is below its start",
-                txn->tid, getStorageID().getNameForLogs());
+                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot {} is a reserved one",
+                txn->tid, getStorageID().getNameForLogs(), snapshot_csn);
         return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid);
     }
 
@@ -6860,6 +6862,11 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
         snapshot_csn, txn->tid);
 
     return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid, std::move(pin));
+}
+
+std::unique_ptr<PartitionLock> MergeTreeData::createUniqueKeyPartitionLock(const String & /*partition_id*/)
+{
+    return std::make_unique<PartitionLock>();
 }
 
 UniqueKeyTxnManager & MergeTreeData::uniqueKeyTxnManager() const
@@ -6922,6 +6929,16 @@ void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
 
     DeleteBitmapFileOps::checkPack(*part);
     uniqueKeyTxnManager().deleteBitmapStore().loadPart(*part);
+}
+
+std::unique_ptr<BlockAllocation> MergeTreeData::allocateUniqueKeyBlock(IMergeTreeDataPart & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot write UNIQUE KEY part {}", getStorageID().getNameForLogs(), part.name);
+}
+
+void MergeTreeData::publishUniqueKeyPart(MutableDataPartPtr & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &, const ContextPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot publish UNIQUE KEY part {}", getStorageID().getNameForLogs(), part->name);
 }
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
