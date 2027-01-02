@@ -28,14 +28,12 @@
 #include <bitset>
 #include <unordered_set>
 #include <base/memcmpSmall.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionInfo.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/Operators.h>
 #include <Interpreters/AggregationKeyHints.h>
@@ -53,7 +51,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Common/ColumnsHashing/LookAheadKeys.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
@@ -303,10 +300,8 @@ size_t getMinBytesForPrefetch()
 }
 
 /// Fills `places` from `row` while the keys are in the table and returns the first row with a new key, or `end`.
-/// It calls nothing, so the table and the key columns stay in registers.
 template <typename Data, typename State>
-NO_INLINE size_t findRunOfKnownKeys(
-    Data & __restrict data, State & __restrict state, DB::AggregateDataPtr * __restrict places, size_t row, size_t end, DB::Arena & pool)
+size_t findRunOfKnownKeys(Data & __restrict data, State & __restrict state, DB::AggregateDataPtr * __restrict places, size_t row, size_t end, DB::Arena & pool)
 {
     /// See the comment in `Set::executeImplCase`.
     __builtin_assume_dereferenceable(&data, sizeof(data));
@@ -626,17 +621,17 @@ namespace
 
 /// The aggregation loops are not compiled for the variants that never take them (see the concepts in
 /// `AggregatedDataVariants.h`). If such a variant takes one, it throws, out of line: the loops keep their code.
-[[noreturn]] NO_INLINE void throwMergeBlocksMethodAggregatesRows()
+[[noreturn]] void throwMergeBlocksMethodAggregatesRows()
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "An aggregation method of `mergeBlocks` cannot aggregate source rows");
 }
 
-[[noreturn]] NO_INLINE void throwMethodWithKeyOnlyTwinHasNoAggregates()
+[[noreturn]] void throwMethodWithKeyOnlyTwinHasNoAggregates()
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "An aggregation method with a key-only twin is used without aggregate functions");
 }
 
-[[noreturn]] NO_INLINE void throwLowCardinalityMethodCountsInCellsUnderTopK()
+[[noreturn]] void throwLowCardinalityMethodCountsInCellsUnderTopK()
 {
     throw Exception(
         ErrorCodes::LOGICAL_ERROR, "An aggregation method for `LowCardinality` keys must keep the count state under the top-K heap");
@@ -954,7 +949,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
                 = !adaptive_key_stages_bytes<AdaptiveRecordKey<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>>;
 
         if (false) {} // NOLINT
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
@@ -1239,6 +1234,17 @@ void Aggregator::executeImpl(
     #undef M
 }
 
+bool Aggregator::useConsecutiveKeysCache(const LastElementCacheStats & stats) const
+{
+    /// Inline counts update the counter in the table cell. A cached copy would miss updates.
+    if (is_simple_count)
+        return false;
+
+    const UInt64 total = stats.hits + stats.misses;
+    const double hit_rate = total ? static_cast<double>(stats.hits) / static_cast<double>(total) : 1.0;
+    return hit_rate >= static_cast<double>(params.settings.min_hit_rate_to_use_consecutive_keys_optimization);
+}
+
 template <bool for_sub_range, typename Method>
 requires MergeBlocksOnlyAggregationMethod<Method>
 void Aggregator::executeImpl(
@@ -1259,7 +1265,7 @@ void Aggregator::executeImpl(
 
 template <bool for_sub_range, typename Method>
 requires (!MergeBlocksOnlyAggregationMethod<Method>)
-void NO_INLINE Aggregator::executeImpl(
+void Aggregator::executeImpl(
     Method & method,
     Arena * aggregates_pool,
     size_t row_begin,
@@ -1272,10 +1278,6 @@ void NO_INLINE Aggregator::executeImpl(
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
-    UInt64 total_records = consecutive_keys_cache_stats.hits + consecutive_keys_cache_stats.misses;
-    double cache_hit_rate = total_records ? static_cast<double>(consecutive_keys_cache_stats.hits) / static_cast<double>(total_records) : 1.0;
-    bool use_cache = !is_simple_count && cache_hit_rate >= static_cast<double>(params.settings.min_hit_rate_to_use_consecutive_keys_optimization);
-
     using State = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::State>, typename Method::State>;
     using StateNoCache
         = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::StateNoCache>, typename Method::StateNoCache>;
@@ -1287,7 +1289,7 @@ void NO_INLINE Aggregator::executeImpl(
 
     auto run = [&]<typename CacheState, typename NoCacheState>() ALWAYS_INLINE
     {
-        if (use_cache)
+        if (useConsecutiveKeysCache(consecutive_keys_cache_stats))
         {
             CacheState state(key_columns, key_sizes, aggregation_state_cache, rows);
             executeImpl(
@@ -1377,73 +1379,45 @@ void Aggregator::executeImpl(
             state.disablePrecomputedHashes();
     }
 
-    auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
-    {
-        /// No prefetch along with the top-K filter. The filter skips rows without a lookup in the hash table,
-        /// and the look-ahead would calculate the hashes and prefetch the cells for these rows as well.
-        /// The hash table is small with the filter, unless the limit is large or only a prefix of the keys
-        /// is ranked, and in these cases the prefetch does not make the aggregation faster either.
-        executeImplBatch<prefetch_v && !top_k_v, top_k_v>(
-            method, state, key_columns, aggregates_pool, row_begin, row_end,
-            aggregate_instructions, no_more_keys_arg, all_keys_are_const,
-            use_compiled_functions, overflow_row, distinct_key_counter);
-    };
-
-    auto dispatch = [&]<bool top_k_v>()
-    {
-        if (!no_more_keys)
-        {
-            /// Prefetching doesn't make sense for small hash tables, because they fit in caches entirely.
-            /// It also doesn't make sense when building the key holder is expensive: the look-ahead
-            /// below calls `getKeyHolder` a second time for every row whose key does not store its
-            /// hash, so a method that materializes its key there (e.g. serializing all key columns)
-            /// would pay its dominant per-row cost twice - far more than the cache miss the prefetch
-            /// hides. See `has_cheap_key_holder`.
-            /// See `minBytesForPrefetch` for why a method whose cells carry no mapped value gets a
-            /// smaller threshold.
-            const size_t min_bytes = minBytesForPrefetch<typename Method::Data, State::has_mapped>(min_bytes_for_prefetch);
-            const bool prefetch = State::has_cheap_key_holder && params.settings.enable_prefetch
-                && (bytesForPrefetch(method.data) > min_bytes);
-
 #if USE_EMBEDDED_COMPILER
-            if (compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions))
-            {
-                if (prefetch)
-                    execute.template operator()<true, top_k_v>(false, true);
-                else
-                    execute.template operator()<false, top_k_v>(false, true);
-            }
-            else
+    const bool use_compiled_functions = !no_more_keys && compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+#else
+    constexpr bool use_compiled_functions = false;
 #endif
-            {
-                if (prefetch)
-                    execute.template operator()<true, top_k_v>(false, false);
-                else
-                    execute.template operator()<false, top_k_v>(false, false);
-            }
-        }
-        else
-        {
-            execute.template operator()<false, top_k_v>(true, false);
-        }
+
+    auto execute = [&]<bool prefetch_v, bool top_k_v>()
+    {
+        executeImplBatch<prefetch_v, top_k_v>(
+            method, state, key_columns, aggregates_pool, row_begin, row_end,
+            aggregate_instructions, no_more_keys, all_keys_are_const,
+            use_compiled_functions, overflow_row, distinct_key_counter);
     };
 
     if (top_k)
     {
-        dispatch.template operator()<true>();
+        /// The filter skips lookups, so prefetching would calculate hashes even for rows it skips.
+        execute.template operator()<false, true>();
         /// Publish this block's tightenings now: this may be the thread's last block.
         method.top_k_heap.exchangeSharedBoundary();
     }
     else
-        dispatch.template operator()<false>();
+    {
+        /// Prefetch only tables that outgrow the cache. The look-ahead calls `getKeyHolder` a second
+        /// time for keys without a stored hash, so it must be cheap to build the key. Only batches
+        /// that allow new keys prefetch, so the prefetched versions can omit the lookup-only loops.
+        const size_t min_bytes = minBytesForPrefetch<typename Method::Data, State::has_mapped>(min_bytes_for_prefetch);
+        if (State::has_cheap_key_holder && !no_more_keys && params.settings.enable_prefetch && bytesForPrefetch(method.data) > min_bytes)
+            execute.template operator()<true, false>();
+        else
+            execute.template operator()<false, false>();
+    }
 }
 
 template <typename Method>
-void NO_INLINE
-Aggregator::trimHeapAndPruneHashTable(Method & method, std::vector<DestroyedState> * destroyed_states, size_t current_row) const
+void Aggregator::trimHeapAndPruneHashTable(Method & method, std::vector<DestroyedState> * destroyed_states, size_t current_row) const
 {
-    using DataType = typename Method::Data;
-    using KeyType = typename Method::Key;
+    using DataType = Method::Data;
+    using KeyType = Method::Key;
 
     constexpr bool prunes = requires(DataType d, KeyType k) { d.erase(k); };
 
@@ -1517,9 +1491,9 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
 {
     const size_t threshold = params.settings.adaptive_aggregator_freeze_threshold;
 
-    const auto dispatch = [&](auto & method, LastElementCacheStats & cache_stats) -> size_t
+    const auto dispatch = [&]<typename M>(M & method, LastElementCacheStats & cache_stats) -> size_t
     {
-        using Method = std::decay_t<decltype(method)>;
+        using Method = std::decay_t<M>;
 
         /// One slice at a time until the table stands at the threshold: the shortest slice
         /// that can get it there, floored so a table hovering just below cannot degrade the
@@ -1555,16 +1529,12 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
             return row_end;
         };
 
-        UInt64 total_records = cache_stats.hits + cache_stats.misses;
-        double cache_hit_rate = total_records ? static_cast<double>(cache_stats.hits) / static_cast<double>(total_records) : 1.0;
-        bool use_cache = !is_simple_count && cache_hit_rate >= static_cast<double>(params.settings.min_hit_rate_to_use_consecutive_keys_optimization);
-
         /// The hashing state is constructed once and shared by all slices: for the serialized
         /// and fixed-key methods its constructor does whole-block work (batch key serialization
         /// or packing), which must not be repeated per slice.
         const auto run = [&]<typename CacheState, typename NoCacheState>() -> size_t
         {
-            if (use_cache)
+            if (useConsecutiveKeysCache(cache_stats))
             {
                 CacheState state(key_columns, key_sizes, aggregation_state_cache);
                 return run_slices(state, [&](size_t rows) { cache_stats.update(rows, state.getCacheMissesSinceLastReset()); });
@@ -1572,8 +1542,8 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
             NoCacheState state(key_columns, key_sizes, aggregation_state_cache);
             return run_slices(state, [](size_t) {});
         };
-        using State = typename Method::State;
-        using StateNoCache = typename Method::StateNoCache;
+        using State = Method::State;
+        using StateNoCache = Method::StateNoCache;
         if constexpr (!std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
             if (ColumnsHashing::keysOutgrowCache<State>(row_end))
                 return run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
@@ -1585,7 +1555,7 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
             return dispatch(*result.NAME, result.consecutive_keys_cache_stats);
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
     #undef M
 
     throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
@@ -1691,7 +1661,7 @@ struct DistinctKeyCounterFeed
     /// again, with the same bytes, into the scratch that the emplace result points to, or it is allocated in
     /// `pool` and rolled back. A `PackedStringRef` key stores its hash, so the table hashes it without
     /// reading the string.
-    [[gnu::cold]] NO_INLINE void addRow(size_t row) const
+    [[gnu::cold]] void addRow(size_t row) const
     {
         if (state.isNullAt(row))
         {
@@ -1719,7 +1689,7 @@ struct DistinctKeyCounterFeed
 /// the cell's mapped value is set to a non-null dummy, so the existing "is this cell occupied" checks still
 /// see it as set.
 template <bool prefetch, bool top_k, typename Method, typename State>
-void NO_INLINE Aggregator::executeImplBatchNoAggregates(
+void Aggregator::executeImplBatchNoAggregates(
     Method & method,
     State & state,
     const ColumnRawPtrs & key_columns,
@@ -1745,6 +1715,23 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
     /// If all keys are const, the key columns hold 1 row.
     const size_t key_start = all_keys_are_const ? 0 : row_begin;
     const size_t key_end = all_keys_are_const ? 1 : row_end;
+
+    /// Keep the key array in a local variable so that probing the fixed map does not reload it on every row.
+    /// The fixed map has no two-level form, so it never feeds an adaptive distinct key counter.
+    if constexpr (!top_k && std::is_same_v<Method, typename decltype(AggregatedDataVariants::key8)::element_type>)
+    {
+        chassert(!distinct_key_counter);
+        const auto * keys = state.getKeyData();
+        for (size_t i = key_start; i < key_end; ++i)
+        {
+            typename Method::Data::LookupResult it;
+            bool inserted = false;
+            method.data.emplace(keys[i], it, inserted);
+            if (inserted)
+                it->getMapped() = place;
+        }
+        return;
+    }
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
     top_k_rows.startBatch(key_columns, key_start, key_end);
@@ -1817,7 +1804,7 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
 /// A set method has no aggregate states at all, so the batch never gets past registering the keys.
 template <bool prefetch, bool top_k, typename Method, typename State>
 requires SetAggregationState<State>
-void NO_INLINE Aggregator::executeImplBatch(
+void Aggregator::executeImplBatch(
     Method & method,
     State & state,
     const ColumnRawPtrs & key_columns,
@@ -1872,11 +1859,10 @@ concept CountableByRunsOfEqualKeys = std::endian::native == std::endian::little 
 /// before a window of more than `max_runs_to_count` runs, after a window of more than `max_runs_to_continue`
 /// runs, and before the last window of the range, whose last row has no row after it. Sorted or clustered
 /// data often repeats the key of the previous row: in `hits`, ordered by
-/// `(CounterID, EventDate, UserID, EventTime)`, the next hit of a user mostly has the same `RegionID`. Not
-/// inlined, so that the caller's per-row loop keeps its machine code.
+/// `(CounterID, EventDate, UserID, EventTime)`, the next hit of a user mostly has the same `RegionID`.
 template <typename Method, typename State>
 requires CountableByRunsOfEqualKeys<Method, State>
-NO_INLINE size_t countRowsByRunsOfEqualKeys(
+size_t countRowsByRunsOfEqualKeys(
     Method & method,
     State & state,
     Arena & pool,
@@ -1928,14 +1914,13 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     size_t row_begin,
     size_t row_end,
     bool no_more_keys,
-    bool all_keys_are_const,
+    const bool all_keys_are_const,
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     using KeyHolder = decltype(state.getKeyHolder(0, std::declval<Arena &>()));
 
     /// During processing of row #i we will prefetch HashTable cell for row #(i + prefetch_look_ahead).
-    PrefetchingHelper prefetching;
     size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
@@ -1990,7 +1975,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     if (all_keys_are_const)
     {
         const UInt64 count = row_end - row_begin;
-        if (!no_more_keys)
+        if (prefetch || !no_more_keys)
         {
             auto emplace_result = state.emplaceKey(method.data, 0, *aggregates_pool);
             if (emplace_result.isInserted())
@@ -2011,7 +1996,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
                 getCountState(overflow_row) += count;
         }
     }
-    else if (no_more_keys)
+    else if (!prefetch && no_more_keys)
     {
         /// See the comment in `Set::executeImplCase`: without this the hash table fields are reloaded on every row.
         __builtin_assume_dereferenceable(&method.data, sizeof(method.data));
@@ -2027,6 +2012,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     }
     else
     {
+        PrefetchingHelper prefetching;
         /// The run path skips the steps of the top-K heap for each row. It runs only for a single-level table
         /// that is not prefetched, as such a table fits in the cache: the aggregation prefetches a table once
         /// it outgrows the L2 cache, unless prefetching is disabled.
@@ -2089,7 +2075,7 @@ void Aggregator::executeImplBatchCountPositions(
     AggregateDataPtr overflow_row,
     size_t prefetch_look_ahead) const
 {
-    if (no_more_keys)
+    if (!prefetch && no_more_keys)
     {
         state.forEachPositionCount(row_begin, row_end, [&](size_t first_row, UInt64 count)
         {
@@ -2198,7 +2184,7 @@ bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, 
 
 template <bool prefetch, bool top_k, typename Method, typename State>
 requires MapAggregationState<State>
-void NO_INLINE Aggregator::executeImplBatch(
+void Aggregator::executeImplBatch(
     Method & method,
     State & state,
     const ColumnRawPtrs & key_columns,
@@ -2213,6 +2199,9 @@ void NO_INLINE Aggregator::executeImplBatch(
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     using KeyHolder = decltype(state.getKeyHolder(0, std::declval<Arena &>()));
+
+    chassert(!prefetch || !no_more_keys);
+    chassert(!State::always_caches_mapped || !is_simple_count);
 
     /// Optimization for special case when there are no aggregate functions.
     if (params.aggregates_size == 0)
@@ -2340,25 +2329,27 @@ void NO_INLINE Aggregator::executeImplBatch(
         }
     }
 
-    if (is_simple_count)
+    if constexpr (!State::always_caches_mapped)
     {
-        /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
-        if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)
+        if (is_simple_count)
         {
-            throwLowCardinalityMethodCountsInCellsUnderTopK();
-        }
-        else
-        {
-            executeImplBatchSimpleCount<prefetch, top_k>(
-                method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
-                distinct_key_counter);
-            return;
+            /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
+            if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)
+            {
+                throwLowCardinalityMethodCountsInCellsUnderTopK();
+            }
+            else
+            {
+                executeImplBatchSimpleCount<prefetch, top_k>(
+                    method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
+                    distinct_key_counter);
+                return;
+            }
         }
     }
 
     /// During processing of row #i we will prefetch HashTable cell for row #(i + prefetch_look_ahead).
     /// After the paths above, which have their own: its `Stopwatch` reads the clock, once per batch.
-    PrefetchingHelper prefetching;
     size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
 
     /// NOTE: only row_end-row_start is required, but:
@@ -2398,8 +2389,9 @@ void NO_INLINE Aggregator::executeImplBatch(
     bool all_places_are_non_null = false;
 
     /// For all rows.
-    if (!no_more_keys)
+    if (prefetch || !no_more_keys)
     {
+        PrefetchingHelper prefetching;
         top_k_rows.startBatch(key_columns, key_start, key_end);
 
         static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
@@ -2588,7 +2580,7 @@ void Aggregator::executeImplByGroups(
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
 }
 
-void NO_INLINE Aggregator::throwMethodTakesNoKeyGroups()
+void Aggregator::throwMethodTakesNoKeyGroups()
 {
     throw Exception(ErrorCodes::LOGICAL_ERROR, "An aggregation method without a kernel for the groups of rows of replicated keys got such groups");
 }
@@ -2608,7 +2600,7 @@ bool Aggregator::looksKeysUpByGroups(AggregatedDataVariants::Type type)
 }
 
 template <typename Method>
-void NO_INLINE Aggregator::executeImplByGroups(
+void Aggregator::executeImplByGroups(
     Method & method,
     Arena * aggregates_pool,
     const ReplicatedRowsGroups & groups,
@@ -2624,7 +2616,7 @@ void NO_INLINE Aggregator::executeImplByGroups(
     }
     else
     {
-        using State = typename Method::StateNoCache;
+        using State = Method::StateNoCache;
         const size_t num_groups = groups.num_groups;
         const size_t num_rows = groups.group_of_row.size();
         const UInt32 * group_of_row = groups.group_of_row.data();
@@ -3357,7 +3349,7 @@ void NO_INLINE Aggregator::executeByRunsImpl(
 }
 
 
-void NO_INLINE Aggregator::executeWithoutKeyImpl(
+void Aggregator::executeWithoutKeyImpl(
     AggregatedDataWithoutKey & res,
     size_t row_begin,
     size_t row_end,
@@ -3511,7 +3503,7 @@ void Aggregator::addBatchSinglePlace(
 }
 
 
-void NO_INLINE Aggregator::executeOnIntervalWithoutKey(
+void Aggregator::executeOnIntervalWithoutKey(
     AggregatedDataVariants & data_variants, size_t row_begin, size_t row_end, AggregateFunctionInstruction * aggregate_instructions) const
 {
     /// `data_variants` will destroy the states of aggregate functions in the destructor
@@ -3542,7 +3534,7 @@ void NO_INLINE Aggregator::executeOnIntervalWithoutKey(
     }
 }
 
-void NO_INLINE Aggregator::mergeOnIntervalWithoutKey(
+void Aggregator::mergeOnIntervalWithoutKey(
     AggregatedDataVariants & data_variants,
     size_t row_begin,
     size_t row_end,
@@ -5486,7 +5478,7 @@ void Aggregator::checkMergedGroupLimit(std::atomic<size_t> & merged_groups, size
 }
 
 
-void Aggregator::ensureLimitsFixedMapMerge(AggregatedDataVariantsPtr data) const
+void Aggregator::ensureLimitsFixedMapMerge(const AggregatedDataVariantsPtr &data) const
 {
     if (!data || data->empty())
         return;
@@ -5507,7 +5499,7 @@ void Aggregator::ensureLimitsFixedMapMerge(AggregatedDataVariantsPtr data) const
 }
 
 
-bool Aggregator::canMergeSingleLevelInPartitions(const AggregatedDataVariants & variants) const
+bool Aggregator::canMergeSingleLevelInPartitions(const AggregatedDataVariants & variants)
 {
     switch (variants.type)
     {
@@ -5530,7 +5522,7 @@ bool Aggregator::mergesByCellIndex(const ManyAggregatedDataVariants & tables) co
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeSingleLevelPartitionsAndConvertToChunk(
-    ManyAggregatedDataVariants & non_empty_data,
+    const ManyAggregatedDataVariants & non_empty_data,
     bool final,
     size_t num_partitions,
     size_t first_partition,
@@ -5592,10 +5584,10 @@ Aggregator::AggregatedChunk Aggregator::mergeSingleLevelPartitionsAndConvertToCh
 }
 
 template <typename Method, typename TwoLevelMethod>
-void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
+void Aggregator::mergeSingleLevelPartitionsImpl(
     Method & dst_method,
     const std::vector<AggregatedDataVariants *> & sources,
-    bool merge_by_cell_index,
+    const bool merge_by_cell_index,
     Arena * arena,
     size_t num_partitions,
     size_t first_partition,
@@ -5616,7 +5608,7 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
     /// is a large share of the keys, so its pairs of states merge as each source comes, and only the large ones wait for
     /// the pool: holding the pairs of the whole partition for the merge by destination would cost memory and the
     /// locality of the pairs merged source by source.
-    using Table = typename Method::Data;
+    using Table = Method::Data;
     const bool collects_source_slots = merge_by_cell_index && !all_aggregates_has_trivial_destructor;
 
     /// The destination state of each pair, and either its source state, detached from the source table, or the slot of
@@ -5661,9 +5653,9 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
     /// Merges into `dst_table` a source cell that a walk of its table or its cell index handed out. `dst_table` is
     /// the destination table, or the sub-table of the destination that pairs with the walked sub-table of the
     /// source.
-    auto merge_cell_into = [&](auto & dst_table, const auto & key, [[maybe_unused]] auto && src_data, size_t hash_value)
+    auto merge_cell_into = [&]<typename T>(T & dst_table, const auto & key, [[maybe_unused]] auto && src_data, size_t hash_value)
     {
-        typename std::decay_t<decltype(dst_table)>::LookupResult it;
+        typename std::decay_t<T>::LookupResult it;
         bool inserted = false;
 
         if constexpr (is_void_mapped)
@@ -5865,7 +5857,7 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
     }
 }
 
-bool Aggregator::isTypeFixedSize(const ManyAggregatedDataVariants & data_variants) const
+bool Aggregator::isTypeFixedSize(const ManyAggregatedDataVariants & data_variants)
 {
     if (data_variants.empty())
         return false;
@@ -5876,7 +5868,7 @@ bool Aggregator::isTypeFixedSize(const ManyAggregatedDataVariants & data_variant
 }
 
 
-void Aggregator::disableMinMaxOptimizationForFixedHashMaps(ManyAggregatedDataVariants & data_variants) const
+void Aggregator::disableMinMaxOptimizationForFixedHashMaps(ManyAggregatedDataVariants & data_variants)
 {
     /// We have to disable min max optimization for the first variant because when emplace new values, multiple threads could
     /// update the min and max values at the same time, causing race condition.
@@ -6123,7 +6115,7 @@ Aggregator::convertToBlockImpl(
 
 
 template <typename Mapped>
-inline void Aggregator::insertAggregatesIntoColumns(Mapped & mapped, MutableColumns & final_aggregate_columns, Arena * arena) const
+void Aggregator::insertAggregatesIntoColumns(Mapped & mapped, MutableColumns & final_aggregate_columns, Arena * arena) const
 {
     /** Final values of aggregate functions are inserted to columns.
       * Then states of aggregate functions, that are not longer needed, are destroyed.
@@ -6361,8 +6353,7 @@ Chunks Aggregator::convertToBlockImplFinal(
     UntruncatedAggregationKeys * untruncated_keys) const
 {
     const size_t max_block_size = convertedBlockSize(data.size(), params.settings.max_block_size, max_rows_per_block, return_single_block);
-    const bool final = true;
-
+    constexpr bool final = true;
     std::optional<OutputBlockColumns> out_cols;
     std::optional<Sizes> shuffled_key_sizes;
     PaddedPODArray<AggregateDataPtr> places;
@@ -6504,18 +6495,18 @@ Chunks Aggregator::convertToBlockImplFinal(
 }
 
 template <typename Method, typename Table>
-Chunks NO_INLINE
+Chunks
 Aggregator::convertToBlockImplNotFinal(Method & method, Table & data, Arenas & aggregates_pools, size_t, bool return_single_block, size_t max_rows_per_block) const
 {
     const size_t max_block_size = convertedBlockSize(data.size(), params.settings.max_block_size, max_rows_per_block, return_single_block);
-    const bool final = false;
+    constexpr bool final = false;
     Chunks res_chunks;
 
     std::optional<OutputBlockColumns> out_cols;
     std::optional<Sizes> shuffled_key_sizes;
     size_t rows_in_current_block = 0;
 
-    auto init_out_cols = [&]()
+    auto init_out_cols = [&]
     {
         out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, aggregates_pools, final, max_block_size);
 
@@ -6605,7 +6596,7 @@ void Aggregator::addSingleKeyToAggregateColumns(
 
 void Aggregator::addArenasToAggregateColumns(
     const AggregatedDataVariants & data_variants,
-    MutableColumns & aggregate_columns) const
+    const MutableColumns & aggregate_columns) const
 {
     for (size_t i = 0; i < params.aggregates_size; ++i)
     {
@@ -6616,9 +6607,9 @@ void Aggregator::addArenasToAggregateColumns(
 }
 
 void Aggregator::fillKeyColumnsWithSingleKey(
-    Columns & key_columns,
-    size_t key_row,
-    MutableColumns & final_key_columns) const
+    const Columns & key_columns,
+    const size_t key_row,
+    const MutableColumns & final_key_columns) const
 {
     for (size_t i = 0; i < params.keys_size; ++i)
     {
@@ -6646,7 +6637,7 @@ void Aggregator::createStatesAndFillKeyColumnsWithSingleKey(
 
 Aggregator::AggregatedChunk Aggregator::prepareChunkAndFillWithoutKey(AggregatedDataVariants & data_variants, bool final, bool is_overflows) const
 {
-    size_t rows = 1;
+    constexpr size_t rows = 1;
     auto && out_cols
         = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, data_variants.aggregates_pools, final, rows);
     auto && [key_columns, raw_key_columns, aggregate_columns, final_aggregate_columns, aggregate_columns_data] = out_cols;
@@ -6872,7 +6863,7 @@ bool Aggregator::singleLevelPartitionChunkEndsForFanOut(size_t rows, size_t clai
 
 
 template <typename Method, typename Table>
-void NO_INLINE Aggregator::mergeDataNullKey(
+void Aggregator::mergeDataNullKey(
     Table & table_dst,
     Table & table_src,
     Arena * arena,
@@ -6900,7 +6891,7 @@ void NO_INLINE Aggregator::mergeDataNullKey(
 }
 
 template <typename Table>
-static void NO_INLINE mergeDataNullKeySimpleCount(Table & table_dst, Table & table_src)
+static void mergeDataNullKeySimpleCount(Table & table_dst, Table & table_src)
 {
     if (table_src.hasNullKeyData())
     {
@@ -6921,7 +6912,7 @@ static void NO_INLINE mergeDataNullKeySimpleCount(Table & table_dst, Table & tab
 
 template <typename Method, typename Table>
 requires SetAggregationMethod<Method>
-void NO_INLINE Aggregator::mergeDataImpl(
+void Aggregator::mergeDataImpl(
     Table & table_dst, Table & table_src, Arena * arena, bool, bool prefetch, std::atomic<bool> &, const ParallelMergeWorker *,
     DeferredMerges *)
     const
@@ -6938,7 +6929,7 @@ void NO_INLINE Aggregator::mergeDataImpl(
 
 template <typename Method, typename Table>
 requires MapAggregationMethod<Method>
-void NO_INLINE Aggregator::mergeDataImpl(
+void Aggregator::mergeDataImpl(
     Table & table_dst, Table & table_src, Arena * arena, bool use_compiled_functions [[maybe_unused]],
     bool prefetch, std::atomic<bool> & is_cancelled, const ParallelMergeWorker * parallel_worker,
     DeferredMerges * deferred) const
@@ -7276,7 +7267,7 @@ bool Aggregator::isRecordedDeferredPair(const DeferredMerges * deferred, size_t 
 
 template <typename Method, typename Table>
 requires SetAggregationMethod<Method>
-void NO_INLINE Aggregator::mergeDataNoMoreKeysImpl(
+void Aggregator::mergeDataNoMoreKeysImpl(
     Table & table_dst, AggregatedDataWithoutKey &, Table & table_src, Arena * arena, DeferredMerges *) const
 {
     /// What separates the two for a map method is where the states of the refused keys go: here into the
@@ -7287,7 +7278,7 @@ void NO_INLINE Aggregator::mergeDataNoMoreKeysImpl(
 
 template <typename Method, typename Table>
 requires MapAggregationMethod<Method>
-void NO_INLINE Aggregator::mergeDataNoMoreKeysImpl(
+void Aggregator::mergeDataNoMoreKeysImpl(
     Table & table_dst,
     AggregatedDataWithoutKey & overflows,
     Table & table_src,
@@ -7324,7 +7315,7 @@ void NO_INLINE Aggregator::mergeDataNoMoreKeysImpl(
 
 template <typename Method, typename Table>
 requires SetAggregationMethod<Method>
-void NO_INLINE Aggregator::mergeDataOnlyExistingKeysImpl(Table & table_dst, Table & table_src, Arena * arena, DeferredMerges *) const
+void Aggregator::mergeDataOnlyExistingKeysImpl(Table & table_dst, Table & table_src, Arena * arena, DeferredMerges *) const
 {
     /// The NULL group is carried over as the map version does: it lives outside the cells, so the "no more
     /// keys" cutoff does not apply to it and dropping it would lose a group the query is meant to return.
@@ -7339,7 +7330,7 @@ void NO_INLINE Aggregator::mergeDataOnlyExistingKeysImpl(Table & table_dst, Tabl
 
 template <typename Method, typename Table>
 requires MapAggregationMethod<Method>
-void NO_INLINE Aggregator::mergeDataOnlyExistingKeysImpl(
+void Aggregator::mergeDataOnlyExistingKeysImpl(
     Table & table_dst,
     Table & table_src,
     Arena * arena,
@@ -7381,7 +7372,7 @@ void NO_INLINE Aggregator::mergeDataOnlyExistingKeysImpl(
 }
 
 
-void NO_INLINE Aggregator::mergeWithoutKeyDataImpl(
+void Aggregator::mergeWithoutKeyDataImpl(
     ManyAggregatedDataVariants & non_empty_data,
     std::atomic<bool> & is_cancelled) const
 {
@@ -7450,11 +7441,10 @@ void NO_INLINE Aggregator::mergeWithoutKeyDataImpl(
 
 
 template <typename Method>
-void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
+void Aggregator::mergeSingleLevelDataImpl(
     ManyAggregatedDataVariants & non_empty_data, std::atomic<bool> & is_cancelled) const
 {
     AggregatedDataVariantsPtr & res = non_empty_data[0];
-    bool no_more_keys = false;
 
     /// The merge inserts into the first table, which may move its cells, so its cell index goes.
     res->dropCellIndex();
@@ -7471,8 +7461,8 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
         deferred.resize(params.aggregates_size);
     DeferredMerges * deferred_ptr = deferred.empty() ? nullptr : &deferred;
 
-    try
-    {
+    try {
+        bool no_more_keys = false;
         /// We merge all aggregation results to the first, need to ensure non_empty_data size is greater than 1.
         for (size_t result_num = 1, size = non_empty_data.size(); result_num < size; ++result_num)
         {
@@ -7532,7 +7522,7 @@ void NO_INLINE Aggregator::mergeSingleLevelDataImpl(
 
 /// Not for the variants of `mergeBlocks`: their tables are never merged with each other.
 #define M(NAME) \
-    template void NO_INLINE Aggregator::mergeSingleLevelDataImpl<decltype(AggregatedDataVariants::NAME)::element_type>( \
+    template void Aggregator::mergeSingleLevelDataImpl<decltype(AggregatedDataVariants::NAME)::element_type>( \
         ManyAggregatedDataVariants & non_empty_data, std::atomic<bool> & is_cancelled) const;
     APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
@@ -7556,14 +7546,14 @@ void Aggregator::mergeSingleLevelDataImplFixedMap(
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "mergeSingleLevelDataImplFixedMap only supports key8 and key16 variants.");
 }
 
-void Aggregator::resetAggregatorExceptFirst(ManyAggregatedDataVariants & data_variants) const
+void Aggregator::resetAggregatorExceptFirst(const ManyAggregatedDataVariants & data_variants)
 {
     for (size_t i = 1, size = data_variants.size(); i < size; ++i)
         data_variants[i]->aggregator = nullptr;
 }
 
 template <typename Method>
-void NO_INLINE Aggregator::mergeBucketImpl(
+void Aggregator::mergeBucketImpl(
     ManyAggregatedDataVariants & data, Int32 bucket, Arena * arena, std::atomic<bool> & is_cancelled) const
 {
     /// We merge all aggregation results to the first.
@@ -7580,11 +7570,22 @@ void NO_INLINE Aggregator::mergeBucketImpl(
     /// `StringHashTable::reserve` splits the hint evenly over its four size-class sub-maps,
     /// while a real key set concentrates in one of them, so it is not reserved.
     constexpr bool can_reserve = requires { dst.reserve(size_t{}); } && !requires { dst.emptyStringSlot(); };
+    /// A table of fixed-width values and a packed string keeps the keys with an empty string in a sub-table of their
+    /// own and reserves both sub-tables (see `KeysAndPackedStringHashTable::reserve`). Without the reserve, the merge
+    /// inserts the cells of the other tables in their order into a table that grows on the way, which piles them up
+    /// into long collision resolution chains.
+    constexpr bool can_reserve_by_key_class = requires { dst.reserve(size_t{}, size_t{}); dst.sizeWithEmptyString(); };
     size_t input_keys = 0;
-    if constexpr (can_reserve)
+    [[maybe_unused]] size_t input_keys_with_empty_string = 0;
+    if constexpr (can_reserve || can_reserve_by_key_class)
     {
         for (const auto & variants : data)
-            input_keys += getDataVariant<Method>(*variants).data.impls[bucket].size();
+        {
+            const auto & table = getDataVariant<Method>(*variants).data.impls[bucket];
+            input_keys += table.size();
+            if constexpr (can_reserve_by_key_class)
+                input_keys_with_empty_string += table.sizeWithEmptyString();
+        }
 
         /// A bucket that is about to be abandoned must not add a buffer to the unwinding query.
         if (is_cancelled.load(std::memory_order_seq_cst))
@@ -7596,9 +7597,18 @@ void NO_INLINE Aggregator::mergeBucketImpl(
         const auto seen_result_keys = static_cast<double>(res->merged_buckets_result_keys.load(std::memory_order_acquire));
         const UInt64 seen_input_keys = res->merged_buckets_input_keys.load(std::memory_order_relaxed);
         if (seen_input_keys)
-            dst.reserve(std::min(
-                input_keys,
-                static_cast<size_t>(seen_result_keys / static_cast<double>(seen_input_keys) * static_cast<double>(input_keys))));
+        {
+            const auto expected_keys = [&](size_t keys)
+            {
+                return std::min(
+                    keys, static_cast<size_t>(seen_result_keys / static_cast<double>(seen_input_keys) * static_cast<double>(keys)));
+            };
+            /// `expected_keys` is monotonic, so the hint for the keys with an empty string never exceeds the total.
+            if constexpr (can_reserve_by_key_class)
+                dst.reserve(expected_keys(input_keys), expected_keys(input_keys_with_empty_string));
+            else
+                dst.reserve(expected_keys(input_keys));
+        }
     }
 
     DeferredMerges deferred;
@@ -7645,7 +7655,7 @@ void NO_INLINE Aggregator::mergeBucketImpl(
     if (deferred_ptr)
         mergeDeferredLargeStates(deferred, arena, is_cancelled, /*destroy_sources=*/ true);
 
-    if constexpr (can_reserve)
+    if constexpr (can_reserve || can_reserve_by_key_class)
     {
         res->merged_buckets_input_keys.fetch_add(input_keys, std::memory_order_relaxed);
         res->merged_buckets_result_keys.fetch_add(dst.size(), std::memory_order_release);
@@ -7726,13 +7736,13 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
         /// path to small hash tables and use a small fixed worker limit. This bounds the
         /// additional copy memory independently of the number of query threads.
         constexpr size_t max_rows_for_parallel_two_level_conversion = 1 << 14;
-        constexpr size_t max_parallel_two_level_conversions = 4;
         const bool are_all_variants_small = std::ranges::all_of(
             variants_to_convert,
             [](const auto * variant) { return variant->sizeWithoutOverflowRow() <= max_rows_for_parallel_two_level_conversion; });
 
         if (variants_to_convert.size() > 1 && params.settings.max_threads > 1 && are_all_variants_small)
         {
+            constexpr size_t max_parallel_two_level_conversions = 4;
             std::atomic<size_t> next_variant_to_convert = 0;
             auto converter = [&variants_to_convert, &next_variant_to_convert]()
             {
@@ -7808,7 +7818,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 /// of re-registering each key's presence - none of the state building of the map version applies.
 template <typename State, typename Table>
 requires SetAggregationState<State>
-void NO_INLINE Aggregator::mergeStreamsImplCase(
+void Aggregator::mergeStreamsImplCase(
     Arena * aggregates_pool,
     State & state,
     Table & data,
@@ -7819,8 +7829,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
     const AggregateColumnsConstData &,
     std::atomic<bool> &,
     Arena * arena_for_keys,
-    DeferredMerges *) const
-{
+    DeferredMerges *) {
     /// With `no_more_keys` the keys that are not already there are dropped, so there is nothing to insert.
     if (no_more_keys)
         return;
@@ -7834,7 +7843,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
 
 template <typename State, typename Table>
 requires MapAggregationState<State>
-void NO_INLINE Aggregator::mergeStreamsImplCase(
+void Aggregator::mergeStreamsImplCase(
     Arena * aggregates_pool,
     State & state,
     Table & data,
@@ -7927,7 +7936,7 @@ void NO_INLINE Aggregator::mergeStreamsImplCase(
 }
 
 template <typename Method, typename Table>
-void NO_INLINE Aggregator::mergeStreamsImpl(
+void Aggregator::mergeStreamsImpl(
     const Columns & columns,
     size_t rows,
     Arena * aggregates_pool,
@@ -7967,7 +7976,7 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
 }
 
 template <bool for_sub_range, typename Method, typename Table>
-void NO_INLINE Aggregator::mergeStreamsImpl(
+void Aggregator::mergeStreamsImpl(
     Arena * aggregates_pool,
     Method & method [[maybe_unused]],
     Table & data,
@@ -7983,10 +7992,6 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
     Arena * arena_for_keys,
     DeferredMerges * deferred) const
 {
-    UInt64 total_records = consecutive_keys_cache_stats.hits + consecutive_keys_cache_stats.misses;
-    double cache_hit_rate = total_records ? static_cast<double>(consecutive_keys_cache_stats.hits) / static_cast<double>(total_records) : 1.0;
-    bool use_cache = !is_simple_count && cache_hit_rate >= static_cast<double>(params.settings.min_hit_rate_to_use_consecutive_keys_optimization);
-
     auto merge_count_variant = [&]<typename State>(State & state)
     {
         chassert(aggregate_columns_data.size() == 1);
@@ -8026,66 +8031,33 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
     using StateNoCache
         = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::StateNoCache>, typename Method::StateNoCache>;
 
-    if (use_cache)
+    auto merge = [&](auto & state)
+    {
+        mergeStreamsImplCase(
+            aggregates_pool, state, data, no_more_keys, overflow_row, row_begin, row_end, aggregate_columns_data,
+            is_cancelled, arena_for_keys, deferred);
+    };
+
+    if (useConsecutiveKeysCache(consecutive_keys_cache_stats))
     {
         State state(key_columns, key_sizes, state_cache, {row_begin, row_end});
-        if (is_simple_count)
-        {
-            /// A set method has no aggregates, so it never sets `is_simple_count` and never reaches this.
-            /// Guarding the call rather than the lambda keeps the lambda from being instantiated for one -
-            /// its body reads the count out of a mapped slot that a set cell does not have.
-            if constexpr (MapAggregationMethod<Method>)
-                merge_count_variant(state);
-        }
-        else
-        {
-            mergeStreamsImplCase(
-                aggregates_pool,
-                state,
-                data,
-                no_more_keys,
-                overflow_row,
-                row_begin,
-                row_end,
-                aggregate_columns_data,
-                is_cancelled,
-                arena_for_keys,
-                deferred);
-        }
-
+        merge(state);
         consecutive_keys_cache_stats.update(row_end - row_begin, state.getCacheMissesSinceLastReset());
     }
     else
     {
         StateNoCache state(key_columns, key_sizes, state_cache, {row_begin, row_end});
-        if (is_simple_count)
+        if constexpr (MapAggregationMethod<Method>)
         {
-            /// A set method has no aggregates, so it never sets `is_simple_count` and never reaches this.
-            /// Guarding the call rather than the lambda keeps the lambda from being instantiated for one -
-            /// its body reads the count out of a mapped slot that a set cell does not have.
-            if constexpr (MapAggregationMethod<Method>)
-                merge_count_variant(state);
+            if (is_simple_count)
+                return merge_count_variant(state);
         }
-        else
-        {
-            mergeStreamsImplCase(
-                aggregates_pool,
-                state,
-                data,
-                no_more_keys,
-                overflow_row,
-                row_begin,
-                row_end,
-                aggregate_columns_data,
-                is_cancelled,
-                arena_for_keys,
-                deferred);
-        }
+        merge(state);
     }
 }
 
 
-void NO_INLINE Aggregator::mergeBlockWithoutKeyStreamsImpl(
+void Aggregator::mergeBlockWithoutKeyStreamsImpl(
     const Columns & columns,
     size_t rows,
     AggregatedDataVariants & result,
@@ -8095,7 +8067,7 @@ void NO_INLINE Aggregator::mergeBlockWithoutKeyStreamsImpl(
     mergeWithoutKeyStreamsImpl(result, 0, rows, aggregate_columns, is_cancelled);
 }
 
-void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
+void Aggregator::mergeWithoutKeyStreamsImpl(
     AggregatedDataVariants & result,
     size_t row_begin,
     size_t row_end,
@@ -8427,7 +8399,7 @@ void Aggregator::mergeBlocks(BucketToChunks bucket_to_chunks, AggregatedDataVari
 
 Aggregator::AggregatedChunk Aggregator::mergeBlocks(
     AggregatedChunks & chunks, bool final, std::atomic<bool> & is_cancelled,
-    const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater)
+    const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater) const
 {
     if (chunks.empty())
         return {};
@@ -8543,7 +8515,7 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
 }
 
 template <typename Method>
-void NO_INLINE Aggregator::convertBlockToTwoLevelImpl(
+void Aggregator::convertBlockToTwoLevelImpl(
     Method & method,
     Arena * pool,
     ColumnRawPtrs & key_columns,
@@ -8678,7 +8650,7 @@ std::vector<Aggregator::AggregatedChunk> Aggregator::convertBlockToTwoLevel(cons
 
 
 template <typename Method, typename Table>
-void NO_INLINE Aggregator::destroyImpl(Table & table) const
+void Aggregator::destroyImpl(Table & table) const
 {
     table.forEachMapped([&](AggregateDataPtr & data)
     {

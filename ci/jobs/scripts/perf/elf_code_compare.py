@@ -40,6 +40,8 @@ The limits of that:
   all of a symbol (of up to 1 MiB), and of data without a symbol what is said above, so a longer constant
   without a symbol that differs further is not told apart. The constant of an entry of `ProfileEvents` or
   `CurrentMetrics` only has to hold the number of an entry in both, as an entry added before it renumbers it.
+  The distance between the rows of `ProfileEvents` of two CPUs only has to follow from the number of entries in
+  both.
 """
 
 import bisect
@@ -522,6 +524,19 @@ def entry_number(elf, vaddr, name):
     return False
 
 
+# The distance between the rows of `ProfileEvents` of two CPUs, in bytes: as many 8-byte counters as the list has
+# entries, in whole cache lines of 64 bytes. The code only multiplies it by the number of a CPU.
+ROW_DISTANCE = "_ZN13ProfileEvents20per_cpu_stride_bytesE"
+
+
+def row_distance(elf, vaddr, name):
+    """Whether `name` is `ROW_DISTANCE` and the 8 bytes at `vaddr` follow from the number of entries in `elf`."""
+    if name != ROW_DISTANCE:
+        return False
+    size, data = elf.constant(NUMBERED_LISTS["_ZN13ProfileEvents"]), elf.read(vaddr, 8)
+    return size is not None and data is not None and struct.unpack("<Q", data)[0] == (size * 8 + 63) // 64 * 64
+
+
 # The bytes of read-only data without a name that have to be the same when it is not known how many are read.
 # It covers every operand of x86-64 but a vector of 512 bits, whose size `compare_x86_64` tells. What is read
 # further through an address that the code only takes (`lea`, `adr`) is not compared.
@@ -562,6 +577,10 @@ def same_target(a, va, b, vb, function_a=None, function_b=None, depth=0, strict=
                     entry_number(a, ta[3], name) and entry_number(b, tb[3], name) for name in ta[1] & tb[1]
                 ):
                     return None  # the same entry of a numbered list, renumbered
+                if ta[2] == 0 and ta[4] == tb[4] == 8 and any(
+                    row_distance(a, ta[3], name) and row_distance(b, tb[3], name) for name in ta[1] & tb[1]
+                ):
+                    return None  # the distance that follows from the size of the list
                 return f"other contents of {sorted(ta[1] & tb[1])[0]}"
             if flags & SHF_EXECINSTR and ta[2] == 0 and depth < 3:
                 # Two functions without a common name: the linker folds functions with identical code and

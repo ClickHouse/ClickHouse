@@ -92,8 +92,6 @@ public:
         bool store_tags_in_context = false;
     };
 
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context);
-
     StorageTimeSeriesSelector(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 
     std::string getName() const override { return "TimeSeriesSelector"; }

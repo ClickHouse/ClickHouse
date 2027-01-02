@@ -3,6 +3,7 @@
 #include <Common/SecretString.h>
 #include <base/types.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -37,11 +38,17 @@ struct AzureSASToken
 };
 
 /// What authenticates the requests to an object storage. Does not depend on where it came from.
-using StorageCredentials = std::variant<AWSKeys, BearerToken, AzureSASToken>;
+struct StorageCredentials
+{
+    std::variant<AWSKeys, BearerToken, AzureSASToken> value;
+
+    /// `std::nullopt` if they do not expire, or if their source does not tell when.
+    std::optional<std::chrono::system_clock::time_point> expires_at = std::nullopt;
+};
 
 [[nodiscard]] inline bool isEmpty(const StorageCredentials & credentials)
 {
-    return std::visit([](const auto & value) { return value.empty(); }, credentials);
+    return std::visit([](const auto & value) { return value.empty(); }, credentials.value);
 }
 
 /// Where new credentials come from, such as a data lake catalog that vends temporary ones.
@@ -51,7 +58,7 @@ class ICredentialsSource
 public:
     virtual ~ICredentialsSource() = default;
 
-    /// Called after the storage rejected the current credentials. `std::nullopt` if the source has no credentials.
+    /// Called when the current credentials are rejected or expire soon. `std::nullopt` if the source has no credentials.
     [[nodiscard]] virtual std::optional<StorageCredentials> fetch() = 0;
 };
 

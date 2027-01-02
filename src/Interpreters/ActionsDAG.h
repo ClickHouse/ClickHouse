@@ -415,6 +415,10 @@ public:
     /// Returns true for stateful functions or functions non-deterministic within the query,
     /// including functions in lambda bodies.
     [[nodiscard]] bool hasNonDeterministicOrStatefulFunctions() const;
+    /// Whether the result depends on the blocks the DAG is executed on, and not only on the values of each row:
+    /// it has a function with `IFunctionBase::isBlockDependent` (`blockSize`, `rowNumberInBlock`, `isConstant`),
+    /// also in the body of a lambda. Unlike the check above, it tells such a function from `rand`.
+    [[nodiscard]] bool hasBlockDependentFunctions() const;
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
@@ -579,12 +583,14 @@ public:
 
     /// Merge current nodes with specified dag nodes.
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
-    void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);
+    /// A node of `second` found in `inputs_map` is bound to the node it maps to.
+    void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr, const NodeMapping * inputs_map = nullptr);
 
     using NodeNameToNode = std::unordered_map<std::string_view, const Node *>;
     /// `node_name_to_node` indexes this DAG's nodes by name: built if empty, extended with the merged nodes,
     /// so it can be reused for the next merge into this DAG as long as nothing else changes the DAG in between.
-    void mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs = nullptr);
+    void mergeNodes(
+        ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs = nullptr, const NodeMapping * inputs_map = nullptr);
 
     /// Union current nodes with second dag without any matching of inputs and outputs.
     void unite(ActionsDAG && second);

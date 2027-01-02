@@ -32,21 +32,6 @@ extern const int TOO_LARGE_STRING_SIZE;
 extern const int NOT_IMPLEMENTED;
 }
 
-namespace
-{
-
-/// The flag of row `i` is at index `i - row_begin`.
-std::unique_ptr<UInt8[]>
-mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end)
-{
-    auto final_flags = std::make_unique_for_overwrite<UInt8[]>(row_end - row_begin);
-    for (size_t i = row_begin; i < row_end; ++i)
-        final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
-    return final_flags;
-}
-
-}
-
 std::optional<size_t> SingleValueDataBase::getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const
 {
     static constexpr int nan_null_direction_hint = 1;

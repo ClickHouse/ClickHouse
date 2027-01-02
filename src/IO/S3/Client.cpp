@@ -144,7 +144,6 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
     : config(config_)
     , log(getLogger("S3ClientRetryStrategy"))
 {
-    chassert(config.max_delay_ms <= (1.0 + config.jitter_factor) * config.initial_delay_ms * (1ul << 31l));
     chassert(config.jitter_factor >= 0 && config.jitter_factor <= 1);
 }
 
@@ -497,7 +496,7 @@ std::optional<String> Client::getCredentialsIdentityForCacheKey() const
     /// It is sent as an `Authorization` header too, but it is not in `extra_headers`.
     if (client_configuration.bearer_token_provider)
     {
-        const auto token = std::get<BearerToken>(client_configuration.bearer_token_provider->get());
+        const auto token = std::get<BearerToken>(client_configuration.bearer_token_provider->get().value);
         /// An empty token does not authenticate, so it must not give one identity to all such readers.
         if (token.empty())
             return std::nullopt;

@@ -103,6 +103,7 @@
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
@@ -531,12 +532,15 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_PARTITIONS;
     extern const int NO_SUCH_DATA_PART;
+    extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_TABLE;
 }
 
 /// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
 static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+/// Version of the `ReadFromMergeTree` step which carries the name of the projection a read reads (bit 128 of the flags).
+static constexpr UInt64 STEP_VERSION_WITH_PROJECTION_NAME = 3;
 
 namespace FailPoints
 {
@@ -727,8 +731,13 @@ ReadFromMergeTree::ReadFromMergeTree(
     , is_parallel_reading_from_replicas(enable_parallel_reading_)
     , number_of_current_replica(number_of_current_replica_)
 {
-    reads_projection_parts = (prepared_parts && !prepared_parts->empty() && prepared_parts->front().data_part->isProjectionPart())
-        || (analyzed_result_ptr && analyzed_result_ptr->readFromProjection());
+    /// Kept apart from the parts, because the analysis may select none of them, but the read still has to be
+    /// shipped as a read of the projection.
+    if (prepared_parts && !prepared_parts->empty() && prepared_parts->front().data_part->isProjectionPart())
+        projection_name = prepared_parts->front().data_part->name;
+    else if (analyzed_result_ptr && analyzed_result_ptr->readFromProjection())
+        projection_name = analyzed_result_ptr->parts_with_ranges.front().data_part->name;
+    reads_projection_parts = !projection_name.empty();
 
     if (is_parallel_reading_from_replicas)
     {
@@ -823,7 +832,9 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     /// copy `top_k_filter_info` by value - the part-set salt is already folded into its `condition_hash`
     /// by `setTopKColumn` - and copy `allow_query_condition_cache`, which is what actually gates both
     /// index analysis and the reader.
-    parallel_replicas_step->allow_query_condition_cache = allow_query_condition_cache;
+    /// `context_` can be the query's context; the cache verdict of this read's own context must survive.
+    parallel_replicas_step->allow_query_condition_cache = allow_query_condition_cache
+        && context->getSettingsRef()[Setting::use_query_condition_cache];
     parallel_replicas_step->allow_top_k_prewhere_query_condition_cache = allow_top_k_prewhere_query_condition_cache;
     parallel_replicas_step->top_k_filter_info = top_k_filter_info;
     /// (`index_read_tasks` is copied above for the same reason: `createLocalPlanForParallelReplicas`
@@ -3820,6 +3831,14 @@ static bool isRuntimeFilterGlobalRowIndexUsable(const StorageInMemoryMetadata & 
     return !columns.has("_part_offset") && !columns.has("_part_starting_offset");
 }
 
+static bool hasRuntimeFilterStatistics(const RuntimeFilterIndexAnalysisDescriptor & descriptor, const StorageInMemoryMetadata & metadata)
+{
+    return std::ranges::any_of(
+        descriptor.getKeyInputs(),
+        [&](const String & column) { return StatisticsPartPruner::hasStatisticsForPartPruning(metadata.getColumns().tryGet(column)); },
+        &ActionsDAG::Node::result_name);
+}
+
 void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
     const auto & key_name = descriptor.getKeyNode().result_name;
@@ -3834,7 +3853,7 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         return;
     }
 
-    /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
+    /// Prunable by the primary key, a minmax/set/bloom_filter skip index, or column statistics.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
     const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
 
@@ -3850,12 +3869,14 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         }
     }
 
-    if (!is_primary_key_column && !has_applicable_skip_index)
+    const bool has_applicable_statistics = hasRuntimeFilterStatistics(descriptor, metadata);
+
+    if (!is_primary_key_column && !has_applicable_skip_index && !has_applicable_statistics)
         return;
 
     join_runtime_filters_for_index_analysis.push_back(descriptor);
-    LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={})",
-        filter_id, key_name, is_primary_key_column, has_applicable_skip_index);
+    LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={}, statistics={})",
+        filter_id, key_name, is_primary_key_column, has_applicable_skip_index, has_applicable_statistics);
 }
 
 void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const ReadFromMergeTree & replaced_step)
@@ -3871,7 +3892,8 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
     const MergeTreeSettings & storage_settings,
     bool use_skip_indexes,
     bool part_starting_offsets_known,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    bool use_statistics)
 {
     RuntimeFilterPruning pruning;
     if (!lookup || descriptors.empty())
@@ -3904,6 +3926,13 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
         /// The predicate on the join keys has a term for every key, even one that prunes nothing.
         key_descriptors.push_back(descr);
 
+        /// The leading primary key column already gives tight bounds. For a later column the primary
+        /// index may give no bounds at all when the preceding columns vary across a granule.
+        const auto * key_column = descr.tryGetKeyColumn();
+        const bool is_leading_pk = key_column && !pk_columns.empty() && pk_columns.front() == key_column->result_name;
+        const bool prunes_by_statistics = use_statistics && !is_leading_pk && hasRuntimeFilterStatistics(descr, *metadata);
+        pruning.prune_statistics |= prunes_by_statistics;
+
         /// A key in the primary key prunes by it, not by the skip indexes.
         if (descr.readsAnyOf(pk_columns))
         {
@@ -3911,31 +3940,42 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
             pruning_filter_ids.push_back(descr.filter_id);
             continue;
         }
-        if (!use_skip_indexes)
-            continue;
         bool prunes_by_skip_index = false;
-        for (const auto & index : metadata->getSecondaryIndices())
+        if (use_skip_indexes)
         {
-            if (ignored_index_names.contains(index.name))
-                continue;
-            if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
-                continue;
-            if (!descr.readsAnyOf(index.column_names))
-                continue;
-            prunes_by_skip_index = true;
-            if (seen_index_names.insert(index.name).second)
-                pruning.skip_indexes.push_back(MergeTreeIndexFactory::instance().get(metadata, index, storage_settings));
+            for (const auto & index : metadata->getSecondaryIndices())
+            {
+                if (ignored_index_names.contains(index.name))
+                    continue;
+                if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
+                    continue;
+                if (!descr.readsAnyOf(index.column_names))
+                    continue;
+                prunes_by_skip_index = true;
+                if (seen_index_names.insert(index.name).second)
+                    pruning.skip_indexes.push_back(MergeTreeIndexFactory::instance().get(metadata, index, storage_settings));
+            }
         }
-        if (prunes_by_skip_index)
+        if (prunes_by_statistics || prunes_by_skip_index)
             pruning_filter_ids.push_back(descr.filter_id);
     }
 
+    auto make_predicate_builder = [&](RuntimeFilterIndexAnalysisDescriptors keys)
+    {
+        auto predicate = std::make_shared<const RuntimeFilterPruningPredicate>(std::move(keys), lookup, local_context);
+        return [predicate, lookup, local_context](ActionsDAG & dag) -> const ActionsDAG::Node *
+        {
+            /// Once all filters are ready, the builder owns the same immutable DAG for every part.
+            /// Until then, prune with the filters already available and let the pool rebuild the result.
+            if (auto ready = predicate->tryGet())
+                return *ready ? (*ready)->getOutputs().front() : nullptr;
+            return buildRuntimeRangePredicate(*lookup, predicate->getDescriptors(), dag, local_context);
+        };
+    };
+
     if (!key_descriptors.empty())
     {
-        pruning.key_predicate_builder = [lookup, key_descriptors, local_context](ActionsDAG & dag) -> const ActionsDAG::Node *
-        {
-            return buildRuntimeRangePredicate(*lookup, key_descriptors, dag, local_context);
-        };
+        pruning.key_predicate_builder = make_predicate_builder(key_descriptors);
 
         /// A `bloom_filter` index answers an `IN` of few values only; a large set or a range is not worth its read.
         const UInt64 bloom_filter_in_cap = settings[Setting::join_runtime_filter_exact_values_limit] / 100;
@@ -3959,14 +3999,7 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
     }
 
     if (!global_row_index_descriptors.empty())
-    {
-        pruning.global_row_index_predicate_builder
-            = [lookup, row_index_descriptors = std::move(global_row_index_descriptors), local_context](ActionsDAG & dag)
-            -> const ActionsDAG::Node *
-        {
-            return buildRuntimeRangePredicate(*lookup, row_index_descriptors, dag, local_context);
-        };
-    }
+        pruning.global_row_index_predicate_builder = make_predicate_builder(std::move(global_row_index_descriptors));
 
     if (!pruning_filter_ids.empty())
     {
@@ -6013,6 +6046,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->distributed_read_buckets = distributed_read_buckets;
     cloned_step->distributed_read_lanes_per_task = distributed_read_lanes_per_task;
     cloned_step->distributed_read_param_name = distributed_read_param_name;
+    cloned_step->reads_alongside_projection = reads_alongside_projection;
     /// Filters deferred until after FINAL merging: losing them would apply the filter
     /// before deduplication and return rows a newer version should have replaced.
     if (deferred_row_level_filter)
@@ -6507,6 +6541,13 @@ void ReadFromMergeTree::logPredicateStatistics(const AnalysisResult & result) co
     });
 }
 
+/// The name of a part in a distributed-read bucket: a projection part is named by its parent part, because all
+/// projection parts have the same part info.
+static String getDistributedReadPartName(const RangesInDataPart & part)
+{
+    return (part.data_part->isProjectionPart() ? part.parent_part->info : part.data_part->info).getPartNameV1();
+}
+
 /// Splits the analyzed marks across `bucket_count` distributed-read buckets as contiguous, mark-balanced
 /// slices: bucket b gets global mark offsets [b*M/bucket_count, (b+1)*M/bucket_count) of the parts' marks
 /// flattened in analyzed order (M = total marks). Computed on the coordinator so a worker never re-derives
@@ -6527,7 +6568,9 @@ static VectorWithMemoryTracking<RangesInDataPartsDescription> sliceMarksAcrossBu
     size_t global_offset = 0;
     for (const auto & part : parts)
     {
-        const auto & info = part.data_part->info;
+        /// A projection part is named by its parent part, like in `RangesInDataPart::getDescription`.
+        const bool is_projection = part.data_part->isProjectionPart();
+        const auto & info = is_projection ? part.parent_part->info : part.data_part->info;
         for (const auto & range : part.ranges)
         {
             const size_t length = range.end - range.begin;
@@ -6547,6 +6590,8 @@ static VectorWithMemoryTracking<RangesInDataPartsDescription> sliceMarksAcrossBu
                     RangesInDataPartDescription desc;
                     desc.info = info;
                     desc.ranges = MarkRanges{sub_range};
+                    if (is_projection)
+                        desc.projection_name = part.data_part->name;
                     bucket.push_back(std::move(desc));
                 }
                 covered += take;
@@ -6639,7 +6684,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     UnorderedMapWithMemoryTracking<String, size_t> marks_count_by_part;
     if (prepared_parts)
         for (const auto & part : *prepared_parts)
-            marks_count_by_part.emplace(part.data_part->info.getPartNameV1(), part.data_part->index_granularity->getMarksCountWithoutFinal());
+            marks_count_by_part.emplace(getDistributedReadPartName(part), part.data_part->index_granularity->getMarksCountWithoutFinal());
     for (const auto & bucket : distributed_read_task_buckets)
         for (const auto & part_desc : bucket.marks)
         {
@@ -6708,7 +6753,7 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
     task_parts->reserve(received_ranges.size());
     for (const auto & part : *prepared_parts)
     {
-        auto it = received_ranges.find(part.data_part->info.getPartNameV1());
+        auto it = received_ranges.find(getDistributedReadPartName(part));
         if (it == received_ranges.end())
             continue;
 
@@ -6841,11 +6886,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         {
             NameSet shortlisted_parts;
             for (const auto & part : result.parts_with_ranges)
-                shortlisted_parts.insert(part.data_part->info.getPartNameV1());
+                shortlisted_parts.insert(getDistributedReadPartName(part));
             NameSet snapshot_parts;
             if (prepared_parts)
                 for (const auto & part : *prepared_parts)
-                    snapshot_parts.insert(part.data_part->info.getPartNameV1());
+                    snapshot_parts.insert(getDistributedReadPartName(part));
 
             NameSet received_parts;
             NameSet scanned_parts;
@@ -6883,7 +6928,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
             const auto & bucket_marks = distributed_read_task_buckets.front().marks;
             UnorderedMapWithMemoryTracking<String, RangesInDataPart> parts_by_name;
             for (auto & part : result.parts_with_ranges)
-                parts_by_name.emplace(part.data_part->info.getPartNameV1(), std::move(part));
+                parts_by_name.emplace(getDistributedReadPartName(part), std::move(part));
             RangesInDataParts bucket_parts;
             bucket_parts.reserve(bucket_marks.size());
             for (const auto & part_desc : bucket_marks)
@@ -7145,7 +7190,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && !join_runtime_filters_for_index_analysis.empty())
         runtime_filter_lookup = query_context->getRuntimeFilterLookup();
 
-    /// Now check if we have to use primary-key or skip indexes for join pruning
+    /// Check which indexes and statistics can prune the read by JOIN runtime filters.
     /// A masking policy rewrites columns at read time like a pending mutation, so the on-disk primary index
     /// does not describe the values the query sees and must not be used to prune granules during the read.
     const bool pending_mutations = mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations()
@@ -7176,6 +7221,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         /// and under `FINAL` by use_skip_indexes_if_final as well.
         const bool collect_skip_indexes = context->getSettingsRef()[Setting::use_skip_indexes]
             && (!query_info.isFinal() || context->getSettingsRef()[Setting::use_skip_indexes_if_final]);
+        const bool can_prune_by_statistics
+            = MergeTreeDataSelectExecutor::canUseStatisticsForPartPruning(data, query_info, mutations_snapshot, context)
+            && !MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(result.parts_with_ranges, mutations_snapshot);
 
         runtime_filter_pruning = makeRuntimeFilterPruning(
             runtime_filter_lookup,
@@ -7184,7 +7232,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
             *data_settings,
             collect_skip_indexes,
             /*part_starting_offsets_known=*/true,
-            context);
+            context,
+            can_prune_by_statistics);
 
         /// A read that gets here with something to prune kept its descriptors through every rebuild of the
         /// step, which is the invariant the parallel-replicas paths kept breaking; the granule counters only
@@ -7300,6 +7349,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
             context,
             getLogger("MergeTreeSkipIndexReader"));
     }
+
+    if (skip_index_reader && runtime_filter_pruning.prune_statistics)
+        skip_index_reader->setStatisticsPruning();
 
     if (skip_index_reader && runtime_filter_pruning.global_row_index_predicate_builder)
         skip_index_reader->setGlobalRowIndexPruning(std::move(runtime_filter_pruning.global_row_index_predicate_builder));
@@ -8937,26 +8989,22 @@ bool ReadFromMergeTree::supportsBucketedRead() const
     /// An order set before the plan was optimized is rejected in getReasonReadCannotBeDistributed,
     /// so it cannot reach here. Do not gate on it: the worker
     /// path asks for its order before consulting this, and refusing would route the read to a node with no catalog.
-    return !unsupported_deferred_filters
-        && !(analyzed_result_ptr && analyzed_result_ptr->readFromProjection())
-        && index_read_tasks.empty();
+    return !unsupported_deferred_filters && index_read_tasks.empty();
 }
 
 
 void ReadFromMergeTree::verifyBucketedReadSupported() const
 {
-    /// A bucketed read is pinned to the coordinator's part list and cannot re-derive a projection or
-    /// text index tasks. A non-bucket read reaches a node that re-plans it locally and re-derives them
+    /// A bucketed read is pinned to the coordinator's part list and cannot re-derive text index tasks.
+    /// A non-bucket read reaches a node that re-plans it locally and re-derives them
     /// (a full replica; reads the stateless worker cannot reproduce are routed to a replica too).
+    /// A read of a normal projection ships the projection name and is rebuilt from the projection parts.
     /// ReadInOrder is now supported, it's info is serialized and sent to the replicas. Deferred
     /// FINAL filters are gated in supportsBucketedRead (bucketed only for the worker path) and rejected
     /// in serialize.
     if (distributed_read_bucket_count == 0)
         return;
 
-    if (analyzed_result_ptr && analyzed_result_ptr->readFromProjection())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan does not support a distributed read from a projection");
     if (!index_read_tasks.empty())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "make_distributed_plan does not support a distributed read using direct text index tasks");
@@ -9023,7 +9071,22 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     if (!allow_query_condition_cache)
         flags |= 64;
 
+    /// A read of a normal projection. The receiver rebuilds it from the projection parts of its own parts, and
+    /// a bucketed read names them by their parent parts.
+    if (reads_projection_parts)
+    {
+        if (ctx.step_version < STEP_VERSION_WITH_PROJECTION_NAME)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "A ReadFromMergeTree step reading a projection requires query plan serialization version >= {} "
+                "(ReadFromMergeTree step version {}), but the peer only supports version {}; all nodes must be upgraded",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PROJECTION_READ, STEP_VERSION_WITH_PROJECTION_NAME, ctx.version);
+
+        flags |= 128;
+    }
+
     writeIntBinary(flags, ctx.out);
+    if (reads_projection_parts)
+        writeStringBinary(projection_name, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         serializeRational(*table_expression_modifiers->getSampleSizeRatio(), ctx.out);
 
@@ -9120,6 +9183,10 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool has_prewhere_info = flags & 16;
     const bool enable_parallel_reading = flags & 32;
     const bool query_condition_cache_disabled = flags & 64;
+    const bool reads_projection = ctx.step_version >= STEP_VERSION_WITH_PROJECTION_NAME && (flags & 128);
+    String projection_name;
+    if (reads_projection)
+        readStringBinary(projection_name, ctx.in);
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -9196,11 +9263,38 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         ctx.context->getQueryContext()->addQueryAccessInfo(storage_ptr->getStorageID(), column_names);
 
     MergeTreeData & table = *merge_tree;
-    MergeTreeDataSelectExecutor executor(table);
 
     const auto metadata_snapshot = table.getInMemoryMetadataPtr(ctx.context, false);
     StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, ctx.context);
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
+
+    RangesInDataPartsPtr parts = snapshot_data.parts;
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot = snapshot_data.mutations_snapshot;
+    const ProjectionDescription * projection = nullptr;
+    if (reads_projection)
+    {
+        /// The projection can be dropped after the plan was serialized, so this is a regular error.
+        if (!metadata_snapshot->projections.has(projection_name))
+            throw Exception(ErrorCodes::NO_SUCH_PROJECTION_IN_TABLE,
+                "The projection {} of table {} read by the query plan does not exist", projection_name, table_id.getNameForLogs());
+        projection = &metadata_snapshot->projections.get(projection_name);
+
+        /// The same projection parts as `analyzeProjectionCandidate` reads. A bucketed read reads only the parts
+        /// the coordinator chose; one it chose that is missing here is an error, see `initializePipeline`.
+        auto projection_parts = std::make_shared<RangesInDataParts>();
+        for (const auto & part : *parts)
+        {
+            const auto & part_projections = part.data_part->getProjectionParts();
+            auto it = part_projections.find(projection_name);
+            if (it != part_projections.end() && !it->second->is_broken)
+                projection_parts->push_back(RangesInDataPart(
+                    it->second, part.data_part, part.part_index_in_query, part.part_starting_offset_in_query));
+        }
+        parts = std::move(projection_parts);
+        storage_snapshot = std::make_shared<StorageSnapshot>(table, projection->metadata);
+        /// A projection read applies no mutations, like the one `optimizeUseNormalProjections` builds.
+        mutations_snapshot = mutations_snapshot->cloneEmpty();
+    }
 
     /// A column can be dropped or renamed after the plan was built. `getSampleBlockForColumns` would throw
     /// `NOT_FOUND_COLUMN_IN_BLOCK` for it below.
@@ -9217,16 +9311,16 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (query_info.prewhere_info)
         checkFilterInputsMatchTable(query_info.prewhere_info->prewhere_actions, *storage_snapshot, table_id);
 
-    RangesInDataPartsPtr parts_for_read = snapshot_data.parts;
+    MergeTreeDataSelectExecutor executor(table, projection);
     /// Test hook: pretend this replica's snapshot lost its parts after the coordinator planned the read.
     fiu_do_on(FailPoints::distributed_plan_read_empty_snapshot_on_deserialize,
     {
-        parts_for_read = std::make_shared<const RangesInDataParts>();
+        parts = std::make_shared<const RangesInDataParts>();
     });
 
     auto step = executor.readFromParts(
-        parts_for_read,
-        snapshot_data.mutations_snapshot,
+        parts,
+        mutations_snapshot,
         column_names,
         storage_snapshot,
         query_info,
@@ -9294,11 +9388,14 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read.
+    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read. Version 3 adds
+    /// the name of the projection a read reads.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM}});
+        {{1, 0},
+         {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM},
+         {STEP_VERSION_WITH_PROJECTION_NAME, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PROJECTION_READ}});
 }
 
 }

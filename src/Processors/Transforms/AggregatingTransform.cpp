@@ -11,7 +11,6 @@
 #include <Common/Arena.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Common/CurrentThread.h>
-#include <Core/ProtocolDefines.h>
 #include <Formats/NativeReader.h>
 #include <Interpreters/AggregationKeyHints.h>
 #include <Processors/Chunk.h>
@@ -32,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 namespace CurrentMetrics
 {
@@ -724,7 +724,8 @@ private:
     UInt32 current_bucket_num = 0;
     bool single_level_converted = false;
 };
-
+namespace
+{
 /// Reads chunks from GroupingAggregatedTransform (stored in ChunksToMerge structure) and outputs them.
 class FlattenChunksToMergeTransform final : public IProcessor
 {
@@ -808,7 +809,7 @@ private:
 
     ListWithMemoryTracking<Chunk> chunks;
 };
-
+}
 /// Generates chunks with aggregated data.
 /// In single level case, aggregates data itself.
 /// In two-level case, creates `ConvertingAggregatedToChunksWithMergingSource` workers:
@@ -962,7 +963,7 @@ private:
         if (num_threads <= 1)
             return false;
 
-        if (!params->aggregator.isTypeFixedSize(*data))
+        if (!Aggregator::isTypeFixedSize(*data))
             return false;
 
         return true;
@@ -997,7 +998,7 @@ private:
         if (params->params.settings.max_rows_to_group_by != 0 && params->params.settings.group_by_overflow_mode == OverflowMode::ANY)
             return {};
 
-        if (!params->aggregator.canMergeSingleLevelInPartitions(*data->at(0)))
+        if (!Aggregator::canMergeSingleLevelInPartitions(*data->at(0)))
             return {};
 
         size_t max_source_table_size = 0;
@@ -1269,7 +1270,7 @@ private:
         {
             if (chunk.hasRows())
             {
-                chunk.getChunkInfos().template get<AggregatedChunkInfo>()->out_of_order_buckets = out_of_order_buckets;
+                chunk.getChunkInfos().get<AggregatedChunkInfo>()->out_of_order_buckets = out_of_order_buckets;
                 output.push(std::move(chunk));
                 return Status::PortFull;
             }
@@ -1375,7 +1376,7 @@ private:
         AggregatedDataVariantsPtr & first = data->at(0);
         if (parallelize_single_level_merge)
         {
-            params->aggregator.resetAggregatorExceptFirst(*data);
+            DB::Aggregator::resetAggregatorExceptFirst(*data);
 
             /// We skip the `max_rows_to_group_by` limit check during the merge to avoid race condition.
             /// Therefore here we need to check additional after merges are completed from different threads.
@@ -1494,7 +1495,7 @@ private:
     void createSourcesForFixedHashMap()
     {
         /// Disable min max optimization to avoid race condition.
-        params->aggregator.disableMinMaxOptimizationForFixedHashMaps(*data);
+        Aggregator::disableMinMaxOptimizationForFixedHashMaps(*data);
 
         AggregatedDataVariantsPtr & first = data->at(0);
         for (size_t thread = 0; thread < num_threads; ++thread)
@@ -1678,14 +1679,6 @@ AggregatingTransform::AggregatingTransform(
 }
 
 AggregatingTransform::~AggregatingTransform() = default;
-
-size_t AggregatingTransform::getGeneratingStepGroup() const
-{
-    /// After consumption finishes, this transform generates the child processors that perform
-    /// the merge / final part of aggregation. Those children belong to the generating stage,
-    /// not to the AggregatingTransform's own (partial) aggregation stage.
-    return static_cast<size_t>(AggregatingStep::AggregatingStage::FinalAggregation);
-}
 
 IProcessor::Status AggregatingTransform::prepare()
 {
@@ -2131,7 +2124,7 @@ void AggregatingTransform::initGenerate()
                 updater,
                 bucket_merge ? session : nullptr,
                 buckets_per_claim,
-                params->aggregator.parallelMergeThreshold(session.get(), merge_threads)));
+                Aggregator::parallelMergeThreshold(session.get(), merge_threads)));
         }
         else
         {
