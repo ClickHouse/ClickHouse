@@ -30,6 +30,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesDefaultIDCalculator.h>
 #include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
@@ -157,7 +158,8 @@ namespace
         IColumn & out_tags_names,
         IColumn & out_tags_values,
         IColumn & out_tags_offsets,
-        std::unordered_map<std::string_view, IColumn *> & columns_by_tag_name)
+        std::unordered_map<std::string_view, IColumn *> & columns_by_tag_name,
+        TimeSeriesDefaultIDCalculator * id_calculator)
     {
         std::vector<std::pair<std::string_view, std::string_view>> sorted_tags;
 
@@ -177,6 +179,9 @@ namespace
                 sorted_tags.emplace_back(TimeSeriesTagNames::MetricName, metric_name_sv);
 
             sortTagsAndRemoveDuplicates(sorted_tags);
+
+            if (id_calculator)
+                id_calculator->add(sorted_tags);
 
             insertSortedTagsToColumns(
                 sorted_tags,
@@ -1324,34 +1329,38 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         tags_header_before_id.insert(ColumnWithTypeAndName{min_max_time_type, TimeSeriesColumnNames::MaxTime});
     }
 
-    /// Precompute ExpressionActions for calculating the "id" column.
-    ColumnDescription id_column_description{TimeSeriesColumnNames::ID, id_type};
-    id_column_description.default_desc.kind = ColumnDefaultKind::Default;
-    id_column_description.default_desc.expression = id_generator;
+    calculate_default_id = TimeSeriesDefaultIDCalculator::isSupported(id_type, *id_generator, *metric_name_type, *tags_map_type);
+    if (!calculate_default_id)
+    {
+        /// Precompute ExpressionActions for calculating the "id" column.
+        ColumnDescription id_column_description{TimeSeriesColumnNames::ID, id_type};
+        id_column_description.default_desc.kind = ColumnDefaultKind::Default;
+        id_column_description.default_desc.expression = id_generator;
 
-    /// A single-column header containing just the "id" column, used to build the ExpressionActions for ID calculation.
-    Block id_header;
-    id_header.insert(ColumnWithTypeAndName{id_type, TimeSeriesColumnNames::ID});
+        /// A single-column header containing just the "id" column, used to build the ExpressionActions for ID calculation.
+        Block id_header;
+        id_header.insert(ColumnWithTypeAndName{id_type, TimeSeriesColumnNames::ID});
 
-    /// Evaluates the id_generator expression (e.g. reinterpretAsUUID(sipHash128(tags)))
-    /// to compute the "id" column from tags columns.
-    auto calculate_id_dag = addMissingDefaults(
-        tags_header_before_id,
-        id_header.getNamesAndTypesList(),
-        ColumnsDescription{id_column_description},
-        getContext());
-    auto calculate_id_result_columns = calculate_id_dag.getResultColumns();
-    calculate_id_actions = std::make_shared<ExpressionActions>(std::move(calculate_id_dag));
+        /// Evaluates the id_generator expression (e.g. reinterpretAsUUID(sipHash128(tags)))
+        /// to compute the "id" column from tags columns.
+        auto calculate_id_dag = addMissingDefaults(
+            tags_header_before_id,
+            id_header.getNamesAndTypesList(),
+            ColumnsDescription{id_column_description},
+            getContext());
+        auto calculate_id_result_columns = calculate_id_dag.getResultColumns();
+        calculate_id_actions = std::make_shared<ExpressionActions>(std::move(calculate_id_dag));
 
-    /// Converts the computed "id" column to the configured id_type.
-    auto convert_id_dag = ActionsDAG::makeConvertingActions(
-        calculate_id_result_columns,
-        id_header.getColumnsWithTypeAndName(),
-        ActionsDAG::MatchColumnsMode::Position,
-        getContext());
-    convert_id_actions = std::make_shared<ExpressionActions>(
-        std::move(convert_id_dag),
-        ExpressionActionsSettings(getContext(), CompileExpressions::yes));
+        /// Converts the computed "id" column to the configured id_type.
+        auto convert_id_dag = ActionsDAG::makeConvertingActions(
+            calculate_id_result_columns,
+            id_header.getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Position,
+            getContext());
+        convert_id_actions = std::make_shared<ExpressionActions>(
+            std::move(convert_id_dag),
+            ExpressionActionsSettings(getContext(), CompileExpressions::yes));
+    }
 
     /// Build the full tags source header WITH the "id" column (what we push to the pipeline).
     Block tags_header;
@@ -1481,12 +1490,17 @@ Block TimeSeriesSink::makeTagsBlock(
     auto new_tags_offsets = ColumnArray::ColumnOffsets::create();
     new_tags_offsets->reserve(num_time_series);
 
+    std::optional<TimeSeriesDefaultIDCalculator> id_calculator;
+    if (calculate_default_id)
+        id_calculator.emplace(id_type);
+
     fillTagsColumns(
         filter,
         metric_name_column,
         tags_offsets, tags_keys, tags_values,
         *new_tags_names, *new_tags_values, *new_tags_offsets,
-        columns_by_tag_name);
+        columns_by_tag_name,
+        id_calculator ? &*id_calculator : nullptr);
 
     /// Fill min_time and max_time columns if the tags table stores them (tables of earlier versions).
     MutableColumnPtr min_time_column;
@@ -1526,10 +1540,15 @@ Block TimeSeriesSink::makeTagsBlock(
         tags_block.insert(ColumnWithTypeAndName{std::move(max_time_column), min_max_time_type, TimeSeriesColumnNames::MaxTime});
     }
 
-    /// Calculate the identifiers with the precomputed expression actions on a copy of the block (the actions add columns
-    /// to the block they run on; a Block copy is cheap, it only copies column pointers). The `all_tags` column is used only for that.
     ColumnPtr id_column;
+    if (id_calculator)
     {
+        id_column = id_calculator->finish();
+    }
+    else
+    {
+        /// Calculate the identifiers with the precomputed expression actions on a copy of the block (the actions add columns
+        /// to the block they run on; a Block copy is cheap, it only copies column pointers). The `all_tags` column is used only for that.
         Block block_for_id = tags_block;
         calculate_id_actions->execute(block_for_id);
         convert_id_actions->execute(block_for_id);
