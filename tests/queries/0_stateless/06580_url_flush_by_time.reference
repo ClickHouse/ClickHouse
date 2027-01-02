@@ -1,23 +1,42 @@
---- rows of an endless stream, sse JSONEachRow
+--- rows of an endless stream, endless/sse JSONEachRow
 1
 2
 3
---- rows of an endless stream, clickhouse JSONEachRow
+--- rows of an endless stream, endless/clickhouse JSONEachRow
 1
 2
 3
---- rows of an endless stream, ndjson JSONEachRow
+--- rows of an endless stream, endless/ndjson JSONEachRow
 1
 2
 3
---- rows of an endless stream, compact JSONCompactEachRow
+--- rows of an endless stream, endless/compact JSONCompactEachRow
 1
 2
 3
---- rows of an endless stream, compact JSONCompactStringsEachRow
+--- rows of an endless stream, endless/compact JSONCompactStringsEachRow
 1
 2
 3
+--- rows of an endless stream, split/ndjson JSONEachRow
+1
+2
+3
+--- rows of an endless stream, split/compact JSONCompactEachRow
+1
+2
+3
+--- rows of an endless stream, blank/ndjson JSONEachRow
+1
+2
+3
+--- rows of an endless stream, blank/compact JSONCompactEachRow
+1
+2
+3
+--- the output of a read that ends blocks by time is not parallelized
+1
+0
 --- the schema of an endless stream
 x	Nullable(Int64)					
 x	Nullable(Int64)					
@@ -35,6 +54,8 @@ TIMEOUT_EXCEEDED
 CANNOT_EXTRACT_TABLE_STRUCTURE
 1
 QUERY_WAS_CANCELLED
+--- a client that resets its connection
+0
 --- an interrupted stream is not read again from the start
 1
 2

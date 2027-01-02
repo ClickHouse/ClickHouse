@@ -202,6 +202,28 @@ Chunk IRowInputFormat::read()
 
         const bool read_rows_in_batches = !columns.empty() && max_block_wait_ms == 0 && !params.connection_handling && supportsReadRows();
 
+        /// Returns false if the block has to end before the next row, or the end of the data, arrives.
+        auto wait_for_next_row = [&]
+        {
+            auto & buf = getReadBuffer();
+            while (true)
+            {
+                if (ignoresWhitespaceBeforeRow())
+                {
+                    while (buf.hasPendingData() && isWhitespaceASCII(*buf.position()))
+                        ++buf.position();
+                }
+
+                const UInt64 elapsed_ms = watch.elapsedMilliseconds();
+                if (elapsed_ms >= max_block_wait_ms || !buf.poll((max_block_wait_ms - elapsed_ms) * 1000))
+                    return false;
+
+                /// The line feed after the last row can arrive on its own, and it is not the next row.
+                if (!ignoresWhitespaceBeforeRow() || buf.eof() || !isWhitespaceASCII(*buf.position()))
+                    return true;
+            }
+        };
+
         size_t next_cancellation_check_row = CANCELLATION_CHECK_PERIOD_ROWS;
 
         for (size_t rows = 0; ((below_some_min_threshold(rows, total_bytes) && below_all_max_thresholds(rows, total_bytes)) || num_rows == 0)
@@ -216,24 +238,8 @@ Chunk IRowInputFormat::read()
                 next_cancellation_check_row = rows + CANCELLATION_CHECK_PERIOD_ROWS;
             }
 
-            if (max_block_wait_ms != 0 && num_rows > 0)
-            {
-                UInt64 elapsed_ms = watch.elapsedMilliseconds();
-                if (elapsed_ms >= max_block_wait_ms)
-                    break;
-
-                auto & buf = getReadBuffer();
-                if (ignoresWhitespaceBeforeRow())
-                {
-                    /// The line feed after the last row does not mean that the next row has arrived.
-                    while (buf.hasPendingData() && isWhitespaceASCII(*buf.position()))
-                        ++buf.position();
-                }
-
-                UInt64 remaining_us = (max_block_wait_ms - elapsed_ms) * 1000;
-                if (!buf.poll(remaining_us))
-                    break;
-            }
+            if (max_block_wait_ms != 0 && num_rows > 0 && !wait_for_next_row())
+                break;
 
             if (read_rows_in_batches)
             {
@@ -418,7 +424,9 @@ Chunk IRowInputFormat::read()
             LOG_DEBUG(log, "Skipped {} rows with errors while reading the input stream", num_errors);
         }
 
-        readSuffix();
+        /// The buffer cannot be read after the exception.
+        if (!got_connection_exception)
+            readSuffix();
         return {};
     }
 

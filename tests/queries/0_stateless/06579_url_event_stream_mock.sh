@@ -317,9 +317,10 @@ do
         SELECT * FROM edits_all ORDER BY title;
         TRUNCATE TABLE edits_all;"
 done
+# With parallel replicas `url` becomes `urlCluster`, and a remote table does not support the correlated subquery.
 for select in \
     "SELECT '', object, '' FROM url('$URL/openai', JSONEachRow) WHERE id = 'chatcmpl-1'" \
-    "WITH c AS (SELECT 1 WHERE id = 'chatcmpl-1') SELECT '', object, '' FROM url('$URL/openai', JSONEachRow) WHERE EXISTS (SELECT * FROM c)" \
+    "WITH c AS (SELECT 1 WHERE id = 'chatcmpl-1') SELECT '', object, '' FROM url('$URL/openai', JSONEachRow) WHERE EXISTS (SELECT * FROM c) SETTINGS parallel_replicas_for_cluster_engines = 0" \
     "SELECT COLUMNS(id), object, '' FROM url('$URL/openai', JSONEachRow)" \
     "SELECT * FROM url('$URL/openai', JSONEachRow) WHERE id = 'chatcmpl-1'"
 do

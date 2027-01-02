@@ -8,8 +8,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 PORT_FILE=$(mktemp "./${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
-# `/endless/...` sends 3 rows and keeps the connection open until the client leaves, `/interrupted/...` closes it
-# in the middle of the response, and `/finite/...` sends 5 rows. `/silent/...` sends nothing after the headers,
+# `/endless/...` sends 3 rows and keeps the connection open until the client leaves. `/split/...` does the same with the
+# line feed of each row in its own chunk, and `/blank/...` then sends an empty line every 50 ms. `/interrupted/...` closes
+# the connection in the middle of the response, and `/finite/...` sends 5 rows. `/silent/...` sends nothing after the headers,
 # `/partial/...` stops after one row and the first byte of the next chunk, and `/header/...` after the whole header of it.
 python3 -u - "$PORT_FILE" <<'EOF' &
 import base64
@@ -66,7 +67,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         for x in range(1, {"finite": 6, "silent": 1, "partial": 2, "header": 2}.get(behavior, 4)):
-            self.chunk(row(kind, x))
+            data = row(kind, x)
+            if behavior in ("split", "blank"):
+                self.chunk(data[:-1])
+                data = data[-1:]
+            self.chunk(data)
 
         if behavior == "finite":
             self.chunk(b"")
@@ -76,6 +81,10 @@ class Handler(BaseHTTPRequestHandler):
             while True:
                 time.sleep(0.05)
                 self.chunk(b'event: progress\ndata: {"read_rows":"3"}\n\n')
+        elif behavior == "blank":
+            while True:
+                time.sleep(0.05)
+                self.chunk(b"\n")
         else:
             if behavior == "partial":
                 self.wfile.write(b"1")
@@ -119,17 +128,31 @@ WAIT="http_receive_timeout = 600"
 NO_LIMITS="max_block_size = 65409, input_format_max_block_size_bytes = 0"
 SSE="framing_input_format = 'EventStream'"
 
-for case in "sse JSONEachRow" "clickhouse JSONEachRow" "ndjson JSONEachRow" "compact JSONCompactEachRow" "compact JSONCompactStringsEachRow"
+for case in \
+    "endless/sse JSONEachRow" "endless/clickhouse JSONEachRow" "endless/ndjson JSONEachRow" \
+    "endless/compact JSONCompactEachRow" "endless/compact JSONCompactStringsEachRow" \
+    "split/ndjson JSONEachRow" "split/compact JSONCompactEachRow" "blank/ndjson JSONEachRow" "blank/compact JSONCompactEachRow"
 do
-    read -r kind format <<< "$case"
+    read -r path format <<< "$case"
     framing=$SSE
-    [[ $kind == ndjson || $kind == compact ]] && framing="framing_input_format = 'None'"
+    [[ $path == */ndjson || $path == */compact ]] && framing="framing_input_format = 'None'"
 
     echo "--- rows of an endless stream, $case"
-    # The filter does not let the source know about the limit.
+    # The filter does not let the source know about the limit. A read through other servers can hold a block back.
     $CLIENT --query "
-        SELECT * FROM (SELECT x FROM url('$URL/endless/$kind', $format, 'x UInt8') WHERE x > 0) LIMIT 3
-        SETTINGS input_format_max_block_wait_ms = 100, input_format_connection_handling = 1, $framing, $NO_LIMITS, $WAIT" || echo "FAIL: $?"
+        SELECT * FROM (SELECT x FROM url('$URL/$path', $format, 'x UInt8') WHERE x > 0) LIMIT 3
+        SETTINGS input_format_max_block_wait_ms = 100, input_format_connection_handling = 1, $framing, $NO_LIMITS, $WAIT,
+            parallel_replicas_for_cluster_engines = 0" || echo "FAIL: $?"
+done
+
+echo "--- the output of a read that ends blocks by time is not parallelized"
+for wait_ms in 0 100
+do
+    $CLIENT --query "
+        SELECT countIf(explain LIKE '%Resize%') > 0
+        FROM (EXPLAIN PIPELINE SELECT x FROM url('$URL/endless/sse', JSONEachRow, 'x UInt8') WHERE x > 0)
+        SETTINGS input_format_max_block_wait_ms = $wait_ms, input_format_connection_handling = 1, $SSE, max_threads = 4,
+            use_concurrency_control_for_max_threads = 0, parallelize_output_from_storages = 1, parallel_replicas_for_cluster_engines = 0"
 done
 
 echo "--- the schema of an endless stream"
@@ -153,12 +176,15 @@ $CLIENT --query "
     SETTINGS input_format_max_block_wait_ms = 18446744073709551615, input_format_connection_handling = 1, $SSE, $NO_LIMITS"
 
 echo "--- a silent server does not hold the query"
+TIMEOUT_PIDS=()
 for behavior in silent partial header
 do
     $CLIENT --query "
         SELECT x FROM url('$URL/$behavior/sse', JSONEachRow, 'x UInt8') FORMAT Null
-        SETTINGS max_execution_time = 1, timeout_overflow_mode = 'throw', $SSE, $WAIT" 2>&1 | grep -o -m1 "TIMEOUT_EXCEEDED"
+        SETTINGS max_execution_time = 1, timeout_overflow_mode = 'throw', $SSE, $WAIT" 2>&1 | grep -o -m1 "TIMEOUT_EXCEEDED" &
+    TIMEOUT_PIDS+=($!)
 done
+wait "${TIMEOUT_PIDS[@]}"
 $CLIENT --query "
     SELECT x FROM url('$URL/silent/sse', JSONEachRow, 'x UInt8')
     SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break', $SSE, $WAIT" || echo "FAIL: $?"
@@ -175,6 +201,22 @@ QUERY_PID=$!
 for _ in {1..300}; do [[ $(curl -sS "$URL/requests/silent/sse/kill") == 1 ]] && break; sleep 0.1; done
 $CLIENT --query "KILL QUERY WHERE query_id = '$QUERY_ID' SYNC FORMAT Null" || echo "FAIL: $?"
 wait $QUERY_PID
+
+echo "--- a client that resets its connection"
+QUERY_ID="${CLICKHOUSE_DATABASE}_reset"
+$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --query "
+    SELECT x FROM url('$URL/endless/ndjson/reset', JSONEachRow, 'x UInt8')
+    SETTINGS input_format_max_block_wait_ms = 100, input_format_connection_handling = 1, $WAIT,
+        parallel_replicas_for_cluster_engines = 0" >/dev/null 2>&1 &
+QUERY_PID=$!
+disown $QUERY_PID
+for _ in {1..300}; do [[ $(curl -sS "$URL/requests/endless/ndjson/reset") == 1 ]] && break; sleep 0.1; done
+# The connection is reset, not closed, if the client leaves packets unread.
+kill -STOP $QUERY_PID
+sleep 1
+kill -KILL $QUERY_PID
+for _ in {1..300}; do [[ $($CLIENT --query "SELECT count() FROM system.processes WHERE query_id = '$QUERY_ID'" 2>/dev/null) == 0 ]] && break; sleep 0.1; done
+$CLIENT --query "SELECT count() FROM system.processes WHERE query_id = '$QUERY_ID'"
 
 echo "--- an interrupted stream is not read again from the start"
 $CLIENT --query "SELECT x FROM url('$URL/interrupted/sse', JSONEachRow, 'x UInt8') SETTINGS $SSE, $NO_LIMITS, input_format_connection_handling = 1"

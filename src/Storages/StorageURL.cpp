@@ -759,11 +759,16 @@ namespace
         return hash.get128();
     }
 
-    bool shouldReadAsArrives(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
+    bool areBlocksEndedByTime(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
     {
         const UInt64 max_block_wait_ms
             = format_settings ? format_settings->max_block_wait_ms : context->getSettingsRef()[Setting::input_format_max_block_wait_ms];
-        return max_block_wait_ms > 0 || isEventStreamExpected(format_settings, context);
+        return max_block_wait_ms > 0;
+    }
+
+    bool shouldReadAsArrives(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
+    {
+        return areBlocksEndedByTime(format_settings, context) || isEventStreamExpected(format_settings, context);
     }
 
     /// Every event has a first row, so a row that looks like a header would be lost.
@@ -2723,6 +2728,11 @@ void IStorageURLBase::checkFormatResolved(const ContextPtr & context) const
 
 bool IStorageURLBase::parallelizeOutputAfterReading(ContextPtr context) const
 {
+    /// `Resize` asks for the next block before the last one is processed. If the query has a single CPU slot,
+    /// its only thread would wait for that block first.
+    if (areBlocksEndedByTime(format_settings, context))
+        return false;
+
     return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context, format_settings);
 }
 
