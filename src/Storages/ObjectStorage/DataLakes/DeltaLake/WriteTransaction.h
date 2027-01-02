@@ -67,7 +67,7 @@ private:
     std::string path_prefix;
 
     KernelExternEngine engine;
-    /// `IKernelHelper::getCredentialsFingerprint` of the credentials `engine` was built with.
+    /// The credentials fingerprint of `kernel_helper` when `engine` was built.
     DB::UInt128 engine_credentials_fingerprint{};
     KernelSnapshot snapshot;
     KernelTransaction transaction;

@@ -7,7 +7,7 @@
 #include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
 #include <Parsers/StorageID.h>
-#include <Databases/DataLake/StorageCredentials.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Poco/JSON/Object.h>
@@ -86,8 +86,6 @@ public:
 
     void setLocation(std::string_view location_);
     [[nodiscard]] std::string getLocation() const;
-    /// The location exactly as the catalog returned it, before it was split into the storage type, bucket and path.
-    [[nodiscard]] const std::string & getCatalogLocation() const { return catalog_location; }
     [[nodiscard]] std::string getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style = DB::S3UriStyle::AUTO) const;
     [[nodiscard]] std::string getMetadataLocation(const std::string & iceberg_metadata_file_location) const;
 
@@ -97,8 +95,11 @@ public:
     void setSchema(const DB::NamesAndTypesList & schema_);
     [[nodiscard]] const DB::NamesAndTypesList & getSchema() const;
 
-    void setStorageCredentials(std::shared_ptr<IStorageCredentials> credentials_);
-    [[nodiscard]] std::shared_ptr<IStorageCredentials> getStorageCredentials() const;
+    /// `source` gives new credentials when the storage rejects these. `nullptr` if the catalog cannot give new ones.
+    void setStorageCredentials(DB::StorageCredentials credentials_, DB::CredentialsSourcePtr source = nullptr);
+    [[nodiscard]] const std::optional<DB::StorageCredentials> & getStorageCredentials() const;
+    /// `nullptr` if there are no credentials, or if the catalog cannot give new ones.
+    [[nodiscard]] DB::StorageCredentialsProviderPtr createStorageCredentialsProvider() const;
 
     void setDataLakeSpecificProperties(std::optional<DataLakeSpecificProperties> && metadata);
     [[nodiscard]] std::optional<DataLakeSpecificProperties> getDataLakeSpecificProperties() const;
@@ -134,8 +135,6 @@ public:
     [[nodiscard]] std::string getReasonWhyTableIsUnreadable() const { return reason_why_table_is_not_readable; }
 
 private:
-    /// Location as returned by the catalog.
-    std::string catalog_location;
     /// Starts with s3://, file://, etc.
     /// For example, `s3://bucket/`
     std::string location_without_path;
@@ -155,7 +154,8 @@ private:
     std::string endpoint;
 
     /// Storage credentials, which are called "vended credentials".
-    std::shared_ptr<IStorageCredentials> storage_credentials;
+    std::optional<DB::StorageCredentials> storage_credentials;
+    DB::CredentialsSourcePtr storage_credentials_source;
 
     /// Specific settings for iceberg and datalake
     std::optional<DataLakeSpecificProperties> data_lake_specific_metadata;
@@ -229,7 +229,6 @@ class ICatalog : public std::enable_shared_from_this<ICatalog>
 {
 public:
     using Namespaces = std::vector<std::string>;
-    using CredentialsRefreshCallback = std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>>;
 
     explicit ICatalog(const std::string & warehouse_) : warehouse(warehouse_) {}
 
@@ -359,19 +358,11 @@ public:
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
 
-    virtual CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & /*storage_id*/, const TableMetadata & /*table_metadata*/)
-    {
-        return std::nullopt;
-    }
-
     virtual void setVendedCredentialsCacheTTL(std::chrono::seconds /*ttl*/) {}
 
-    virtual CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(
-        const DB::StorageID & /*storage_id*/, StorageType /*storage_type*/)
-    {
-        return std::nullopt;
-    }
+    /// Asks the catalog for the credentials for writes. `nullptr` if it does not vend separate ones, so the credentials of
+    /// `TableMetadata` are for writes too. Throws if the catalog vends separate ones, but gave none for this table.
+    virtual DB::StorageCredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & /*storage_id*/) const { return nullptr; }
 
     /// Result of `prepareSettingsChanges`: the new catalog state built off to the side,
     /// ready to be published by `commitSettingsChanges`.

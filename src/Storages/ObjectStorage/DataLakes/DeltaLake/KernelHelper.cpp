@@ -35,6 +35,7 @@
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
@@ -56,6 +57,7 @@ namespace DB::S3AuthSetting
 namespace DB::FailPoints
 {
     extern const char delta_kernel_force_credentials_fingerprint_drift[];
+    extern const char delta_kernel_force_credentials_refresh_success[];
 }
 
 namespace DeltaLake
@@ -224,9 +226,8 @@ public:
 
     [[nodiscard]] DB::UInt128 getCredentialsFingerprint() const override
     {
-        /// Re-fetch the live S3 client. `S3ObjectStorage::applyNewSettings` swaps the
-        /// MultiVersion<S3::Client> when catalog / vended credentials rotate; a captured
-        /// snapshot would keep returning the original session.
+        /// Take the current client and its current credentials: `S3ObjectStorage::applyNewSettings` can replace
+        /// the client, and the credentials change when they are refreshed.
         const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
 
         SipHash hash;
@@ -246,7 +247,10 @@ public:
 
     bool refreshCredentials() override
     {
-        return object_storage->tryRefreshCredentialsViaCallback();
+        fiu_do_on(DB::FailPoints::delta_kernel_force_credentials_refresh_success, { return true; });
+
+        const auto provider = object_storage->getCredentialsProvider();
+        return provider && provider->refreshRejected(provider->getGeneration());
     }
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
@@ -257,6 +261,11 @@ public:
         const auto & client_configuration = client->getClientConfiguration();
         if (client_configuration.http_header_filter)
             client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+
+        /// Without the token, the kernel would send anonymous requests.
+        if (client_configuration.bearer_token_provider)
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED, "The DeltaLake engine does not support the authentication with an OAuth token of GCS");
 
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
@@ -591,7 +600,8 @@ public:
 
     bool refreshCredentials() override
     {
-        return object_storage->tryRefreshCredentialsViaCallback();
+        auto * azure_object_storage = dynamic_cast<DB::AzureObjectStorage *>(object_storage.get());
+        return azure_object_storage && azure_object_storage->tryRefreshCredentialsViaCallback();
     }
 
     /// The Azure object storage resolves a key inside the container and the endpoint prefix of the table. The table's

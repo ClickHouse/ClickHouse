@@ -14,7 +14,6 @@
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Formats/FormatFactory.h>
 #include <IO/parseURI.h>
@@ -28,6 +27,9 @@
 #include <Core/Settings.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/logger_useful.h>
+#include <IO/StorageCredentialsProvider.h>
+
+#include <atomic>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -160,7 +162,7 @@ StorageObjectStorageQuerySettings StorageAzureConfiguration::getQuerySettings(co
     };
 }
 
-ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
+ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) /// NOLINT
 {
     assertInitialized();
     check(context);
@@ -179,29 +181,46 @@ ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr conte
             "resolve to a permitted source; set s3_load_table_anonymously_if_credentials_restricted = 0 to "
             "fail loading instead.");
 
+    /// Applies a SAS token of the credentials provider to the parameters. Returns false if the credentials have no token.
+    auto apply_sas_token = [](const StorageCredentials & credentials, AzureBlobStorage::ConnectionParams & params)
+    {
+        const auto * sas_token = std::get_if<AzureSASToken>(&credentials.value);
+        if (!sas_token)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected credentials type for Azure storage");
+        if (sas_token->empty())
+            return false;
+        std::string sas{std::string_view(sas_token->token)};
+        if (sas.front() == '?')
+            sas.erase(0, 1);
+        params.endpoint.sas_auth = std::move(sas);
+        return true;
+    };
+
+    /// The provider may hold other credentials than those of the table definition, for example the ones for writes.
+    auto storage_connection_params = connection_params;
+    if (credentials_provider)
+        apply_sas_token(credentials_provider->get(), storage_connection_params);
+
     auto settings = AzureBlobStorage::getRequestSettings(context->getSettingsRef());
-    auto client = AzureBlobStorage::getContainerClient(connection_params, is_readonly);
+    auto client = AzureBlobStorage::getContainerClient(storage_connection_params, is_readonly);
 
     AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresher;
-    if (refresh_credentials_callback)
+    if (credentials_provider)
     {
-        credentials_refresher = [refresh_credentials_callback, params = connection_params]() -> std::optional<AzureBlobStorage::ConnectionParams>
+        /// The generation of the credentials that the refreshed parameters were last built from. The provider requests new
+        /// credentials only if nobody did it after this generation, so concurrent rejected requests ask the source once.
+        auto applied_generation = std::make_shared<std::atomic<UInt64>>(credentials_provider->getGeneration());
+        credentials_refresher = [credentials_provider, applied_generation, apply_sas_token, params = storage_connection_params]()
+            -> std::optional<AzureBlobStorage::ConnectionParams>
         {
-            auto new_credentials = (*refresh_credentials_callback)();
-            if (!new_credentials)
+            if (!credentials_provider->refreshRejected(applied_generation->load()))
                 return {};
 
-            auto azure_credentials = std::dynamic_pointer_cast<DataLake::AzureCredentials>(new_credentials);
-            if (!azure_credentials)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected credentials type for Azure storage");
-            if (azure_credentials->isEmpty())
-                return {};
-
+            const auto generation = credentials_provider->getGeneration();
             auto new_params = params;
-            std::string sas{azure_credentials->getToken()};
-            if (!sas.empty() && sas.front() == '?')
-                sas.erase(0, 1);
-            new_params.endpoint.sas_auth = std::move(sas);
+            if (!apply_sas_token(credentials_provider->get(), new_params))
+                return {};
+            applied_generation->store(generation);
             return new_params;
         };
     }
@@ -210,12 +229,13 @@ ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr conte
         "AzureBlobStorage",
         std::move(client),
         std::move(settings),
-        connection_params,
-        connection_params.getContainer(),
-        connection_params.getConnectionURL(),
+        storage_connection_params,
+        storage_connection_params.getContainer(),
+        storage_connection_params.getConnectionURL(),
         /*common_key_prefix*/ "",
         blob_version_id,
-        std::move(credentials_refresher));
+        std::move(credentials_refresher),
+        std::move(credentials_provider));
 }
 
 AzureBlobStorage::ConnectionParams getAzureConnectionParams(
@@ -496,11 +516,7 @@ bool AzureStorageParsedArguments::collectCredentials(
 
 void AzureStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr context, bool with_structure)
 {
-    auto object_storage = disk->getObjectStorage();
-    /// Unwrap decorator object storages (e.g. `CachedObjectStorage`) before the cast.
-    /// See `S3StorageParsedArguments::fromDisk` and issue #89300 for the rationale.
-    while (auto inner = object_storage->getUnderlying())
-        object_storage = std::move(inner);
+    auto object_storage = getInnermostObjectStorage(disk->getObjectStorage());
     const auto & azure_object_storage = assert_cast<const AzureObjectStorage &>(*object_storage);
 
     connection_params = azure_object_storage.getConnectionParameters();

@@ -50,7 +50,8 @@ public:
         const String & description_,
         const String & common_key_prefix_,
         const String & blob_version_id_ = {},
-        AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback_ = {});
+        AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback_ = {},
+        StorageCredentialsProviderPtr credentials_provider_ = nullptr);
 
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
 
@@ -73,6 +74,13 @@ public:
     std::string getCommonKeyPrefix() const override { return common_key_prefix; }
 
     std::string getDescription() const override { return objects_location.get()->description; }
+
+    std::string getDataLocation() const override
+    {
+        /// The query can have a SAS token.
+        const String description = getDescription();
+        return description.substr(0, description.find('?'));
+    }
 
     /// The version of a blob that the reads and the metadata requests are made for (the `version_id` argument of
     /// `azureBlobStorage`), or an empty string for the current version. Writes and removals do not use it.
@@ -164,8 +172,11 @@ public:
 
     bool supportParallelWrite() const override { return true; }
 
-    bool tryRefreshCredentialsViaCallback() override;
-    bool hasCredentialsRefreshCallback() const override { return static_cast<bool>(credentials_refresh_callback); }
+    /// Replaces the client with one built from new credentials of `credentials_refresh_callback`.
+    /// Returns whether there were new credentials.
+    bool tryRefreshCredentialsViaCallback();
+
+    StorageCredentialsProviderPtr getCredentialsProvider() const override { return credentials_provider; }
 
     /// A block blob becomes visible only on the commit of its block list. The `ADLS Gen2` (OneLake) path creates
     /// the destination file first and then appends to it, which is not atomic.
@@ -247,6 +258,8 @@ private:
     std::optional<ClientInputs> client_inputs TSA_GUARDED_BY(client_inputs_mutex);
 
     const AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback;
+    /// The source of the credentials of `credentials_refresh_callback`, for example a data lake catalog that vends them.
+    const StorageCredentialsProviderPtr credentials_provider;
 
     LoggerPtr log;
 };

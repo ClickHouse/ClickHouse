@@ -30,10 +30,13 @@ namespace DataLake
 /// Parses "Name: value" into a header entry.
 DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header);
 
+/// Vended credentials of a table as they are parsed from a response of the catalog, and kept in the cache.
 struct VendedStorageCredentials
 {
-    std::shared_ptr<IStorageCredentials> credentials;
+    std::optional<DB::StorageCredentials> credentials;
     std::string endpoint;
+    /// Until when the credentials may be reused from the cache. Unlike `StorageCredentials::expires_at`, the epoch if
+    /// the credentials are temporary but their expiration is not known, so that they are not cached.
     std::optional<std::chrono::system_clock::time_point> expires_at;
     std::string table_uuid{};
     std::string location{};
@@ -122,8 +125,13 @@ public:
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
+    /// Loads the table again to get new vended credentials. `std::nullopt` if the catalog gives none.
+    /// Throws if the table UUID or its location are not the expected ones, if they are given.
+    std::optional<DB::StorageCredentials> fetchVendedCredentials(
+        const String & namespace_name,
+        const String & table_name,
+        const std::optional<String> & expected_table_uuid = std::nullopt,
+        const std::optional<String> & expected_location = std::nullopt) const;
 
     void setVendedCredentialsCacheTTL(std::chrono::seconds ttl) override;
     void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
@@ -295,6 +303,8 @@ protected:
         const String & method,
         bool ignore_result,
         bool allow_retries) const;
+
+    class VendedCredentialsSource;
 
     VendedStorageCredentials getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 

@@ -67,6 +67,13 @@ public:
         const String & table_location,
         Poco::JSON::Object::Ptr metadata_content) const override;
 
+    DB::StorageCredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & table_id) const override;
+
+    /// Asks the catalog for temporary credentials of a Delta table. `operation` is `READ` or `READ_WRITE`.
+    /// `std::nullopt` if the catalog gives none, or does not vend credentials for this storage.
+    std::optional<DB::StorageCredentials> requestTableCredentials(
+        const String & unity_table_id, StorageType storage_type, const String & operation) const;
+
 private:
     const std::filesystem::path base_url;
     const LoggerPtr log;
@@ -91,26 +98,14 @@ private:
     /// listed) has no tables instead of being an error.
     [[nodiscard]] CatalogTables getTablesForSchemaIfExists(const std::string & schema, size_t limit = 0) const;
     [[nodiscard]] CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
-    void getCredentials(const String & table_id, TableMetadata & metadata) const;
 
-    [[nodiscard]] Poco::JSON::Object::Ptr requestCredentials(const String & table_id, const String & operation) const;
-
-    [[nodiscard]] std::shared_ptr<IStorageCredentials> parseS3Credentials(const Poco::JSON::Object::Ptr & response) const;
-    [[nodiscard]] std::shared_ptr<IStorageCredentials> parseAzureCredentials(const Poco::JSON::Object::Ptr & response) const;
+    DB::CredentialsSourcePtr createTableCredentialsSource(
+        const String & unity_table_id, StorageType storage_type, const String & operation) const;
 
     bool getTableMetadataImpl(
         const std::string & namespace_name,
         const std::string & table_name,
         TableMetadata & result) const;
-
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
-
-    ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(
-        const DB::StorageID & table_id, StorageType storage_type) override;
-
-    ICatalog::CredentialsRefreshCallback getCredentialsCallbackForOperation(
-        const String & unity_table_id, StorageType storage_type, const String & operation);
 };
 
 }

@@ -15,9 +15,9 @@
 
 #if USE_AVRO
 #include <Databases/DataLake/RestCatalog.h>
+#include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
@@ -2085,6 +2085,39 @@ Poco::JSON::Object::Ptr effectiveVendedConfig(const Poco::JSON::Object::Ptr & lo
 
 }
 
+/// Keeps the catalog alive while a storage uses the credentials.
+class RestCatalog::VendedCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    VendedCredentialsSource(
+        std::shared_ptr<const RestCatalog> catalog_,
+        String namespace_name_,
+        String table_name_,
+        std::optional<String> expected_table_uuid_,
+        std::optional<String> expected_location_)
+        : catalog(std::move(catalog_))
+        , namespace_name(std::move(namespace_name_))
+        , table_name(std::move(table_name_))
+        , expected_table_uuid(std::move(expected_table_uuid_))
+        , expected_location(std::move(expected_location_))
+    {
+    }
+
+    std::optional<DB::StorageCredentials> fetch() override
+    {
+        return catalog->fetchVendedCredentials(namespace_name, table_name, expected_table_uuid, expected_location);
+    }
+
+private:
+    const std::shared_ptr<const RestCatalog> catalog;
+    const String namespace_name;
+    const String table_name;
+    /// The storage is pinned to the table's data location, so a refresh must not return credentials of another table
+    /// or scoped to another location.
+    const std::optional<String> expected_table_uuid;
+    const std::optional<String> expected_location;
+};
+
 bool RestCatalog::getTableMetadataImpl(
     const std::string & namespace_name,
     const std::string & table_name,
@@ -2174,6 +2207,16 @@ bool RestCatalog::getTableMetadataImpl(
 
     if (want_credentials && result.isDefaultReadableTable())
     {
+        auto make_credentials_source = [&]
+        {
+            return std::make_shared<VendedCredentialsSource>(
+                std::static_pointer_cast<const RestCatalog>(shared_from_this()),
+                namespace_name,
+                table_name,
+                table_uuid.empty() ? std::nullopt : std::optional<String>(table_uuid),
+                location.empty() ? std::nullopt : std::optional<String>(location));
+        };
+
         if (cached_credentials)
         {
             /// If the response explicitly names another endpoint, vend again so that the endpoint and the credentials
@@ -2203,7 +2246,7 @@ bool RestCatalog::getTableMetadataImpl(
                 return true;
             }
             ProfileEvents::increment(ProfileEvents::DataLakeRestCatalogCredentialsCacheHits);
-            result.setStorageCredentials(cached_credentials->credentials);
+            result.setStorageCredentials(*cached_credentials->credentials, make_credentials_source());
             if (!cached_credentials->endpoint.empty())
                 result.setEndpoint(cached_credentials->endpoint);
         }
@@ -2214,7 +2257,7 @@ bool RestCatalog::getTableMetadataImpl(
             parsed.location = location;
             if (parsed.credentials)
             {
-                result.setStorageCredentials(parsed.credentials);
+                result.setStorageCredentials(*parsed.credentials, make_credentials_source());
                 cacheCredentials(namespace_name, table_name, parsed, state_snapshot);
             }
             if (!parsed.endpoint.empty())
@@ -2918,21 +2961,6 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
 
 namespace
 {
-std::optional<std::chrono::system_clock::time_point>
-parseExpiresAtMs(const Poco::JSON::Object::Ptr & object, const std::string & key)
-{
-    if (!object->has(key))
-        return std::nullopt;
-
-    static constexpr Int64 max_representable_sec
-        = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::duration::max()).count();
-    const Int64 expires_at_ms = object->get(key).convert<Int64>();
-    if (expires_at_ms <= 0)
-        return std::chrono::system_clock::time_point{};
-    if (expires_at_ms / 1000 < max_representable_sec)
-        return std::chrono::system_clock::from_time_t(static_cast<std::time_t>(expires_at_ms / 1000));
-    return std::chrono::system_clock::time_point::max();
-}
 
 std::chrono::system_clock::time_point parseSasTokenExpiry(const std::string & sas_token)
 {
@@ -2988,25 +3016,28 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
             static constexpr auto access_key_id_str = "s3.access-key-id";
             static constexpr auto secret_access_key_str = "s3.secret-access-key";
             static constexpr auto session_token_str = "s3.session-token";
+            static constexpr auto session_token_expires_at_str = "s3.session-token-expires-at-ms";
             static constexpr auto storage_endpoint_str = "s3.endpoint";
-            static constexpr auto session_token_expires_at_ms_str = "s3.session-token-expires-at-ms";
 
             /// `gs://` also maps to `StorageType::S3`; the merged config may contain both GCS and S3 credentials.
             /// An empty GCS token is skipped, as `suppliesUsableCredentials` does, so that S3 credentials selected from a
-            /// `storage-credentials` entry are used instead.
-            if (location.starts_with("gs://") && hasNonEmptyString(object, gcs_token_str))
+            /// `storage-credentials` entry are used instead. For other locations, S3 credentials are preferred if present.
+            const bool has_s3_keys = hasNonEmptyString(object, access_key_id_str) && hasNonEmptyString(object, secret_access_key_str);
+            if (hasNonEmptyString(object, gcs_token_str) && (location.starts_with("gs://") || !has_s3_keys))
             {
                 auto gcs_token = object->get(gcs_token_str).extract<String>();
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
-                auto expires_at = parseExpiresAtMs(object, gcs_token_expires_at_str).value_or(std::chrono::system_clock::time_point{});
-                return {std::make_shared<GCSCredentials>(gcs_token), "", expires_at};
+                const auto expires_at = tryGetExpirationTime(*object, gcs_token_expires_at_str);
+                return {
+                    DB::StorageCredentials{.value = DB::BearerToken{DB::SecretString(gcs_token)}, .expires_at = expires_at},
+                    "",
+                    expires_at.value_or(std::chrono::system_clock::time_point{})};
             }
 
             std::string access_key_id;
             std::string secret_access_key;
             std::string session_token;
             std::string storage_endpoint;
-            std::optional<std::chrono::system_clock::time_point> expires_at;
             if (object->has(access_key_id_str))
                 access_key_id = object->get(access_key_id_str).extract<String>();
             if (object->has(secret_access_key_str))
@@ -3015,12 +3046,23 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
                 session_token = object->get(session_token_str).extract<String>();
             if (object->has(storage_endpoint_str))
                 storage_endpoint = object->get(storage_endpoint_str).extract<String>();
-            expires_at = parseExpiresAtMs(object, session_token_expires_at_ms_str);
-            if (!expires_at.has_value() && !session_token.empty())
-                expires_at = std::chrono::system_clock::time_point{};
+
+            const auto expires_at = tryGetExpirationTime(*object, session_token_expires_at_str);
+            /// Temporary credentials with an unknown expiration are not cached.
+            auto cache_expires_at = expires_at;
+            if (!cache_expires_at && !session_token.empty())
+                cache_expires_at = std::chrono::system_clock::time_point{};
 
             LOG_DEBUG(log, "get tokens for location {}", location);
-            return {std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token), storage_endpoint, expires_at};
+            return {
+                DB::StorageCredentials{
+                    .value = DB::AWSKeys{
+                        .access_key_id = access_key_id,
+                        .secret_access_key = DB::SecretString(secret_access_key),
+                        .session_token = DB::SecretString(session_token)},
+                    .expires_at = expires_at},
+                storage_endpoint,
+                cache_expires_at};
         }
         case StorageType::Azure:
         {
@@ -3059,13 +3101,16 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
             }
 
             if (!sas_token.empty())
-                return {std::make_shared<AzureCredentials>(sas_token), "", parseSasTokenExpiry(sas_token)};
+            {
+                const auto cache_expires_at = parseSasTokenExpiry(sas_token);
+                return {DB::StorageCredentials{DB::AzureSASToken{DB::SecretString(sas_token)}}, "", cache_expires_at};
+            }
             break;
         }
         default:
             break;
     }
-    return {nullptr, "", std::nullopt};
+    return {std::nullopt, "", std::nullopt};
 }
 
 std::optional<VendedStorageCredentials> RestCatalog::tryGetCachedCredentials(
@@ -3093,7 +3138,7 @@ void RestCatalog::cacheCredentials(
     const VendedStorageCredentials & parsed,
     const CatalogStateVersion & state_snapshot) const
 {
-    if (!parsed.credentials || parsed.credentials->isEmpty())
+    if (!parsed.credentials || DB::isEmpty(*parsed.credentials))
         return;
 
     /// A cache hit is only accepted when the table UUID matches (see `getTableMetadataImpl`), so an entry for a table
@@ -3129,88 +3174,80 @@ void RestCatalog::cacheCredentials(
         = VendedStorageCredentials{parsed.credentials, parsed.endpoint, refresh_after, parsed.table_uuid, parsed.location};
 }
 
-ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & storage_id, const TableMetadata & table_metadata)
+std::optional<DB::StorageCredentials> RestCatalog::fetchVendedCredentials(
+    const String & namespace_name,
+    const String & table_name,
+    const std::optional<String> & expected_table_uuid,
+    const std::optional<String> & expected_location) const
 {
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    /// The storage is pinned to the table's data location, so a refresh must not return credentials scoped to another one.
-    std::optional<std::string> expected_location;
-    if (table_metadata.requiresLocation() && table_metadata.hasLocation())
-        expected_location = table_metadata.getCatalogLocation();
+    LOG_DEBUG(log, "Update credentials in the catalog");
 
-    return [this, self = shared_from_this(), storage_id, expected_table_uuid = table_metadata.getTableUUID(), expected_location] () -> std::shared_ptr<IStorageCredentials>
+    DB::HTTPHeaderEntries headers;
+    ProfileEvents::increment(ProfileEvents::DataLakeRestCatalogCredentialsVended);
+    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+
+    const auto state_snapshot = state.get();
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+    auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+
+    if (buf->eof())
     {
-        LOG_DEBUG(log, "Update credentials in the catalog");
+        LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
+        return std::nullopt;
+    }
 
-        DB::HTTPHeaderEntries headers;
-        ProfileEvents::increment(ProfileEvents::DataLakeRestCatalogCredentialsVended);
-        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+    String json_str;
+    readJSONObjectPossiblyInvalid(json_str, *buf);
 
-        const auto state_snapshot = state.get();
-        const auto & table = storage_id.getTableName();
-        auto [namespace_name, table_name] = DataLake::parseTableName(table);
-        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
-        auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+    Poco::JSON::Parser parser;
+    Poco::Dynamic::Var json = parser.parse(json_str);
+    const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-        if (buf->eof())
-        {
-            LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
-            return nullptr;
-        }
+    Poco::JSON::Object::Ptr metadata_object;
+    if (object->has("metadata"))
+        metadata_object = object->get("metadata").extract<Poco::JSON::Object::Ptr>();
 
-        String json_str;
-        readJSONObjectPossiblyInvalid(json_str, *buf);
+    /// Prefix matching uses the table location; metadata may live outside it with a custom `write.metadata.path`.
+    std::string location;
+    if (metadata_object && metadata_object->has("location"))
+        location = metadata_object->get("location").extract<String>();
+    else if (object->has("metadata-location"))
+        location = object->get("metadata-location").extract<String>();
+    else
+        throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Cannot read table {}, because no location in response", table_name);
+    LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
 
-        Poco::JSON::Parser parser;
-        Poco::Dynamic::Var json = parser.parse(json_str);
-        const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
+    const auto table_uuid = parseTableUuid(metadata_object);
+    if (expected_table_uuid && table_uuid != *expected_table_uuid)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Cannot refresh credentials for table {} because its identity changed",
+            table_name);
 
-        Poco::JSON::Object::Ptr metadata_object;
-        if (object->has("metadata"))
-            metadata_object = object->get("metadata").extract<Poco::JSON::Object::Ptr>();
-
-        /// Prefix matching uses the table location; metadata may live outside it with a custom `write.metadata.path`.
-        std::string location;
-        if (metadata_object && metadata_object->has("location"))
-            location = metadata_object->get("location").extract<String>();
-        else if (object->has("metadata-location"))
-            location = object->get("metadata-location").extract<String>();
-        else
-            throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Cannot read table {}, because no location in response", table_name);
-        LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
-
-        const auto table_uuid = parseTableUuid(metadata_object);
-        if (expected_table_uuid && table_uuid != *expected_table_uuid)
-            throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "Cannot refresh credentials for table {} because its identity changed",
-                table_name);
-
-        auto without_trailing_slash = [](std::string_view path)
-        {
-            while (path.ends_with('/'))
-                path.remove_suffix(1);
-            return path;
-        };
-        if (expected_location && without_trailing_slash(location) != without_trailing_slash(*expected_location))
-            throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "Cannot refresh credentials for table {} because its location changed from {} to {}",
-                table_name, *expected_location, location);
-
-        const auto config_object = effectiveVendedConfig(object, location);
-        if (!config_object)
-        {
-            LOG_DEBUG(log, "No credentials in response for table {} – catalog does not support credential vending", table_name);
-            return nullptr;
-        }
-
-        auto parsed = getCredentialsAndEndpoint(config_object, location);
-        parsed.table_uuid = table_uuid;
-        parsed.location = location;
-        cacheCredentials(namespace_name, table_name, parsed, state_snapshot);
-        return parsed.credentials;
+    auto without_trailing_slash = [](std::string_view path)
+    {
+        while (path.ends_with('/'))
+            path.remove_suffix(1);
+        return path;
     };
+    if (expected_location && without_trailing_slash(location) != without_trailing_slash(*expected_location))
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Cannot refresh credentials for table {} because its location changed from {} to {}",
+            table_name, *expected_location, location);
+
+    const auto config_object = effectiveVendedConfig(object, location);
+    if (!config_object)
+    {
+        LOG_DEBUG(log, "No credentials in response for table {} – catalog does not support credential vending", table_name);
+        return std::nullopt;
+    }
+
+    auto parsed = getCredentialsAndEndpoint(config_object, location);
+    parsed.table_uuid = table_uuid;
+    parsed.location = location;
+    cacheCredentials(namespace_name, table_name, parsed, state_snapshot);
+    return parsed.credentials;
 }
 
 }

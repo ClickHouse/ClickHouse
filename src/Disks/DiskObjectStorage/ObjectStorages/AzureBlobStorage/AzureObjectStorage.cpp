@@ -213,7 +213,8 @@ AzureObjectStorage::AzureObjectStorage(
     const String & description_,
     const String & common_key_prefix_,
     const String & blob_version_id_,
-    AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback_)
+    AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback_,
+    StorageCredentialsProviderPtr credentials_provider_)
     : name(name_)
     , client(std::make_shared<MultiVersion<AzureBlobStorage::ContainerClient>>(std::move(client_)))
     , settings(std::move(settings_))
@@ -223,6 +224,7 @@ AzureObjectStorage::AzureObjectStorage(
     , connection_params(std::make_shared<MultiVersion<AzureBlobStorage::ConnectionParams>>(
           std::make_unique<AzureBlobStorage::ConnectionParams>(connection_params_)))
     , credentials_refresh_callback(std::move(credentials_refresh_callback_))
+    , credentials_provider(std::move(credentials_provider_))
     , log(getLogger("AzureObjectStorage"))
 {
 }
@@ -262,7 +264,8 @@ ObjectStoragePtr AzureObjectStorage::cloneImpl() const
         location->description,
         common_key_prefix,
         blob_version_id,
-        credentials_refresh_callback);
+        credentials_refresh_callback,
+        credentials_provider);
 
     /// The copy is not shared with anyone yet; its mutex is taken to satisfy the thread safety analysis.
     std::lock_guard copy_lock(copy->client_inputs_mutex);

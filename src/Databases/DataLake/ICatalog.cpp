@@ -162,8 +162,6 @@ void TableMetadata::setLocation(std::string_view location_)
     if (pos == std::string::npos)
         throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Unexpected location format: {}", location_);
 
-    catalog_location = location_;
-
     // pos+3 to account for ://
     storage_type_str = location_.substr(0, pos+3);
     auto pos_to_bucket = pos + std::strlen("://");
@@ -314,20 +312,29 @@ const DB::NamesAndTypesList & TableMetadata::getSchema() const
     return schema;
 }
 
-void TableMetadata::setStorageCredentials(std::shared_ptr<IStorageCredentials> credentials_)
+void TableMetadata::setStorageCredentials(DB::StorageCredentials credentials_, DB::CredentialsSourcePtr source)
 {
     if (!with_storage_credentials)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Storage credentials were not requested");
 
     storage_credentials = std::move(credentials_);
+    storage_credentials_source = std::move(source);
 }
 
-std::shared_ptr<IStorageCredentials> TableMetadata::getStorageCredentials() const
+const std::optional<DB::StorageCredentials> & TableMetadata::getStorageCredentials() const
 {
     if (!with_storage_credentials)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Data schema was not requested");
 
     return storage_credentials;
+}
+
+DB::StorageCredentialsProviderPtr TableMetadata::createStorageCredentialsProvider() const
+{
+    if (!storage_credentials || !storage_credentials_source || isEmpty(*storage_credentials))
+        return nullptr;
+
+    return std::make_shared<DB::StorageCredentialsProvider>(*storage_credentials, storage_credentials_source);
 }
 
 void TableMetadata::setDataLakeSpecificProperties(std::optional<DataLakeSpecificProperties> && metadata)
@@ -373,7 +380,7 @@ bool TableMetadata::hasSchema() const
 }
 bool TableMetadata::hasStorageCredentials() const
 {
-    return storage_credentials != nullptr;
+    return storage_credentials.has_value();
 }
 
 bool TableMetadata::hasDataLakeSpecificProperties() const
