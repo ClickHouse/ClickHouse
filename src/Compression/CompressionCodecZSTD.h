@@ -23,6 +23,9 @@ public:
 
     void updateHash(SipHash & hash) const override;
 
+    /// The same as `compress`, for a source that is the output of the `ALP` codec.
+    UInt32 compressOutputOfALP(const char * source, UInt32 source_size, char * dest) const;
+
 protected:
 
     UInt32 doCompressData(const char * source, UInt32 source_size, char * dest) const override;
@@ -38,6 +41,9 @@ protected:
     }
 
 private:
+    /// `min_literals_saving` is `ZSTD_c_minLiteralsSaving` in percent, 0 is the default of `libzstd`.
+    UInt32 compressBody(const char * source, UInt32 source_size, char * dest, int min_literals_saving) const;
+
     [[nodiscard]] ASTPtr makeDescription(const Field & level_field) const;
 
     const int level;

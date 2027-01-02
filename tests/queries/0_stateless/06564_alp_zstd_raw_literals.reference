@@ -1,0 +1,5 @@
+counter	grows by 1% to 4%	1
+counter_default	grows by 1% to 4%	1
+counter_no_codec	grows by 1% to 4%	1
+the memory does not grow	1
+wrong values	0	0	0	0	0	0

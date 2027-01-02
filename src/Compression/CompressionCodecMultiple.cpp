@@ -1,4 +1,5 @@
 #include <Compression/CompressionCodecMultiple.h>
+#include <Compression/CompressionCodecZSTD.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/registerCompressionCodecs.h>
 #include <Common/checkStackSize.h>
@@ -177,7 +178,11 @@ CompressionCodecMultiple::compressBody(size_t completed_stages, const char * inp
             output = buffers[idx % 2].data();
         }
 
-        input_size = codec->compress(input, input_size, output);
+        const bool is_after_alp = idx > 0 && chain[idx - 1]->getMethodByte() == static_cast<uint8_t>(CompressionMethodByte::ALP);
+        if (const auto * zstd = is_after_alp ? typeid_cast<const CompressionCodecZSTD *>(codec.get()) : nullptr)
+            input_size = zstd->compressOutputOfALP(input, input_size, output);
+        else
+            input_size = codec->compress(input, input_size, output);
         input = output;
     }
 
