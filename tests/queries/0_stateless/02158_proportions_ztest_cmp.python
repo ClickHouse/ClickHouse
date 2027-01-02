@@ -26,8 +26,7 @@ def twosample_proportion_ztest(s1, s2, t1, t2, alpha):
         return nan, nan, nan, nan
     z_stat = (p1 - p2) / se
 
-    one_side = 1 - stats.norm.cdf(abs(z_stat))
-    p_value = one_side * 2
+    p_value = 2 * stats.norm.sf(abs(z_stat))
 
     z = stats.norm.ppf(1 - 0.5 * alpha)
     ci_lower = (p1 - p2) - z * se
