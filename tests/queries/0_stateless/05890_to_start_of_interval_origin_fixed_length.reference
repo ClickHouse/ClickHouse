@@ -1,0 +1,22 @@
+New York: skipped hour and bucket origin
+1	1	1	1
+Berlin: spring-forward day
+1	1
+New York: repeated hour
+1	1
+DateTime64: fractional origin around DST
+1	1	1
+Multi-hour intervals span civil midnights
+1	1	1
+Monrovia: old sub-minute offset
+1	1	1
+Date: calendar types with origin
+1	1
+Date32: pre-epoch origin
+1	1
+Huge interval length does not overflow
+1	1
+Nanosecond-origin precision
+1	1
+Calendar month origin behavior unchanged
+1

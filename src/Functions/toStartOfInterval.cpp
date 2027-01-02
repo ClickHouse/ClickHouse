@@ -661,10 +661,25 @@ private:
                         "The difference between the time argument ({}) and the origin ({}) of function {} does not fit into Int64",
                         time_arg, origin, getName());
 
-                Int64 offset = ToStartOfInterval<unit>::execute(time_diff, num_units, time_zone, result_scale, origin);
-
-                /// The offset is a whole number of seconds or days, convert it to the result scale.
-                offset *= result_scale;
+                Int64 offset = 0;
+                if constexpr (unit == IntervalKind::Kind::Second || unit == IntervalKind::Kind::Minute
+                    || unit == IntervalKind::Kind::Hour || unit == IntervalKind::Kind::Day || unit == IntervalKind::Kind::Week)
+                {
+                    /// Fixed-length intervals are elapsed durations from the origin, not local calendar days.
+                    /// Round in the argument's ticks to retain fractional origins and avoid timezone-dependent grids.
+                    constexpr Int64 seconds_per_unit = unit == IntervalKind::Kind::Second ? 1
+                        : unit == IntervalKind::Kind::Minute ? 60
+                        : unit == IntervalKind::Kind::Hour ? 3600
+                        : unit == IntervalKind::Kind::Day ? SECONDS_PER_DAY : 7 * SECONDS_PER_DAY;
+                    const Int128 interval_ticks = static_cast<Int128>(num_units) * seconds_per_unit * result_scale;
+                    offset = static_cast<Int64>(static_cast<Int128>(time_diff) / interval_ticks * interval_ticks);
+                }
+                else
+                {
+                    offset = ToStartOfInterval<unit>::execute(time_diff, num_units, time_zone, result_scale, origin);
+                    /// Calendar units return whole seconds; convert to the argument scale.
+                    offset *= result_scale;
+                }
 
                 if (is_result_date) /// Convert back to date after calculations.
                 {
