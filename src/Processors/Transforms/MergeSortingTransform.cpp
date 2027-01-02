@@ -576,7 +576,8 @@ void MergeSortingTransform::remerge(bool at_full_threshold)
 
     /// If the memory consumption was not lowered enough - we will not perform remerge anymore.
     /// Judged only without the lowering, on its window.
-    if (at_full_threshold && remerge_lowered_memory_bytes_ratio > 0.0 && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(full_threshold_window)))
+    if (at_full_threshold && remerge_lowered_memory_bytes_ratio > 0.0
+        && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(full_threshold_window)))
     {
         remerge_is_useful = false;
         LOG_DEBUG(log, "Re-merging is not useful (memory usage was not lowered by remerge_sort_lowered_memory_bytes_ratio={})", remerge_lowered_memory_bytes_ratio);
