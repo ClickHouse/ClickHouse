@@ -133,7 +133,8 @@ ORDER BY q.log_comment
 SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
 
 -- The pool really cuts bigger tasks: the step of the read is longer than with 2 MiB.
-SELECT maxIf(t.step, q.log_comment = '06210r_s3') > maxIf(t.step, q.log_comment = '06210r_s3_user')
+SELECT maxIf(t.step, q.log_comment = '06210r_s3_user') > 0
+    AND maxIf(t.step, q.log_comment = '06210r_s3') > maxIf(t.step, q.log_comment = '06210r_s3_user')
 FROM
 (
     SELECT query_id, toUInt64OrZero(extract(message, 'prefetch_step_marks: (\\d+)')) AS step FROM system.text_log
