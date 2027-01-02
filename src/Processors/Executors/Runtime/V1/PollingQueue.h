@@ -67,7 +67,7 @@ private:
 
     std::string dumpTasks() const;
 
-    /// Lazy-instantiate the kernel polling and notification handles under caller lock.
+    /// Lazily create the kernel polling and notification handles. Thread-safe, does not require the caller's lock.
     void ensureInitialized();
 
 public:
@@ -91,7 +91,7 @@ public:
     {
         /// Fast Path: If no async tasks were ever added, descriptors are uninitialized.
         /// Return immediately without any epoll_wait syscall or cross-socket synchronization contention.
-        if (!initialized.load(std::memory_order_relaxed) && pending_notifications.load(std::memory_order_relaxed) == 0)
+        if (!initialized.load(std::memory_order_acquire) && pending_notifications.load(std::memory_order_relaxed) == 0)
             return {};
 
         return getTask(lock, 0);
@@ -103,7 +103,9 @@ public:
     void notify(Notification notification);
 
 private:
+    /// Set after the descriptors below are created. They are created once and never reset.
     std::atomic<bool> initialized{false};
+    std::mutex init_mutex;
 
     std::optional<Epoll> epoll;
     UnorderedMapWithMemoryTracking<Key, TaskData> tasks;

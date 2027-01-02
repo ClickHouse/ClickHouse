@@ -69,22 +69,26 @@ PollingQueue::PollingQueue() = default;
 
 void PollingQueue::ensureInitialized()
 {
-    if (!initialized.load(std::memory_order_relaxed))
-    {
-        epoll.emplace(EpollNesting::PipelinePoller);
-        notification_signal.emplace();
-        timer_signal.emplace();
+    if (initialized.load(std::memory_order_acquire))
+        return;
 
-        epoll->add(notification_signal->fd(), &*notification_signal);
-        epoll->add(timer_signal->getDescriptor(), &*timer_signal);
+    std::lock_guard init_lock(init_mutex);
+    if (initialized.load(std::memory_order_relaxed))
+        return;
 
-        /// `notify` sets its bit and then checks `initialized`, we set `initialized` and then check the bits.
-        /// Sequential consistency makes at least one side see the other, so a notification sent concurrently with
-        /// initialization either writes to `notification_signal` itself or is re-signalled here.
-        initialized.store(true, std::memory_order_seq_cst);
-        if (pending_notifications.load(std::memory_order_seq_cst))
-            notification_signal->notify();
-    }
+    epoll.emplace(EpollNesting::PipelinePoller);
+    notification_signal.emplace();
+    timer_signal.emplace();
+
+    epoll->add(notification_signal->fd(), &*notification_signal);
+    epoll->add(timer_signal->getDescriptor(), &*timer_signal);
+
+    /// `notify` sets its bit and then checks `initialized`, we set `initialized` and then check the bits.
+    /// Sequential consistency makes at least one side see the other, so a notification sent concurrently with
+    /// initialization either writes to `notification_signal` itself or is re-signalled here.
+    initialized.store(true, std::memory_order_seq_cst);
+    if (pending_notifications.load(std::memory_order_seq_cst))
+        notification_signal->notify();
 }
 
 void PollingQueue::addTask(size_t thread_number, void * data, int fd, uint32_t events, Int64 timeout_ms)
@@ -117,15 +121,15 @@ PollingQueue::TaskData PollingQueue::popExpiredDeadlineTask()
 
     auto res = task_it->second;
     tasks.erase(task_it);
-    if (epoll)
-        epoll->remove(res.fd);
+    /// A task was added, so `addTask` has created the descriptors.
+    epoll->remove(res.fd);
     updateTimer();
     return res;
 }
 
 void PollingQueue::updateTimer()
 {
-    if (!timer_signal)
+    if (!initialized.load(std::memory_order_acquire))
         return;
 
     auto next = deadlines.nextDeadline();
@@ -164,7 +168,7 @@ PollingQueue::TaskData PollingQueue::getTask(std::unique_lock<std::mutex> & lock
         if (auto expired_task = popExpiredDeadlineTask())
             return expired_task;
 
-        if (!initialized.load(std::memory_order_relaxed))
+        if (!initialized.load(std::memory_order_acquire))
         {
             /// Without descriptors nothing can be ready except notifications: return them without syscalls.
             if (timeout == 0)
@@ -173,8 +177,14 @@ PollingQueue::TaskData PollingQueue::getTask(std::unique_lock<std::mutex> & lock
                 return {.notifications = notifications};
             }
 
-            /// If blocking wait (-1), initialize descriptors now so epoll can wait
+            /// A blocking wait needs the descriptors. Create them without holding the caller's lock: in a
+            /// multi-threaded pipeline the caller is `processAsyncTasks`, and the worker threads started right
+            /// before it must not wait on the executor mutex for these system calls. The state may change
+            /// meanwhile (a task added, `finish` called), so check everything again.
+            lock.unlock();
             ensureInitialized();
+            lock.lock();
+            continue;
         }
 
         lock.unlock();
@@ -203,7 +213,7 @@ PollingQueue::TaskData PollingQueue::getTask(std::unique_lock<std::mutex> & lock
         if (num_events == 0)
             return {};
 
-        if (notification_signal && event.data.ptr == &*notification_signal)
+        if (event.data.ptr == &*notification_signal)
         {
             /// Drain before consuming bits so a concurrent notification is either returned now or leaves a readable pipe.
             notification_signal->drain();
@@ -215,7 +225,7 @@ PollingQueue::TaskData PollingQueue::getTask(std::unique_lock<std::mutex> & lock
             continue;
         }
 
-        if (timer_signal && event.data.ptr == &*timer_signal)
+        if (event.data.ptr == &*timer_signal)
         {
             timer_signal->drain();
             updateTimer();
@@ -230,8 +240,7 @@ PollingQueue::TaskData PollingQueue::getTask(std::unique_lock<std::mutex> & lock
         auto res = it->second;
         tasks.erase(it);
         deadlines.cancel(key);
-        if (epoll)
-            epoll->remove(res.fd);
+        epoll->remove(res.fd);
 
         return res;
     }
