@@ -1,6 +1,6 @@
 --- a refresh in a snapshot per block
 10	1000	0
-1
+0
 1000	499500
 --- an incremental refresh in one snapshot, with its cursor
 1000	1000	1

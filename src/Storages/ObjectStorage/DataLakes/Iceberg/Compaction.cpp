@@ -804,7 +804,6 @@ static bool writeConsolidatedManifestFile(
     // Manifest-only rewrite: use a snapshot type that carries all total-* counters forward unchanged, since passing deltas would inflate the totals.
     auto new_snapshot = metadata_generator.generateManifestOnlySnapshot(
         generator,
-        generated_metadata_info.path,
         current_snapshot_id);
 
     /// One manifest file per (partition spec, partition value) group.
@@ -1062,8 +1061,8 @@ static bool writeMetadataFiles(
 
         auto new_snapshot = metadata_generator.generateNextMetadata(
             plan.generator,
-            generated_metadata_info.path,
-            parent_id,
+            /// `getHistory` reports a missing parent as 0.
+            parent_id != 0 ? parent_id : -1,
             live.data_files - parent.data_files,
             live.records - parent.records,
             live.files_size - parent.files_size,
@@ -1392,6 +1391,7 @@ void compactIcebergManifests(
             context_,
             log,
             persistent_table_components.table_uuid));
+        MetadataGenerator(metadata_object, context_->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).addPreviousMetadataFile(persistent_table_components.path_resolver.reverseResolve(metadata_file_path));
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
         const Int32 format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);

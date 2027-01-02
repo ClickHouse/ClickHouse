@@ -171,10 +171,16 @@ public:
 
     [[nodiscard]] IcebergPathFromMetadata reverseResolve(const String & storage_path) const
     {
-        if (storage_path.size() > table_root.size()
-            && storage_path.starts_with(table_root))
-            return IcebergPathFromMetadata::deserialize(table_location + storage_path.substr(table_root.size()));
-        return IcebergPathFromMetadata::deserialize(table_location + storage_path);
+        std::string_view relative = storage_path;
+        if (table_root.empty() ? !relative.starts_with('/') : relative.starts_with(table_root + "/"))
+            relative.remove_prefix(table_root.size());
+        /// A filesystem lists the table's `metadata` directory in absolute or normal form, whatever the spelling of `table_root`.
+        else if (auto metadata_dir_pos = relative.rfind("/metadata/"); metadata_dir_pos != std::string_view::npos)
+            relative.remove_prefix(metadata_dir_pos);
+        /// An empty `table_root` (a table at a bucket root) leaves no separator in front of `relative`.
+        if (!table_location.empty() && !relative.starts_with('/'))
+            return IcebergPathFromMetadata::deserialize(fmt::format("{}/{}", table_location, relative));
+        return IcebergPathFromMetadata::deserialize(fmt::format("{}{}", table_location, relative));
     }
 
     /// Convert a metadata path to a catalog-compatible path.
