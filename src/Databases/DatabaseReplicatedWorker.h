@@ -11,6 +11,7 @@ namespace DB
 {
 
 class DatabaseReplicated;
+class QueryStatus;
 
 /// It's similar to DDLWorker, but has the following differences:
 /// 1. DDL queue in ZooKeeper is not shared between multiple clusters and databases,
@@ -36,7 +37,7 @@ public:
     void shutdown() override;
 
     /// Returns false on timeout or if the worker is stopped before or during the wait.
-    bool waitForReplicaToProcessAllEntries(UInt64 timeout_ms);
+    bool waitForReplicaToProcessAllEntries(UInt64 timeout_ms, QueryStatus * query_status);
 
     /// The worker was shut down. A stopped worker is never restarted, the database replaces it with a new one.
     bool isStopped() const { return stop_flag; }
