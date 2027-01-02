@@ -302,7 +302,8 @@ public:
         if (next_index >= packs.size())
             return nullptr;
 
-        const size_t pack_index = next_index++;
+        const size_t pack_index = next_index;
+        ++next_index;
         auto & pack = packs[pack_index];
         auto object_info = std::make_shared<LanceDatasetObjectInfo>(
             makeLanceTaskPath(dataset_path, snapshot.version, pack_index, pack.fragment_ids),

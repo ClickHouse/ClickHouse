@@ -195,7 +195,8 @@ public:
             return std::nullopt;
         }
 
-        auto result = std::move(batches[next_batch++]);
+        auto result = std::move(batches[next_batch]);
+        ++next_batch;
         ++producer_stats.queue_pop_batches;
         if (initial_call && shared_state->expected_initial_consumers != 0)
         {
@@ -492,7 +493,9 @@ public:
     std::optional<Lance::Scan::Batch> nextBatch() override
     {
         std::unique_lock lock(mutex);
-        if (calls++ == 0)
+        const bool is_first_call = calls == 0;
+        ++calls;
+        if (is_first_call)
         {
             failing_consumer_entered = true;
             condition.notify_all();
