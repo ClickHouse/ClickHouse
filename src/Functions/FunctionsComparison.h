@@ -2421,10 +2421,20 @@ public:
                     return res_with_constant;
 
                 DataTypePtr common_type = getLeastSupertype(DataTypes{left_type, right_type});
-                ColumnPtr c0_converted = castColumn(col_with_type_and_name_left, common_type);
-                ColumnPtr c1_converted = castColumn(col_with_type_and_name_right, common_type);
+
+                /// A `Date32` can be later than the greatest `DateTime64` of a high scale (2262-04-11 for scale 9), and the conversion
+                /// to it saturates, so a later date would compare equal to that value. Convert a `Date32` to whole seconds instead, which
+                /// always fit, and let the comparison of decimals with different scales handle the rest.
+                const auto * common_date_time64 = typeid_cast<const DataTypeDateTime64 *>(common_type.get());
+                auto convert = [&](const ColumnWithTypeAndName & argument, const char * column_name) -> ColumnWithTypeAndName
+                {
+                    DataTypePtr type = common_type;
+                    if (common_date_time64 && WhichDataType(argument.type).isDate32())
+                        type = make_intrusive<DataTypeDateTime64>(0, *common_date_time64);
+                    return {castColumn(argument, type), type, column_name};
+                };
                 return executeDecimal<Op, Name>(
-                    {c0_converted, common_type, "left"}, {c1_converted, common_type, "right"}, params.check_decimal_overflow);
+                    convert(col_with_type_and_name_left, "left"), convert(col_with_type_and_name_right, "right"), params.check_decimal_overflow);
             }
 
             /// Check does another data type is comparable to Decimal, includes Int and Float.
