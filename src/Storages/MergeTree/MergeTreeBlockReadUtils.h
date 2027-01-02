@@ -97,7 +97,7 @@ struct MergeTreeBlockSizePredictor
         /// and an attempt to convert this value back to size_t will result in undefined behavior.
         /// ATST, if `bytes_quota` is close to `SIZE_MAX`, we can safely ignore it and assume that no limit was set.
         if (static_cast<double>(bytes_quota) >= static_cast<double>(std::numeric_limits<size_t>::max()))
-            return 0;
+            return std::numeric_limits<size_t>::max();
 
         double max_size_per_row
             = std::max<double>({max_size_per_row_fixed, static_cast<double>(static_cast<UInt64>(1)), max_size_per_row_dynamic});
@@ -121,6 +121,26 @@ struct MergeTreeBlockSizePredictor
         filtered_rows_ratio = current_ration < filtered_rows_ratio
             ? current_ration
             : alpha * filtered_rows_ratio + (1.0 - alpha) * current_ration;
+    }
+
+    /// Predicts what number of rows, as read before they are filtered, takes `bytes_quota`. 0 while nothing was read.
+    [[nodiscard]] size_t estimateNumRowsBeforeFilter(size_t bytes_quota) const
+    {
+        if (read_bytes_per_row <= 0 || static_cast<double>(bytes_quota) >= static_cast<double>(std::numeric_limits<size_t>::max()))
+            return 0;
+        return static_cast<size_t>(
+            static_cast<double>(bytes_quota) / std::max(1.0, read_bytes_per_row + subcolumns_bytes_per_row_global));
+    }
+
+    void updateReadBytesPerRow(size_t rows_was_read, size_t bytes_was_read, double decay = calculateDecay())
+    {
+        if (rows_was_read == 0)
+            return;
+        double alpha = std::pow(1. - decay, rows_was_read);
+        double current = static_cast<double>(bytes_was_read) / static_cast<double>(rows_was_read);
+        read_bytes_per_row = current > read_bytes_per_row
+            ? current
+            : alpha * read_bytes_per_row + (1.0 - alpha) * current;
     }
 
     /// Aggressiveness of bytes_per_row updates. See update() implementation.
@@ -148,6 +168,8 @@ protected:
 
     std::vector<ColumnInfo> dynamic_columns_infos;
     size_t fixed_columns_bytes_per_row = 0;
+    /// Reading a subcolumn may deserialize more than it returns (the whole `Map` for a key), which `read_bytes_per_row` misses.
+    double subcolumns_bytes_per_row_global = 0;
 
     double max_size_per_row_fixed = 0;
     double max_size_per_row_dynamic = 0;
@@ -175,6 +197,10 @@ public:
     double bytes_per_row_global = 0;
 
     double filtered_rows_ratio = 0;
+
+    /// Bytes per row of the columns as they are read, before the rows are filtered.
+    double read_bytes_per_row = 0;
+    bool long_filtered_tail_in_last_read = false;
 };
 
 }

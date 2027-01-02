@@ -729,6 +729,9 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
         ? countZeroTailsFromSparse(*filter.getSparseIndices(), zero_tails, can_read_incomplete_granules_)
         : countZeroTails(filter.getData(), zero_tails, can_read_incomplete_granules_);
 
+    for (size_t i = 0; i < zero_tails.size(); ++i)
+        has_long_filtered_tail |= 2 * zero_tails[i] > rows_per_granule[i];
+
     LOG_TEST(log, "ReadResult::optimize() before: {}", dumpInfo());
 
     SCOPE_EXIT(

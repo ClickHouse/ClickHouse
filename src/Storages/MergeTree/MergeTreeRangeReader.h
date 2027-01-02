@@ -337,6 +337,8 @@ public:
         size_t numReadRows() const { return num_read_rows; }
         /// The number of bytes read from disk.
         size_t numBytesRead() const { return num_bytes_read; }
+        /// Whether more than half of the rows of some granule, all at its end, were filtered out.
+        bool hasLongFilteredTail() const { return has_long_filtered_tail; }
 
         /// Compute mark ranges for granules where all rows were filtered out by PREWHERE.
         /// Provides fine-grained QueryConditionCache updates: captures individual filtered-out
@@ -514,6 +516,7 @@ public:
         bool debug_can_read_incomplete_granules = false;
         /// The number of rows was removed from last granule after clear or optimize.
         size_t num_rows_to_skip_in_last_granule = 0;
+        bool has_long_filtered_tail = false;
         /// Without any filtration.
         size_t num_bytes_read = 0;
         /// Min part offset if _part_offset column is filled.
