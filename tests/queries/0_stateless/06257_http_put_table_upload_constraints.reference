@@ -1,0 +1,12 @@
+-- default_format CONST: PUT, POST
+200
+200
+-- implicit_table_at_top_level CONST: PUT, POST
+200
+200
+-- the constraint still refuses default_format in the URL
+400 452
+51
+52
+53
+54

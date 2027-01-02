@@ -1,0 +1,80 @@
+-- readonly = 1 and readonly = 2 in the user's settings refuse the upload
+500 164
+500 164
+-- allow_ddl = 0 does not refuse it
+200
+1
+-- readonly = 2 uploads to a temporary table of its session
+200
+200
+1
+-- column grants, async_insert = 0
+-- the upload inserts all insertable columns: INSERT(a) is not enough
+403 497
+403 497
+403 497
+403 497
+-- MATERIALIZED, EPHEMERAL and ALIAS columns are not inserted
+200
+200
+200
+-- grants on all columns are enough
+200
+-- POST: with and without a column list
+200
+403 497
+1	0	1	1	1	1
+-- column grants, async_insert = 1
+-- the upload inserts all insertable columns: INSERT(a) is not enough
+403 497
+403 497
+403 497
+403 497
+-- MATERIALIZED, EPHEMERAL and ALIAS columns are not inserted
+200
+200
+200
+-- grants on all columns are enough
+200
+-- POST: with and without a column list
+200
+403 497
+1	0	1	1	1	1
+-- roles: no default role, then role=, then no role again
+403 497
+200
+403 497
+-- default role, then role= replaces it
+200
+403 497
+-- a role that is not granted
+403 512
+-- SET ROLE in a session applies to an upload in that session
+200
+200
+-- another user does not get that session
+400 372
+403 497
+200
+3
+5
+8
+11
+-- authentication: headers or URL parameters, not both
+200
+200
+403 516
+-- a wrong password fails the same way whether the table and the database exist or not
+403 516
+403 516
+403 516
+2
+-- unknown database: PUT names no similar database, POST names it only to a user who can see it
+404 81
+false
+404 81
+false
+404 81
+true
+404 81
+false
