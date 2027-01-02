@@ -646,7 +646,18 @@ void BackupEntriesCollector::gatherTablesMetadata()
     /// partition-related constraints.
     for (auto & [qualified_name, res_table_info] : table_infos)
     {
-        res_table_info.should_backup_data = shouldBackupTableData(qualified_name, res_table_info.storage, res_table_info.create_table_query, rmv_replace_target_ids);
+        res_table_info.should_backup_data = shouldBackupTableData(qualified_name, rmv_replace_target_ids);
+
+        /// A structure_only backup has no data entries at all.
+        res_table_info.data_left_out = !res_table_info.should_backup_data && !backup_settings.structure_only;
+
+        /// This is not `data_left_out`: the restored table finds its data on the storage.
+        if (res_table_info.should_backup_data
+            && BackupUtils::isDataOnBackupMetadataOnlyStoragePolicy(res_table_info.storage, res_table_info.create_table_query, context))
+        {
+            LOG_INFO(log, "Skipping table data for {} (on a storage policy marked backup_metadata_only)", qualified_name.getFullName());
+            res_table_info.should_backup_data = false;
+        }
 
         const auto & database_info = database_infos.at(qualified_name.database);
 
@@ -920,7 +931,11 @@ void BackupEntriesCollector::makeBackupEntriesForTablesData()
     for (const auto & it : table_infos)
     {
         if (!it.second.should_backup_data)
+        {
+            if (it.second.data_left_out)
+                addBackupEntry(backupNoDataMarkerPath(it.second.data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
             continue;
+        }
         runner.enqueueAndKeepTrack([&]()
         {
             makeBackupEntriesForTableData(it.first);
@@ -965,8 +980,6 @@ void BackupEntriesCollector::makeBackupEntriesForTableData(const QualifiedTableN
 
 bool BackupEntriesCollector::shouldBackupTableData(
     const QualifiedTableName & table_name,
-    const StoragePtr & storage,
-    const ASTPtr & create_table_query,
     const std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> & rmv_replace_target_ids) const
 {
     /// The "data" of `system.named_collections` is the collections' definitions, which objects
@@ -986,12 +999,6 @@ bool BackupEntriesCollector::shouldBackupTableData(
     if (isTableDataExcluded(table_name))
     {
         LOG_TRACE(log, "Skipping table data for {} (excluded via EXCEPT DATA FROM TABLE)", table_name.getFullName());
-        return false;
-    }
-
-    if (BackupUtils::isDataOnBackupMetadataOnlyStoragePolicy(storage, create_table_query, context))
-    {
-        LOG_INFO(log, "Skipping table data for {} (on a storage policy marked backup_metadata_only)", table_name.getFullName());
         return false;
     }
 

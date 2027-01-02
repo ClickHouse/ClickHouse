@@ -115,8 +115,6 @@ private:
     void makeBackupEntriesForTableData(const QualifiedTableName & table_name);
     [[nodiscard]] bool shouldBackupTableData(
         const QualifiedTableName & table_name,
-        const StoragePtr & storage,
-        const ASTPtr & create_table_query,
         const std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> & rmv_replace_target_ids) const;
 
     void addBackupEntryUnlocked(const String & file_name, BackupEntryPtr backup_entry);
@@ -249,6 +247,7 @@ private:
         std::optional<String> replicated_table_zk_path;
         std::optional<ASTs> partitions;
         bool should_backup_data = true;
+        bool data_left_out = false;
     };
 
     String current_stage;

@@ -1023,6 +1023,10 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
     if (!hasInnerTables())
         return;
 
+    /// The marker is for the whole table, the inner tables would not find it by their own paths.
+    if (restorer.getBackup()->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
+        return;
+
     for (auto target_kind : getTargetKinds())
     {
         /// We restore the target table's data only if it's inner.

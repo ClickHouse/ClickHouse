@@ -35,4 +35,8 @@ String backupPathBaseName(std::string_view path);
 /// A path with no `/` at all has no parent and gives the empty string.
 String backupPathParent(std::string_view path);
 
+/// The empty entry that a backup has for a table whose data it leaves out. It is next to the data folder of the table,
+/// not in it: engines and older servers take any file in that folder for data.
+String backupNoDataMarkerPath(std::string_view data_path_in_backup);
+
 }
