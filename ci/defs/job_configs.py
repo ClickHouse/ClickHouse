@@ -525,7 +525,7 @@ class JobConfigs:
         name=JobNames.AVRO_RUST_TESTS,
         runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         command="python3 ./ci/jobs/avro_rust_tests.py",
-        run_in_docker="clickhouse/fasttest+--network=host",
+        run_in_docker=f"clickhouse/fasttest{HOST_NETWORK}",
         digest_config=avro_rust_tests_digest_config,
         timeout=3600,
         needs_submodules=True,
