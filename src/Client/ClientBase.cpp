@@ -1552,7 +1552,7 @@ try
                     compression_level_node.value.tryGet<UInt64>(compression_level);
                 }
 
-                auto flags = O_WRONLY | O_EXCL;
+                auto flags = O_WRONLY;
 
                 auto file_exists = fs::exists(pathFromString(out_file));
                 if (file_exists && query_with_output->isOutfileAppend())
@@ -1560,7 +1560,7 @@ try
                 else if (file_exists && query_with_output->isOutfileTruncate())
                     flags |= O_TRUNC;
                 else
-                    flags |= O_CREAT;
+                    flags |= O_CREAT | O_EXCL;
 
                 chassert(out_file_buf.get() == nullptr);
 
