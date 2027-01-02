@@ -18,6 +18,7 @@ namespace DB
 struct HypotheticalProjection;
 
 struct ProjectionDescription;
+class ColumnsDescription;
 class MergeTreeDataSelectExecutor;
 
 }
@@ -130,6 +131,11 @@ void recordHypotheticalOutcome(
 /// Returns the number of parts removed.
 size_t filterPartsByProjection(
     ReadFromMergeTree::AnalysisResult & reading_select_result, const UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> & valid_parts);
+
+/// Whether the filter reads a virtual column, such as `_part_offset`, that has another value in a part of the projection than in
+/// the parent part. The arguments of `indexHint` count too: the query does not read them, but the index analysis evaluates them.
+bool filterReadsVirtualColumnOfProjectionPart(
+    const ActionsDAG::Node * filter_node, const ProjectionDescription & projection, const ColumnsDescription & table_columns);
 
 /// This function fills ProjectionCandidate structure for specified projection.
 /// It returns false if for some reason we cannot read from projection.

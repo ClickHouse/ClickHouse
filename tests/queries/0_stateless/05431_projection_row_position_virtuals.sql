@@ -10,7 +10,8 @@ CREATE TABLE t_proj_offset
 (
     key UInt64,
     val UInt64,
-    PROJECTION p_val (SELECT key, val ORDER BY val) WITH SETTINGS (index_granularity = 1)
+    PROJECTION p_val (SELECT key, val ORDER BY val) WITH SETTINGS (index_granularity = 1),
+    PROJECTION p_sum (SELECT val, sum(key) GROUP BY val) WITH SETTINGS (index_granularity = 1)
 )
 ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760;
@@ -22,6 +23,10 @@ SELECT _part_offset FROM t_proj_offset WHERE key = 3 SETTINGS force_optimize_pro
 SELECT _part_granule_offset FROM t_proj_offset WHERE key = 3 SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 -- the projection's part filtering must not prune by its own offsets either (a key set, so the exclusion search is used)
 SELECT key FROM t_proj_offset WHERE val IN (997, 950) AND _part_offset = 3 SETTINGS optimize_use_projection_filtering = 1;
+-- the same for an offset in `indexHint`, which the query does not read: in a normal projection, the part filtering and an aggregate projection
+SELECT key FROM t_proj_offset WHERE val = 997 AND indexHint(_part_offset < 50) SETTINGS prefer_optimize_projection = 1;
+SELECT arraySort(groupArray(_part_offset)) FROM t_proj_offset WHERE val IN (997, 950) AND indexHint(_part_offset < 10) SETTINGS optimize_use_projection_filtering = 1;
+SELECT val, sum(key) FROM t_proj_offset WHERE val = 997 AND indexHint(_part_offset < 50) GROUP BY val SETTINGS prefer_optimize_projection = 1;
 
 -- after a merge the projection wins on marks without any setting
 DROP TABLE IF EXISTS t_proj_offset_merged;
@@ -50,6 +55,7 @@ ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760;
 INSERT INTO t_proj_offset_stored SELECT number, 1000 - number FROM numbers(64);
 SELECT _part_offset FROM t_proj_offset_stored WHERE val = 997 SETTINGS force_optimize_projection = 1;
+SELECT key FROM t_proj_offset_stored WHERE val = 997 AND indexHint(_part_offset < 50) SETTINGS prefer_optimize_projection = 1;
 
 -- a table column hides the virtual column of the same name, also in a projection that does not store it
 SET allow_reserved_column_names = 1;
@@ -68,6 +74,7 @@ INSERT INTO t_proj_reserved VALUES (1, 20, 100, 0.5, 'x'), (2, 10, 200, 1.5, 'y'
 SELECT _part_offset FROM t_proj_reserved WHERE val = 20 SETTINGS prefer_optimize_projection = 1;
 SELECT _distance FROM t_proj_reserved WHERE val = 20 SETTINGS prefer_optimize_projection = 1;
 SELECT key FROM t_proj_reserved WHERE val = 20 AND _part = 'x' SETTINGS optimize_use_projection_filtering = 1;
+SELECT key FROM t_proj_reserved WHERE val = 20 AND indexHint(_part = 'x') SETTINGS prefer_optimize_projection = 1;
 
 -- the row selection of a lightweight update reads `_block_number`, `_block_offset` (and `_part_offset` for v1 patches)
 DROP TABLE IF EXISTS t_proj_lwu_v1;
