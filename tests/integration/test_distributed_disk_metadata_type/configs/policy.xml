@@ -1,0 +1,13 @@
+<clickhouse>
+    <storage_configuration>
+        <policies>
+            <changing>
+                <volumes>
+                    <main>
+                        <disk>disk_s3</disk>
+                    </main>
+                </volumes>
+            </changing>
+        </policies>
+    </storage_configuration>
+</clickhouse>

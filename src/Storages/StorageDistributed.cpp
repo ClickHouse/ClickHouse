@@ -136,6 +136,7 @@
 #include <IO/Operators.h>
 #include <IO/ConnectionTimeouts.h>
 
+#include <base/EnumReflection.h>
 #include <base/range.h>
 
 #include <memory>
@@ -632,6 +633,14 @@ VirtualColumnsDescription StorageDistributed::createVirtuals()
     return desc;
 }
 
+/// The files of background INSERTs are written with `std::filesystem` under `IDisk::getPath`, which is a directory of the
+/// local filesystem only if the disk keeps its metadata there. Otherwise it can be a key prefix in the object storage.
+static bool keepsMetadataOnLocalDisk(const DiskPtr & disk)
+{
+    const auto metadata_type = disk->getDataSourceDescription().metadata_type;
+    return metadata_type == MetadataStorageType::None || metadata_type == MetadataStorageType::Local;
+}
+
 StorageDistributed::StorageDistributed(
     const StorageID & id_,
     const ColumnsDescription & columns_,
@@ -740,6 +749,20 @@ StorageDistributed::StorageDistributed(
         if (storage_policy->getVolumes().size() > 1)
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
+
+        /// Not for a `RESTORE`, so that a backup of a table on such a disk stays restorable.
+        if (is_fresh_definition && mode != LoadingStrictnessLevel::RESTORE)
+        {
+            for (const DiskPtr & disk : data_volume->getDisks())
+            {
+                if (!keepsMetadataOnLocalDisk(disk))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Disk '{}' of storage policy '{}' does not keep its metadata on a local disk (its metadata type is {}), "
+                        "so a Distributed table cannot store the files of background INSERTs on it. "
+                        "Use a storage policy with local disks or with disks that have `metadata_type = local`",
+                        disk->getName(), storage_policy->getName(), disk->getDataSourceDescription().metadata_type);
+            }
+        }
     }
 
     /// Sanity check. Skip check for a stored definition to allow the server to start.
@@ -2168,6 +2191,12 @@ void StorageDistributed::renameUnrecognizedDirectoryQueue(const DiskPtr & disk, 
 void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 {
     const std::string path(disk->getPath() + relative_data_path);
+    if (!keepsMetadataOnLocalDisk(disk))
+        LOG_WARNING(log, "Disk '{}' does not keep its metadata on a local disk (its metadata type is {}). "
+                         "The files of background INSERTs are written to '{}' on the local filesystem and can be lost. "
+                         "Create the table again with another storage policy",
+                         disk->getName(), disk->getDataSourceDescription().metadata_type, path);
+
     fs::create_directories(path);
 
     /// Taken before anything below removes or renames an entry of `path`, which would let the
@@ -2940,7 +2969,7 @@ The `Remote` and `RemoteSecure` table engines are the persistent, configuration-
 | `database`                | The name of a remote database                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `table`                   | The name of a remote table                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `sharding_key` (Optional) | The sharding key. <br/> Specifying the `sharding_key` is necessary for the following: <ul><li>For `INSERTs` into a distributed table (as the table engine needs the `sharding_key` to determine how to split the data). However, if `insert_distributed_one_random_shard` setting is enabled, then `INSERTs` do not need the sharding key.</li><li>For use with `optimize_skip_unused_shards` as the `sharding_key` is necessary to determine what shards should be queried</li></ul> |
-| `policy_name` (Optional)  | The policy name, it will be used to store temporary files for background send                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `policy_name` (Optional)  | The policy name, it will be used to store temporary files for background send. Only the first volume of the policy is used. Its disks must keep their metadata on a local disk (`metadata_type` in `system.disks` is `None` or `Local`). Since version 27.1, creating a table with another disk fails.                                                                                                                                                                                |
 
 **See Also**
 
