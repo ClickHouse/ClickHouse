@@ -2,6 +2,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/CorrelatedColumnsStack.h>
 #include <Analyzer/Passes/DistanceTransposedPartialReadsPass.h>
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
@@ -46,13 +47,13 @@ public:
         if (const auto * query_node = node->as<QueryNode>())
         {
             group_by_keys_stack.push_back(getGroupByKeys(*query_node));
-            correlated_columns_stack.push_back(query_node->getCorrelatedColumns().getNodes());
+            correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
         }
 
         if (const auto * union_node = node->as<UnionNode>())
         {
-            correlated_columns_stack.push_back(union_node->getCorrelatedColumns().getNodes());
+            correlated_columns.enter(union_node->getCorrelatedColumns());
             return;
         }
 
@@ -88,11 +89,8 @@ public:
             || precision_node->getValue().getType() != Field::Types::UInt64)
             return;
 
-        /// A `GROUP BY` key after aggregation and an outer column in a correlated subquery are read whole, not as subcolumns.
+        /// A `GROUP BY` key after aggregation is read whole, not as subcolumns.
         if (isGroupByKeyAfterAggregation(function_arguments_nodes[0], group_by_keys_stack.back()))
-            return;
-
-        if (isCorrelatedColumn(*qbit_node))
             return;
 
         /// A Variant or Dynamic reference vector carries per-row type and null semantics: the distance function is
@@ -133,6 +131,10 @@ public:
         auto column_source = qbit_node->getColumnSource();
         auto * table_node = column_source->as<TableNode>();
         if (!table_node)
+            return;
+
+        /// A column of an outer query read by a correlated subquery is passed to it whole, see `CorrelatedColumnsStack`.
+        if (correlated_columns.contains(makeColumnInSource(column_source, qbit_node->getColumnName())))
             return;
 
         const auto & storage = table_node->getStorage();
@@ -315,11 +317,11 @@ public:
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
         {
             group_by_keys_stack.pop_back();
-            correlated_columns_stack.pop_back();
+            correlated_columns.leave();
         }
         else if (node->getNodeType() == QueryTreeNodeType::UNION)
         {
-            correlated_columns_stack.pop_back();
+            correlated_columns.leave();
         }
     }
 
@@ -327,23 +329,7 @@ private:
     /// The `GROUP BY` keys of each enclosing query; the first entry is for an expression outside of any query.
     std::vector<QueryTreeNodes> group_by_keys_stack{1};
 
-    std::vector<QueryTreeNodes> correlated_columns_stack;
-
-    [[nodiscard]] bool isCorrelatedColumn(const ColumnNode & column_node) const
-    {
-        const auto column_source = column_node.getColumnSourceOrNull();
-        for (const auto & correlated_columns : correlated_columns_stack)
-        {
-            for (const auto & correlated_column : correlated_columns)
-            {
-                const auto * correlated_column_node = correlated_column->as<ColumnNode>();
-                if (correlated_column_node && correlated_column_node->getColumnName() == column_node.getColumnName()
-                    && correlated_column_node->getColumnSourceOrNull() == column_source)
-                    return true;
-            }
-        }
-        return false;
-    }
+    CorrelatedColumnsStack correlated_columns;
 };
 
 }
