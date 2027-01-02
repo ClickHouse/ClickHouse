@@ -2108,8 +2108,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// sits in a statically unreachable branch of `if`.
                 if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                     throw;
-                /// An argument that is too deep for the stack is not invalid. Besides, the aliases that were being resolved
-                /// stay marked as such, and the next use of one would read a column of the same name.
+                /// The aliases that were being resolved stay marked as such, and the next use of one would read a column of the same name.
                 if (e.code() == ErrorCodes::TOO_DEEP_RECURSION)
                     throw;
                 apply_constant_if_optimization = true;
@@ -2249,7 +2248,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         /// must not be swallowed by dead-branch folding.
                         if (e.code() == ErrorCodes::SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED)
                             throw;
-                        /// See the `if` special case above.
                         if (e.code() == ErrorCodes::TOO_DEEP_RECURSION)
                             throw;
                         apply_constant_multi_if_optimization = true;
