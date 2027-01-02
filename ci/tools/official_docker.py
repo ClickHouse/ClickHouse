@@ -76,11 +76,10 @@ def parse_args() -> argparse.Namespace:
         help="if set, the directory `docker/official` will be staged and committed "
         "after generating",
     )
-    dockerfile_glob = "Dockerfile.*"
     global_args.add_argument(
         "--dockerfile-glob",
-        default=dockerfile_glob,
-        help="a glob to collect Dockerfiles in the server of keeper directory",
+        default="Dockerfile",
+        help="Dockerfiles to process, by default the release's Dockerfile symlink",
     )
     subparsers = parser.add_subparsers(
         title="commands", dest="command", required=True, help="the command to run"
@@ -170,6 +169,14 @@ def create_versions_dirs(
     return dirs
 
 
+def dockerfiles(directory: Path, pattern: str) -> List[Path]:
+    # Follow the release's default image (`Dockerfile.ubuntu` before 26.12,
+    # `Dockerfile.scratch` since then). The LDF needs the actual file name.
+    if pattern == "Dockerfile":
+        return [(directory / pattern).resolve(strict=True)]
+    return sorted({df.resolve(strict=True) for df in directory.glob(pattern)})
+
+
 def generate_docker_directories(
     version_dirs: Dict[ClickHouseVersion, Path],
     docker_branch: str,
@@ -180,6 +187,7 @@ def generate_docker_directories(
     arg_version = "ARG VERSION="
     start_filter = "#docker-official-library:off"
     stop_filter = "#docker-official-library:on"
+    package_install = "# Fall back to installation from the ClickHouse repository."
     for version, directory in version_dirs.items():
         branch = docker_branch or version.describe
         docker_source = f"{branch}:docker/{image_type}"
@@ -192,7 +200,7 @@ def generate_docker_directories(
         git_runner(
             f"git archive {docker_source} | tar --exclude='README*' -x -C {directory}"
         )
-        for df in directory.glob(dockerfile_glob):
+        for df in dockerfiles(directory, dockerfile_glob):
             original_content = df.read_text().splitlines()
             content = []
             filtering = False
@@ -215,6 +223,10 @@ def generate_docker_directories(
                 if line == stop_filter:
                     filtering = False
                     continue
+                # In the original 26.12 tags the end marker comes too late.
+                # Resume at the package install so the builder has ClickHouse.
+                if df.name == "Dockerfile.scratch" and line == package_install:
+                    filtering = False
                 if not filtering:
                     content.append(line)
 
@@ -335,33 +347,35 @@ def ldf_header(directory: Path) -> List[str]:
     ]
 
 
-def ldf_tags(version: ClickHouseVersion, distro: str, tag_attrs: TagAttrs) -> str:
-    """returns the string 'Tags: coma, separated, tags'"""
-    tags = []
-    # without_distro shows that it's the default tags set, without `-jammy` suffix
-    without_distro = distro in UBUNTU_NAMES.values()
+def ldf_tags(
+    version: ClickHouseVersion, distro: str, tag_attrs: TagAttrs, is_default: bool
+) -> str:
+    """Only the release's default image gets the unsuffixed tags."""
+    tags: List[str] = []
+
+    def add_tag(tag: str) -> None:
+        alias = distro if tag == "latest" else f"{tag}-{distro}"
+        if not is_default:
+            tags.append(alias)
+        elif distro == "scratch":
+            # The official-images runner tests the first tag and selects the
+            # tests for single-binary images by its `scratch` suffix.
+            tags.extend((alias, tag))
+        else:
+            tags.extend((tag, alias))
+
     if version == tag_attrs.latest:
-        if without_distro:
-            tags.append("latest")
-        tags.append(distro)
+        add_tag("latest")
 
     # The current version gets the `lts` tag when it's the first met version.is_lts
     with_lts = tag_attrs.lts in (None, version) and version.is_lts
     if with_lts:
         tag_attrs.lts = version
-        if without_distro:
-            tags.append("lts")
-        tags.append(f"lts-{distro}")
+        add_tag("lts")
 
-    # Add all normal tags
-    for tag in (
-        f"{version.major}.{version.minor}",
-        f"{version.major}.{version.minor}.{version.patch}",
-        f"{version.major}.{version.minor}.{version.patch}.{version.tweak}",
-    ):
-        if without_distro:
-            tags.append(tag)
-        tags.append(f"{tag}-{distro}")
+    add_tag(f"{version.major}.{version.minor}")
+    add_tag(f"{version.major}.{version.minor}.{version.patch}")
+    add_tag(version.string)
 
     return f"Tags: {', '.join(tags)}"
 
@@ -388,7 +402,8 @@ def generate_ldf(args: argparse.Namespace) -> None:
     # We iterate from the most recent to the oldest version
     for version in reversed(versions):
         tag_dir = directory / str(version)
-        for file in tag_dir.glob(args.dockerfile_glob):
+        default = (tag_dir / "Dockerfile").resolve(strict=True)
+        for file in dockerfiles(tag_dir, args.dockerfile_glob):
             lines.append("")
             distro = file.suffix[1:]
             if distro == "ubuntu":
@@ -399,7 +414,7 @@ def generate_ldf(args: argparse.Namespace) -> None:
                             ubuntu_version = l.split(":")[-1].strip()
                             distro = UBUNTU_NAMES[ubuntu_version]
                             break
-            lines.append(ldf_tags(version, distro, tag_attrs))
+            lines.append(ldf_tags(version, distro, tag_attrs, file == default))
             lines.append("Architectures: amd64, arm64v8")
             lines.append(f"Directory: {tag_dir.relative_to(dir_git_root)}")
             lines.append(f"File: {file.name}")

@@ -23,14 +23,22 @@ rejections() {
     $CLICKHOUSE_CLIENT --query "SELECT sum(value) FROM system.events WHERE event = 'ReplicatedQueueScheduleRejections'"
 }
 
-# "num_tries last_attempt_time entry_count" of the single queue entry under test. The timestamp is
-# printed as a Unix time so that all three fields are space-free and word splitting is safe.
+# "num_tries last_attempt_time entry_count is_currently_executing" of the single queue entry under test.
+# The timestamp is printed as a Unix time so that all fields are space-free and word splitting is safe.
+# An attempt is counted when the entry is selected and uncounted only after the executor has refused it,
+# so a sample is valid only while the entry is not being executed.
 queue_state() {
-    $CLICKHOUSE_CLIENT --query "
-        SELECT max(num_tries), toUnixTimestamp(max(last_attempt_time)), count()
-        FROM system.replication_queue
-        WHERE database = currentDatabase() AND table = 'rq_reject'
-          AND type = 'ALTER_METADATA'"
+    local state
+    for _ in {1..100}; do
+        state=$($CLICKHOUSE_CLIENT --query "
+            SELECT max(num_tries), toUnixTimestamp(max(last_attempt_time)), count(), max(is_currently_executing)
+            FROM system.replication_queue
+            WHERE database = currentDatabase() AND table = 'rq_reject'
+              AND type = 'ALTER_METADATA'")
+        [[ "$state" == *$'\t'0 ]] && break
+        sleep 0.1
+    done
+    echo "$state"
 }
 
 # 75 s, against ~13 s actually needed: the refusals are paced by the background assignee's own
@@ -106,7 +114,7 @@ e1=$(rejections)
 # At least 10 further refusals, and by construction not a single real attempt, in this window.
 wait_for_rejections "$(( e1 + 10 ))"
 
-read -r n2 t2 cnt2 <<< "$(queue_state)"
+read -r n2 t2 cnt2 _ <<< "$(queue_state)"
 
 if [[ "$cnt2" == "1" && "$n1" -ge "$n0" && "$t1" -ge "$t0" && "$n2" == "$n1" && "$t2" == "$t1" ]]; then
     echo "num_tries_stable_under_rejection"

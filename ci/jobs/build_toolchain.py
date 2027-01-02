@@ -151,7 +151,7 @@ BOLT_OPTIMIZE_FLAGS = (
 
 # LLVM projects for the final toolchain (note: "all" doesn't work with cmake).
 # `bolt` is needed by the BOLT stage of this job and by the ClickHouse BOLT builds.
-STAGE2_LLVM_PROJECTS = "clang;lld;bolt"
+STAGE2_LLVM_PROJECTS = "clang;clang-tools-extra;lld;bolt"
 
 # Backends of the final toolchain: the architectures ClickHouse is built for
 # (Linux, FreeBSD and Darwin targets). Emscripten ships its own LLVM for wasm.
@@ -161,8 +161,8 @@ STAGE2_LLVM_TARGETS = "X86;AArch64;PowerPC;SystemZ;RISCV;LoongArch"
 # Everything that CI invokes from the toolchain must be listed here: ClickHouse's CMake
 # looks up `ld.lld`, `llvm-ar` and the other binutils in the compiler's directory first, and
 # `/usr/local/bin` precedes the distro LLVM on `PATH`, so `llvm-profdata`, `llvm-cov` and
-# `llvm-bolt` must match the compiler's profile formats. `clang-tidy` comes from the distro
-# package: `cmake/clang_tidy.cmake` prefers the versioned name.
+# `llvm-bolt` must match the compiler's profile formats. `clang-tidy` is added on aarch64,
+# the only architecture where CI runs it.
 STAGE2_DISTRIBUTION_COMPONENTS = [
     "clang",
     "clang-resource-headers",
@@ -437,6 +437,7 @@ def main():
         stages.insert(0, stage)
 
     arch = get_arch()
+    with_clang_tidy = arch == "aarch64"
     toolchain_file = get_toolchain_file()
     print(f"Building toolchain for {arch}")
     print(f"Using ClickHouse toolchain file: {toolchain_file}")
@@ -635,6 +636,30 @@ def main():
                         # libc++'s header scripts import their modules from the script's directory,
                         # which `PYTHONSAFEPATH` (set by praktika) keeps off `sys.path`
                         f"env -u PYTHONSAFEPATH ninja -C {MUSL_CXX_RUNTIMES_BUILD_DIR} install",
+                    ],
+                )
+            )
+            res = results[-1].is_ok()
+
+        # musl's x86_64 `memcpy` runs `rep movsq` at every size, which is slow for short copies, and its
+        # `memmove` jumps into the same loop. ClickHouse's own implementation replaces them and `memset`.
+        if res and arch == "x86_64":
+            libc_archive = f"{MUSL_SYSROOT}/usr/lib/libc.a"
+            results.append(
+                Result.from_commands_run(
+                    name="Replace memcpy, memmove and memset of musl",
+                    command=[
+                        f"clang++-{LLVM_VERSION} {musl_cxx_flags()} -std=c++20"
+                        f" -O3 -fPIC -fasynchronous-unwind-tables -ffreestanding -fno-builtin"
+                        f" -isystem {LLVM_SOURCE_DIR}/libc"
+                        f" -DLIBC_NAMESPACE=__llvm_libc -DLIBC_COPT_PUBLIC_PACKAGING"
+                        f" -c {REPO_PATH}/contrib/libllvmlibc-cmake/string/x86_64_mem_functions.cpp"
+                        # musl archives its `.lo` objects, because clang defaults to PIE for this target
+                        f" -o {MUSL_BUILD_DIR}/memcpy.lo",
+                        f"llvm-ar-{LLVM_VERSION} d {libc_archive} memmove.lo memset.lo",
+                        f"llvm-ar-{LLVM_VERSION} r {libc_archive} {MUSL_BUILD_DIR}/memcpy.lo",
+                        # `ar r` adds a member that it does not find, and the linker would still take musl's
+                        f"! grep -q __memcpy_fwd {libc_archive}",
                     ],
                 )
             )
@@ -1100,12 +1125,15 @@ def main():
             for triple, system in CROSS_BUILTIN_TARGETS
         )
 
+        components = STAGE2_DISTRIBUTION_COMPONENTS + (
+            ["clang-tidy"] if with_clang_tidy else []
+        )
         cmake_cmd = (
             f"cmake -G Ninja"
             f' -DLLVM_ENABLE_PROJECTS="{STAGE2_LLVM_PROJECTS}"'
             f' -DLLVM_ENABLE_RUNTIMES="compiler-rt"'
             f' -DLLVM_TARGETS_TO_BUILD="{STAGE2_LLVM_TARGETS}"'
-            f' -DLLVM_DISTRIBUTION_COMPONENTS="{";".join(STAGE2_DISTRIBUTION_COMPONENTS)}"'
+            f' -DLLVM_DISTRIBUTION_COMPONENTS="{";".join(components)}"'
             # Otherwise the runtimes depend on the test tools (`opt`, `lli`, `FileCheck`, ...)
             f" -DLLVM_INCLUDE_TESTS=OFF"
             f" -DCMAKE_BUILD_TYPE=Release"
@@ -1465,6 +1493,13 @@ def main():
             os.symlink("clang", clangpp)
             print(f"Created symlink {clangpp} -> clang")
 
+        # `cmake/clang_tidy.cmake` looks for the versioned name first
+        clang_tidy = f"{STAGE2_INSTALL_DIR}/bin/clang-tidy"
+        clang_tidy_versioned = f"{clang_tidy}-{LLVM_VERSION}"
+        if with_clang_tidy and not os.path.lexists(clang_tidy_versioned):
+            os.symlink("clang-tidy", clang_tidy_versioned)
+            print(f"Created symlink {clang_tidy_versioned} -> clang-tidy")
+
         results.append(
             Result.from_commands_run(
                 name="Check that executables are static PIE",
@@ -1556,6 +1591,23 @@ def main():
             )
             res = results[-1].is_ok()
             clean_dirs(lld_test_dir)
+
+        # `custom-inc-dec-in-expression` is defined under `CustomChecks` in `.clang-tidy`
+        if res and with_clang_tidy:
+            clang_tidy_test_source = f"{TEMP}/toolchain-clang-tidy-test.cpp"
+            with open(clang_tidy_test_source, "w") as f:
+                f.write("int f(int * a, int i) { return a[i++]; }\n")
+            results.append(
+                Result.from_commands_run(
+                    name="Test clang-tidy",
+                    command=(
+                        f"set -o pipefail; {clang_tidy_versioned} --config-file={REPO_PATH}/.clang-tidy"
+                        f" --warnings-as-errors='-*' --experimental-custom-checks"
+                        f" {clang_tidy_test_source} -- | grep custom-inc-dec-in-expression"
+                    ),
+                )
+            )
+            res = results[-1].is_ok()
 
         # The executables link jemalloc, musl, zlib and zstd statically, and their licenses must ship with them
         if res:

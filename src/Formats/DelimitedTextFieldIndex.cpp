@@ -3,6 +3,7 @@
 #include <base/defines.h>
 #include <base/sanitizer_defs.h>
 #include <base/simd.h>
+#include <Common/ByteMatchMask.h>
 
 #include <algorithm>
 #include <bit>
@@ -95,18 +96,6 @@ struct TextBlock
 
 #endif
 
-/// The bit `i` of the result is the XOR of the bits from 0 to `i` of `x`.
-ALWAYS_INLINE UInt64 prefixXor(UInt64 x)
-{
-    x ^= x << 1;
-    x ^= x << 2;
-    x ^= x << 4;
-    x ^= x << 8;
-    x ^= x << 16;
-    x ^= x << 32;
-    return x;
-}
-
 /// Wraps around for zero, and the result is zero.
 ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 clearLowestBit(UInt64 x)
 {
@@ -133,9 +122,7 @@ struct BlockMasks
 
 /** TSV: tabs and line feeds are the delimiters, unless escaped with a backslash.
   * A backslash escapes the next character, whatever it is, so the characters preceded by a run of backslashes
-  * of odd length are escaped. They are found for the whole block at once by the method of simdjson:
-  * adding the mask of the starts of the runs to the mask of backslashes carries a bit through every run,
-  * and the parity of the position where the carry stops, relative to the parity of the start, tells the length.
+  * of odd length are escaped.
   */
 struct ScannerTSV
 {
@@ -156,19 +143,12 @@ struct ScannerTSV
 
         if (escaped)
         {
-            UInt64 backslashes = block.equal('\\');
+            const UInt64 backslashes = block.equal('\\');
             if (backslashes | prev_escaped) [[unlikely]]
             {
                 res.special = backslashes;
 
-                backslashes &= ~prev_escaped;
-                const UInt64 follows_escape = (backslashes << 1) | prev_escaped;
-                const UInt64 even_bits = 0x5555555555555555ULL;
-                const UInt64 odd_sequence_starts = backslashes & ~even_bits & ~follows_escape;
-                UInt64 sequences_starting_on_even_bits = 0;
-                prev_escaped = __builtin_add_overflow(odd_sequence_starts, backslashes, &sequences_starting_on_even_bits);
-                const UInt64 invert_mask = sequences_starting_on_even_bits << 1;
-                const UInt64 escaped_characters = (even_bits ^ invert_mask) & follows_escape;
+                const UInt64 escaped_characters = escapedBytesMask(backslashes, prev_escaped);
 
                 res.structural &= ~escaped_characters;
                 res.newlines &= ~escaped_characters;
@@ -498,7 +478,10 @@ size_t DelimitedTextFieldIndex::build(Scanner & scanner, const char * begin, con
         }
 
         for (UInt64 newlines = masks.newlines; newlines; newlines = clearLowestBit(newlines))
-            row_ends[num_row_ends++] = static_cast<UInt32>(num_fields + std::popcount(masks.structural & bitsBelow(std::countr_zero(newlines))));
+        {
+            row_ends[num_row_ends] = static_cast<UInt32>(num_fields + std::popcount(masks.structural & bitsBelow(std::countr_zero(newlines))));
+            ++num_row_ends;
+        }
 
         num_fields += count;
 

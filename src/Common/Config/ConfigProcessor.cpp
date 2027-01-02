@@ -1,6 +1,5 @@
 #include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
-#include "config.h"
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/YAMLParser.h>
 
@@ -14,6 +13,7 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
+#include <Poco/DOM/DOMBuilder.h>
 #include <Poco/SAX/InputSource.h>
 #include <Poco/XML/FileInput.h>
 #include <Poco/XML/XMLWriter.h>
@@ -36,12 +36,10 @@
 
 #include <fstream>
 
-#if USE_SSL
 #include <IO/BufferWithOwnMemory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionCodecEncrypted.h>
 #include <boost/algorithm/hex.hpp>
-#endif
 
 #define PREPROCESSED_SUFFIX "-preprocessed"
 
@@ -56,9 +54,8 @@ namespace ErrorCodes
 {
     extern const int FILE_DOESNT_EXIST;
     extern const int CANNOT_LOAD_CONFIG;
-#if USE_SSL
+    extern const int TOO_DEEP_RECURSION;
     extern const int BAD_ARGUMENTS;
-#endif
 }
 
 /// Escape special XML characters in a string so it can be safely embedded as text content in an XML document.
@@ -240,6 +237,15 @@ static void deleteAttributesRecursive(Node * root)
     }
 }
 
+static size_t getMaxDepth(const Node * node)
+{
+    size_t max_depth = 0;
+    for (const Node * child = node->firstChild(); child; child = child->nextSibling())
+        if (child->nodeType() == Node::ELEMENT_NODE)
+            max_depth = std::max(max_depth, getMaxDepth(child) + 1);
+    return max_depth;
+}
+
 static void mergeAttributes(Element & config_element, Element & with_element)
 {
     auto * with_element_attributes = with_element.attributes();
@@ -252,8 +258,6 @@ static void mergeAttributes(Element & config_element, Element & with_element)
 
     with_element_attributes->release();
 }
-
-#if USE_SSL
 
 std::string ConfigProcessor::encryptValue(const std::string & codec_name, const std::string & value)
 {
@@ -361,8 +365,6 @@ bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & lo
 {
     return hasNodeWithNameAndChildNodeWithAttribute(loaded_config.preprocessed_xml.get(), node_name, attribute_name);
 }
-
-#endif
 
 void ConfigProcessor::hideRecursive(Poco::XML::Node * config_root)
 {
@@ -498,7 +500,8 @@ void ConfigProcessor::doIncludesRecursive(
     Node * node,
     zkutil::ZooKeeperNodeCache * zk_node_cache,
     const Coordination::EventPtr & zk_changed_event,
-    std::unordered_set<std::string> * contributing_zk_paths)
+    std::unordered_set<std::string> * contributing_zk_paths,
+    size_t depth)
 {
     if (node->nodeType() == Node::TEXT_NODE)
     {
@@ -521,6 +524,12 @@ void ConfigProcessor::doIncludesRecursive(
 
     if (node->nodeType() != Node::ELEMENT_NODE)
         return;
+
+    /// An element is visited again after each of its substitutions, so the recursion can be deeper than the document.
+    if (depth >= 2 * DOMBuilder::MAX_DEPTH)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+            "Elements and substitutions are nested deeper than {} levels at element <{}>, probably a substitution includes itself",
+            2 * DOMBuilder::MAX_DEPTH, node->nodeName());
 
     std::map<std::string, const Node *> attr_nodes;
     NamedNodeMapPtr attributes = node->attributes();
@@ -632,7 +641,8 @@ void ConfigProcessor::doIncludesRecursive(
                 for (Node * attr = from_attrs->item(0); attr; attr = next_attr)
                 {
                     next_attr = attr->nextSibling();
-                    element.setAttributeNode(dynamic_cast<Attr *>(config->importNode(attr, true)));
+                    NodePtr new_attr = config->importNode(attr, true);
+                    element.setAttributeNode(dynamic_cast<Attr *>(new_attr.get()));
                 }
 
                 included_something = true;
@@ -761,7 +771,7 @@ void ConfigProcessor::doIncludesRecursive(
     if (included_something)
         doIncludesRecursive(
             config, include_from, substitutions, throw_on_bad_incl,
-            dom_parser, log, node, zk_node_cache, zk_changed_event, contributing_zk_paths);
+            dom_parser, log, node, zk_node_cache, zk_changed_event, contributing_zk_paths, depth + 1);
     else
     {
         NodeListPtr children = node->childNodes();
@@ -771,7 +781,7 @@ void ConfigProcessor::doIncludesRecursive(
             next_child = child->nextSibling();
             doIncludesRecursive(
                 config, include_from, substitutions, throw_on_bad_incl,
-                dom_parser, log, child, zk_node_cache, zk_changed_event, contributing_zk_paths);
+                dom_parser, log, child, zk_node_cache, zk_changed_event, contributing_zk_paths, depth + 1);
         }
     }
 }
@@ -1039,6 +1049,11 @@ void ConfigProcessor::processIncludes(
     doIncludesRecursive(
         config, include_from, substitutions, throw_on_bad_incl, dom_parser, log,
         getRootNode(config.get()), zk_node_cache, zk_changed_event, contributing_zk_paths);
+
+    /// The preprocessed configuration is read back with the same limit.
+    if (getMaxDepth(config.get()) > DOMBuilder::MAX_DEPTH)
+        throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+            "The configuration has more than {} nested elements after substitutions", DOMBuilder::MAX_DEPTH);
 }
 
 ConfigProcessor::LoadedConfig ConfigProcessor::loadConfig(bool allow_zk_includes, bool is_config_changed)
@@ -1108,11 +1123,7 @@ XMLDocumentPtr ConfigProcessor::hideElements(XMLDocumentPtr xml_tree)
     return xml_tree_copy;
 }
 
-void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::string preprocessed_dir
-#if USE_SSL
-    , bool skip_zk_encryption_keys
-#endif
-)
+void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::string preprocessed_dir, bool skip_zk_encryption_keys)
 {
     try
     {
@@ -1181,14 +1192,11 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
         LOG_WARNING(log, "Couldn't save preprocessed config to {}: {}", preprocessed_path, e.displayText());
     }
 
-#if USE_SSL
     decryptConfig(loaded_config, skip_zk_encryption_keys);
-#endif
 }
 
-void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config [[maybe_unused]], bool skip_zk_encryption_keys [[maybe_unused]])
+void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config, bool skip_zk_encryption_keys)
 {
-#if USE_SSL
     /* Some callers (e.g. during very early server startup) will not have access to Zookeeper. Such callers can specify `skip_zk_encryption_keys = false`
     (but they will not be able to decrypt encrypted elements). If there are no `encryption_codecs` tags with `from_zk` attributes, we can decrypt anyways.
 
@@ -1218,7 +1226,6 @@ void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config [[maybe_unused]
         CompressionCodecEncrypted::Configuration::instance().load(*loaded_config.configuration, encryption_codecs_key);
         decryptEncryptedElements(loaded_config);
     }
-#endif
 }
 
 void ConfigProcessor::setConfigPath(const std::string & config_path)

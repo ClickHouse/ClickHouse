@@ -41,11 +41,6 @@
 ///
 /// where `String` is the VarUInt size and the bytes. The manifest is read to its last entry; its data files are not.
 
-namespace DB::ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
-
 using namespace DB;
 
 /// No engine is registered, so the secrets of their arguments are shown.
@@ -180,13 +175,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const auto manifest_file
             = Iceberg::ManifestFileCacheableInfo::fromBytes(std::move(manifest), key->manifest_file_path, getFormatSettings(context));
         (void)Iceberg::getManifestFileEntriesHandle(
-            manifest_file, components, context, *key, opened->schema_id, opened->format_version, opened->legacy_schema_scope);
+            manifest_file, components, context, *key, opened->schema_id, opened->format_version, opened->legacy_schema_scope,
+            Iceberg::tryGetPartitionSpecs(opened->metadata));
     }
     catch (...)
     {
-        /// Malformed metadata is rejected with an exception. A logical error is a bug of the reader.
-        if (getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR)
-            throw;
+        /// Ok: malformed metadata is rejected with an exception. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
 
     return 0;
