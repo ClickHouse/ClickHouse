@@ -1,6 +1,6 @@
 #include <Processors/Executors/Runtime/V1/PollingQueue.h>
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
 #include <gtest/gtest.h>
 

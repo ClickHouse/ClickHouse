@@ -332,7 +332,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
         const Settings & current_settings = context->getSettingsRef();
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(current_settings);
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
         /// `HedgedConnections` reads in coroutines, which are resumed by whichever thread calls it.
         if (can_resume_async_tasks_on_another_thread && current_settings[Setting::use_hedged_requests])
         {
@@ -854,7 +854,7 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
 
 int RemoteQueryExecutor::sendQueryAsync()
 {
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     /// Failing to build the read context, or a failure inside the fiber while establishing the
     /// connections or sending the query (rethrown by `resume` on this thread), is this fragment's failure.
     SCOPE_FAIL({ failFragmentSpan(); });
@@ -955,7 +955,7 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
 
 RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsync()
 {
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     /// Failing to build the read context, or a local failure while processing this fragment's packets
     /// on the consumer thread, is this fragment's failure: record it on the span instead of letting
     /// the destructor mark it cancelled.
@@ -1774,7 +1774,7 @@ void RemoteQueryExecutor::reportShardSkipped()
 
 bool RemoteQueryExecutor::processParallelReplicaPacketIfAny()
 {
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
     if (!read_context->readPacketTypeSeparately())
         return false;

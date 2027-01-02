@@ -1,4 +1,4 @@
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
 #include <Common/TimerDescriptor.h>
 #include <Common/KernelFileDescriptor.h>
@@ -9,7 +9,7 @@
 #include <utility>
 #include <unistd.h>
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 #include <Common/Epoll.h>
 #include <Common/logger_useful.h>
 #include <sys/timerfd.h>
@@ -88,7 +88,7 @@ void TimerDescriptor::setRelative(Poco::Timespan timespan) const
     setRelative(timespan.totalMicroseconds());
 }
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 
 TimerDescriptor::TimerDescriptor()
 {
@@ -154,6 +154,7 @@ void TimerDescriptor::drain() const
             /// A signal happened, need to retry.
             if (errno == EINTR)
             {
+#if defined(OS_LINUX) /// illumos has no links in `/proc/self/fd`
                 /** This is to help with debugging.
                   *
                   * Sometimes reading from timer_fd blocks, which should not happen, because we opened it in a non-blocking mode.
@@ -175,6 +176,7 @@ void TimerDescriptor::drain() const
 
                 /// Check that it's actually a timerfd.
                 chassert(std::string_view(link_path, link_path_length).contains("timerfd"));
+#endif
                 continue;
             }
 

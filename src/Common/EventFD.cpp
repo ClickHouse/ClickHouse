@@ -1,5 +1,5 @@
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
 #include <Common/EventFD.h>
 #include <Common/Exception.h>
@@ -7,7 +7,7 @@
 #include <base/defines.h>
 #include <unistd.h>
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 #include <sys/eventfd.h>
 #else
 #include <fcntl.h>
@@ -25,7 +25,7 @@ namespace ErrorCodes
 
 EventFD::EventFD()
 {
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
     /// CLOEXEC so the wakeup fd is not inherited by forked/exec'd children.
     fd = eventfd(0 /* initval */, EFD_CLOEXEC /* flags */);
     if (fd == -1)
@@ -75,7 +75,7 @@ uint64_t EventFD::read() const
 
 bool EventFD::write(uint64_t increase) const
 {
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
     const int write_to = fd;
 #else
     const int write_to = write_fd;

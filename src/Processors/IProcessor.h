@@ -226,7 +226,7 @@ public:
       * The third element is a timeout in milliseconds. If non-negative, the processor will be re-dispatched after
       * the timeout even when the fd has not become readable. A value of -1 means "no timeout" (block until fd fires).
       */
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     virtual std::tuple<int, uint32_t, Int64> scheduleForEvent();
 #endif
 

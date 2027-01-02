@@ -12,10 +12,10 @@
 /// consumes these. The socket buffers only ever *name* this vocabulary and never touch a fiber,
 /// so they should not have to depend on the executor - and on Windows they cannot, because
 /// fibers are not built there while the socket buffers very much are.
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 #include <Common/Epoll.h>
 #endif
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 #include <sys/epoll.h>
 #endif
 
@@ -30,7 +30,7 @@ enum class AsyncEventTimeoutType : uint8_t
     NONE,
 };
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 /// The kqueue-backed compatibility shim in <Common/Epoll.h> defines these on macOS, so the
 /// values match the `Epoll` flags on both platforms.
 enum AsyncEvent

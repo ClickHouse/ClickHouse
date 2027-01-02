@@ -1,7 +1,7 @@
 #pragma once
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 #include <sys/epoll.h>
 #else
 /// macOS has no epoll. We provide a minimal `epoll_event` / `EPOLL*` compatibility
@@ -110,6 +110,9 @@ public:
 private:
     int epoll_fd;
     std::atomic<int> events_count;
+#if defined(OS_SUNOS)
+    bool has_nested_epolls;
+#endif
 #if defined(OS_DARWIN)
     /// kqueue's EV_ADD re-arms an existing registration instead of failing, so unlike
     /// epoll_ctl(EPOLL_CTL_ADD) it cannot report EEXIST on its own. Track the registered descriptors

@@ -83,7 +83,7 @@ ISource::Status RemoteSource::prepare()
         return Status::Finished;
     }
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     if (async_query_sending && !was_query_sent && fd < 0)
     {
         startup_event_fd.write();
@@ -115,7 +115,7 @@ ISource::Status RemoteSource::prepare()
 
 int RemoteSource::schedule()
 {
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     return (fd < 0 ? startup_event_fd.fd : fd);
 #else
     return fd;

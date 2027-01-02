@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
 #include <array>
 #include <set>
