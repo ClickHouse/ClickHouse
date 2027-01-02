@@ -12,11 +12,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[4]
 REGISTERED_STATEMENT_RE = re.compile(
-    r'factory\.registerStatement\("(?P<name>[^"]+)",'
+    r'documentation\["(?P<name>[^"]+)"\]\s*='
 )
 SOURCE_STATEMENT_RE = re.compile(
-    r'factory\.registerStatement\("(?P<name>[^"]+)",\s*\{\s*'
-    r'\.description\s*=\s*R"DOCS_MD\(\n'
+    r'documentation\["(?P<name>[^"]+)"\]\s*=\s*\{\s*'
+    r'\.description\s*=\s*(?:[A-Za-z_]\w*\()?'
+    r'R"DOCS_MD\(\n'
     r'(?P<description>.*?)\n\)DOCS_MD"',
     re.DOTALL,
 )
