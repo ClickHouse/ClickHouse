@@ -1012,6 +1012,12 @@ Pipe ShellCommandSourceCoordinator::createPipe(
             source_configuration.sampler->recordExecutablePid(process->getPid());
     }
 
+    /// Without input queries the loop below creates no SendDataTask, so nothing would close the child's stdin
+    /// and a script that reads it until EOF would block until the command read timeout. Close it here instead.
+    /// Pooled commands are reused across queries, so their stdin outlives one borrow and is left open.
+    if (input_pipes.empty() && !is_executable_pool)
+        process->in.close();
+
     VectorWithMemoryTracking<ShellCommandSource::SendDataTask> tasks;
     tasks.reserve(input_pipes.size());
 
