@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <DataTypes/DataTypesNumber.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/WriteTransaction.h>
@@ -73,7 +74,7 @@ TEST(DeltaLakeWriteTransaction, CommitBuildsNewEngineAfterCredentialsChange)
 
         if (credentials_changed)
             helper->fingerprint = 1;
-        transaction.commit(/* files */ {});
+        transaction.commit(/* files */ {}, DB::LocalObjectStorage({"test", path, /* read_only */ false}));
 
         EXPECT_EQ(helper->builders, builders_after_create + (credentials_changed ? 1 : 0));
         EXPECT_TRUE(std::filesystem::exists(path + "/_delta_log/00000000000000000001.json"));

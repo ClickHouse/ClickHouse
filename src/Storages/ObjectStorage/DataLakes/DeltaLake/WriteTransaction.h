@@ -2,6 +2,7 @@
 #include "config.h"
 
 #if USE_DELTA_KERNEL_RS
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableStatisticsNdv.h>
@@ -36,8 +37,13 @@ public:
         DB::Map paritition_values;
     };
 
-    /// Commit written files to DeltaLake.
-    void commit(const std::vector<CommitFile> & files);
+    /// Commit written files to DeltaLake. `object_storage` holds the table; it is read only after a
+    /// commit error, to tell whether the commit took effect.
+    void commit(const std::vector<CommitFile> & files, const DB::IObjectStorage & object_storage);
+
+    /// True after a failed kernel commit call when it cannot be told whether the log entry exists,
+    /// so the files it listed must not be deleted.
+    [[nodiscard]] bool isCommitOutcomeUnknown() const { return commit_outcome_unknown; }
 
     void createStatisticsWriter(const DB::Block & header, DB::ObjectStoragePtr object_storage, DB::ContextPtr context);
     [[nodiscard]] TableStatisticsNdvWriter * getStatisticsWriter() const { return statistics_writer.get(); }
@@ -75,9 +81,15 @@ private:
     DB::NamesAndTypesList write_schema;
     std::unordered_set<String> write_timestamp_ntz_paths;
     std::unique_ptr<TableStatisticsNdvWriter> statistics_writer;
+    /// The version that the commit creates.
+    UInt64 commit_version = 0;
+    bool commit_outcome_unknown = false;
 
     void assertTransactionCreated() const;
-    void commitImpl(const std::vector<CommitFile> & files, const std::optional<String> & statistics_configuration);
+    void commitImpl(
+        const std::vector<CommitFile> & files,
+        const std::optional<String> & statistics_configuration,
+        const DB::IObjectStorage & object_storage);
 
     /// Writes a checkpoint when `version` is a multiple of the table's `delta.checkpointInterval`. Never throws.
     void writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const;

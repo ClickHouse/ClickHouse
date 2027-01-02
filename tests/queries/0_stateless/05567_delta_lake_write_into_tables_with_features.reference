@@ -14,7 +14,7 @@ insert	1000	new
 1
 type_widening: inserted
 -- unsupported features
-liquid_clustering: (DELTA_KERNEL_ERROR)
+liquid_clustering: (NOT_IMPLEMENTED)
 iceberg_compat_v2: (NOT_IMPLEMENTED)
 column_mapping_id: (NOT_IMPLEMENTED)
 writer_features: (DELTA_KERNEL_ERROR)
@@ -23,3 +23,13 @@ liquid_clustering	35
 iceberg_compat_v2	3
 column_mapping_id	8
 writer_features	4
+liquid_clustering: unchanged
+iceberg_compat_v2: unchanged
+column_mapping_id: unchanged
+writer_features: unchanged
+clustered_later, version 0 pinned: (NOT_IMPLEMENTED)
+clustered_later: unchanged
+clustered_by_none_later, version 0 pinned: inserted
+clustered_by_none_later: changed
+column_mapping_later, version 0 pinned: (NOT_IMPLEMENTED)
+column_mapping_later: unchanged
