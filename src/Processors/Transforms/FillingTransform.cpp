@@ -369,6 +369,9 @@ static FillColumnDescription::StepFunction getStepFunction(
         /// Both the shift of a negative step and the step from a UInt64 cursor wrap around on purpose.
         return [step_value = step.safeGet<Int64>()](Field & field, Int64 jumps_count) NO_SANITIZE_UNSIGNED_OVERFLOW
         {
+            if (field.isNull())
+                return;
+
             const UInt64 shift = static_cast<UInt64>(step_value) * static_cast<UInt64>(jumps_count);
 
             if (field.getType() == Field::Types::UInt64)
