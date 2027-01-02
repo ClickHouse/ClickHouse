@@ -22,6 +22,10 @@ namespace DB
   */
 bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type);
 
+/// Whether `type` is a `Bool` or a tuple, possibly nested, with a `Bool` element. Looks through `Nullable`, `LowCardinality` and
+/// `SimpleAggregateFunction`.
+bool hasBoolThroughTuples(const DataTypePtr & type);
+
 /** Returns true if converting a column from `from` to `to` keeps the order of its values AND maps distinct
   * values to distinct ones. A stream sorted by the `from` column is still sorted after the conversion, and
   * so are the runs of equal values that DISTINCT and LIMIT BY over a sorted stream rely on.

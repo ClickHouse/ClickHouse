@@ -25,6 +25,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/hasNullable.h>
 
 #include <Functions/FunctionFactory.h>
@@ -340,10 +341,13 @@ bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr
         /// fractional part or the time of day, while the join would match the changed value.
         /// A set compares floating-point values by their bits, while a sort-merge join compares the numbers and matches any two NaNs.
         /// A cast to a tuple, or to a type that cannot be inside `Nullable`, throws on a value the column type cannot hold.
+        /// A set matches `true` with a `Bool` that stores any nonzero byte, but only with the number 1. The join compares the stored
+        /// bytes, and the cast to `Bool` turns every nonzero number into `true`.
         const auto not_comparable = [](const IDataType & type) { return !type.isComparableForEquality(); };
         if (anyInTypeTree(*key_base, not_comparable) || anyInTypeTree(*column_base, not_comparable)
             || (key_base->getName() != column_base->getName()
                 && anyInTypeTree(*key_base, [](const IDataType & type) { return isDateTime(type) || isDateTime64(type) || isTime64(type) || isDecimal(type); }))
+            || hasBoolThroughTuples(column_base)
             || hasTypeThatCanContainFloat(subquery_columns[i].type)
             || (key_base->getName() != column_base->getName() && (!column_base->canBeInsideNullable() || isTuple(column_base))))
             return false;

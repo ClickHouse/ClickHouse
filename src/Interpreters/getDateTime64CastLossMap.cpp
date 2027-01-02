@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/NullableUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnMap.h>
@@ -20,6 +21,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/callOnTypeIndex.h>
 #include <Common/assert_cast.h>
@@ -93,6 +95,34 @@ static ColumnPtr getDateTime64ToScalarLossMap(
     return {};
 }
 
+/// Marks the values other than 0 and 1, which a cast to `Bool` turns into `true`. Also covers the types stored as a number, such as
+/// a date, an interval and `IPv4`.
+static ColumnPtr getNumberToBoolLossMap(const IColumn & column)
+{
+    ColumnPtr result;
+    const auto mark = [&]<typename T>(const ColumnVector<T> & numbers)
+    {
+        const auto & values = numbers.getData();
+        auto loss_map = ColumnUInt8::create(values.size());
+        for (size_t row = 0; row < values.size(); ++row)
+            loss_map->getData()[row] = values[row] != T(0) && values[row] != T(1);
+        result = std::move(loss_map);
+    };
+
+    if (const auto * addresses = typeid_cast<const ColumnIPv4 *>(&column))
+    {
+        mark(*addresses);
+        return result;
+    }
+
+    callOnBasicType<void, true, true, false, false>(column.getDataType(), [&](const auto & types)
+    {
+        mark(assert_cast<const ColumnVector<typename std::decay_t<decltype(types)>::RightType> &>(column));
+        return true;
+    });
+    return result;
+}
+
 /// Marks the values of a `Decimal` or `Time64` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
 /// zero and one, an integer or a smaller scale drops the low digits; a float and any other type need no check.
 template <typename DecimalType>
@@ -125,13 +155,18 @@ static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & co
 }
 
 ColumnPtr getDateTime64CastLossMap(
-    const ColumnWithTypeAndName & source, const DataTypePtr & target_type, InternalCastFunctionCache * cache)
+    const ColumnWithTypeAndName & source, const DataTypePtr & target_type, InternalCastFunctionCache * cache, bool source_is_unchanged)
 {
-    if (source.type->equals(*target_type))
+    /// `equals` does not tell a `Bool` from a `UInt8`.
+    const auto is_bool = [](const IDataType & type) { return isBool(type.getPtr()) || isSimpleAggregateFunctionOfBool(type); };
+    if (source.type->equals(*target_type) && !anyInTypeTree(*target_type, is_bool))
         return {};
 
     const auto from_type = removeLowCardinality(source.type);
     const auto to_type = removeLowCardinalityAndNullable(target_type);
+    if (source_is_unchanged && (isArray(to_type) || isMap(to_type)))
+        return {};
+
     const auto column = source.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
 
     if (from_type->isNullable())
@@ -143,7 +178,7 @@ ColumnPtr getDateTime64CastLossMap(
             return {};
 
         auto loss_map = getDateTime64CastLossMap(
-            {nullable.getNestedColumnPtr(), removeNullable(from_type), source.name}, to_type, cache);
+            {nullable.getNestedColumnPtr(), removeNullable(from_type), source.name}, to_type, cache, source_is_unchanged);
         if (!loss_map)
             return {};
 
@@ -233,7 +268,8 @@ ColumnPtr getDateTime64CastLossMap(
                 {
                     const size_t from_index = *positions[i];
                     result = mergeNullMaps(std::move(result), getDateTime64CastLossMap(
-                        {elements[from_index], from_tuple->getElements()[from_index], source.name}, to_tuple->getElements()[i], cache));
+                        {elements[from_index], from_tuple->getElements()[from_index], source.name}, to_tuple->getElements()[i], cache,
+                        source_is_unchanged));
                 }
             }
             return result;
@@ -264,6 +300,14 @@ ColumnPtr getDateTime64CastLossMap(
                     rows[row] |= values[element];
             return result;
         }
+    }
+
+    if (is_bool(*to_type))
+    {
+        if (is_bool(*from_type))
+            return {};
+        if (ColumnPtr loss_map = getNumberToBoolLossMap(*column))
+            return loss_map;
     }
 
     /// A date does not hold the time of day of a `DateTime`, and a time does not hold its date.

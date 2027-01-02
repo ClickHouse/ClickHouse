@@ -37,6 +37,7 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HashTable/HashTable.h>
+#include <Common/iota.h>
 #include <Common/RegexpUtils.h>
 #include <Common/HilbertUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
@@ -4123,6 +4124,30 @@ bool deterministicTransformMapsFloatZerosAlike(
     return (*transformed_zeros_column)[0] == (*transformed_zeros_column)[1];
 }
 
+/// Whether `dag` maps every nonzero byte of its `Bool` input to one key value: `toString` does, `toUInt8` does not.
+bool deterministicTransformMapsNonzeroBoolsAlike(const DeterministicKeyTransformDag & dag)
+{
+    const DataTypePtr input_type_not_null = removeNullable(dag.input_type);
+    if (!isBool(input_type_not_null) && !isSimpleAggregateFunctionOfBool(*input_type_not_null))
+        return false;
+
+    auto bytes = ColumnUInt8::create(255);
+    iota(bytes->getData().data(), bytes->size(), static_cast<UInt8>(1));
+    ColumnPtr input_column = std::move(bytes);
+    if (dag.input_type->isNullable())
+        input_column = makeNullable(input_column);
+
+    ColumnPtr key_column;
+    DataTypePtr key_type;
+    if (!executeDeterministicDag(dag, input_column, dag.input_type, dag.input_name, key_column, key_type))
+        return false;
+
+    for (size_t i = 1; i < key_column->size(); ++i)
+        if (key_column->compareAt(i, 0, *key_column, 1) != 0)
+            return false;
+    return true;
+}
+
 /// Whether an element of a set, converted to the input type of `dag`, holds a float zero of any sign at any depth.
 /// An element that cannot be converted answers `true`, so that the caller stays conservative.
 bool setElementsHaveFloatZero(const ColumnPtr & set_column, const DataTypePtr & set_element_type, const DeterministicKeyTransformDag & dag)
@@ -5027,6 +5052,31 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
 
     if (setElementsContainNaN(atom_set_columns, candidate))
         return std::nullopt;
+
+    /// With `transform_null_in = 0`, `true` in a set matches every nonzero byte that a `Bool` can store (see `normalizeBool` in
+    /// `Set.cpp`), while the key keeps the bytes. The cast to `Bool` maps them to 1 and is monotonic, unlike a cast of a tuple.
+    if (source_set && !source_set->transformNullIn())
+    {
+        for (auto & mapping : candidate.column_mappings)
+        {
+            const DataTypePtr & compared_type = mapping.set_transform ? mapping.set_transform->input_type : mapping.key_expr_type;
+            if (!hasBoolThroughTuples(atom_set_types[mapping.index_mapping.tuple_index]) || !hasBoolThroughTuples(compared_type))
+                continue;
+
+            if (mapping.set_transform)
+            {
+                if (!deterministicTransformMapsNonzeroBoolsAlike(*mapping.set_transform))
+                    return std::nullopt;
+                continue;
+            }
+
+            if (isTuple(removeLowCardinalityAndNullable(compared_type)))
+                return std::nullopt;
+
+            mapping.index_mapping.functions.push_back(
+                createInternalCast({compared_type, {}}, removeLowCardinality(compared_type), CastType::nonAccurate, {}, nullptr));
+        }
+    }
 
     RPNElement element;
     element.relaxed = candidate.is_relaxed;

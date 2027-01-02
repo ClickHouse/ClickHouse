@@ -23,6 +23,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/Utils.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -629,6 +631,51 @@ bool Set::insertFromColumns(const Columns & columns, SetKeyColumns & holder)
     return insertFromColumnsImpl(columns, holder, std::numeric_limits<size_t>::max(), rows_taken);
 }
 
+/// A `Bool` column can hold a byte other than 0 and 1, e.g. from `reinterpret`. Turns such a byte into 1, also in the elements of a tuple.
+static ColumnPtr normalizeBool(const ColumnPtr & column, const DataTypePtr & type)
+{
+    if (!hasBoolThroughTuples(type))
+        return column;
+
+    if (type->lowCardinality())
+        return normalizeBool(column->convertToFullColumnIfLowCardinality(), removeLowCardinality(type));
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        const auto & nullable = assert_cast<const ColumnNullable &>(*column);
+        return ColumnNullable::create(
+            normalizeBool(nullable.getNestedColumnPtr(), nullable_type->getNestedType()), nullable.tryGetNullMapColumnPtr());
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        Columns elements = assert_cast<const ColumnTuple &>(*column).getColumnsCopy();
+        for (size_t i = 0; i < elements.size(); ++i)
+            elements[i] = normalizeBool(elements[i], tuple_type->getElement(i));
+        return ColumnTuple::create(std::move(elements));
+    }
+
+    ColumnPtr full_column = column->convertToFullIfWrapped();
+    const auto & bytes = assert_cast<const ColumnUInt8 &>(*full_column).getData();
+    if (std::ranges::all_of(bytes, [](UInt8 byte) { return byte <= 1; }))
+        return full_column;
+
+    auto result = ColumnUInt8::create(bytes.size());
+    std::ranges::transform(bytes, result->getData().begin(), [](UInt8 byte) { return static_cast<UInt8>(byte != 0); });
+    return result;
+}
+
+static void normalizeBoolKeys(ColumnRawPtrs & key_columns, Columns & holder, const DataTypes & types)
+{
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        if (!hasBoolThroughTuples(types[i]))
+            continue;
+        holder.emplace_back(normalizeBool(key_columns[i]->getPtr(), types[i]));
+        key_columns[i] = holder.back().get();
+    }
+}
+
 bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder, size_t max_keys, size_t & rows_taken)
 {
     if (data && data->empty())
@@ -654,7 +701,10 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
+    {
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
+        normalizeBoolKeys(holder.key_columns, holder.materialized_columns, set_elements_types);
+    }
 
     if (!disk_set_builder && isSpillNeededBeforeInsert(holder.key_columns, rows))
         spillWhileBuilding("the projected growth of the set exceeds the memory left under the spill threshold");
@@ -806,6 +856,9 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         column.name};
     const DataTypePtr & key_type = data_types[key];
 
+    /// Whether the conversion returned the values of the probe themselves, e.g. of a `UInt8` for a `Bool` key.
+    bool probe_is_unchanged = false;
+
     ColumnPtr result;
     if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())
     {
@@ -825,13 +878,8 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         /// in a field that cannot hold it. The lenient conversion produces a `Nullable`, so the key type must
         /// be one that `accurateCastOrNull` can produce. When the probe already has the key type (up to
         /// `Nullable`), no value can fail to fit, so the cheap path is kept: an exact-type cast is a no-op,
-        /// and that is the common `x IN set_table` case. With `transform_null_in = 0` a `Bool` key is the
-        /// exception, because the cast to `Bool` turns every byte other than 0 into `true`: `equals` also holds
-        /// for a `UInt8` probe, and a `Bool` probe can hold such a byte too, e.g. from `reinterpret`. With
-        /// `transform_null_in = 1` the probe keeps its bytes, as primary-key analysis does, which matches a
-        /// `Bool` member only against the byte 1 (see `KeyCondition::tryPrepareSetColumnsForIndex`).
-        const bool converts_bool_key = !transform_null_in && isBool(key_type_without_nullable);
-        const bool cast_is_no_op = removeNullable(probe.type)->equals(*key_type_without_nullable) && !converts_bool_key;
+        /// and that is the common `x IN set_table` case.
+        const bool cast_is_no_op = removeNullable(probe.type)->equals(*key_type_without_nullable);
         const ColumnPtr null_map = getOuterNullMap(*probe.column);
         if (isNothing(key_type_without_nullable))
         {
@@ -860,7 +908,11 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         else
         {
             values = castColumnAccurateSkipNulls(probe, key_type_without_nullable, cast_cache.get());
+            probe_is_unchanged = values.get() == removeNullable(probe.column).get();
         }
+
+        if (!transform_null_in)
+            values = normalizeBool(values, key_type_without_nullable);
 
         /// The NULLs of the probe, kept in the null map of a `Nullable` or the discriminators of a `Variant`,
         /// stay out of the conversion. With `transform_null_in = 1`, a nullable key type keeps them to match
@@ -884,7 +936,10 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         }
     }
 
-    non_member_rows = mergeNullMaps(std::move(non_member_rows), getDateTime64CastLossMap(probe, key_type, cast_cache.get()));
+    /// Unchanged values lose nothing, but with `transform_null_in = 0` `normalizeBool` turned a number in place of a `Bool` into `true`.
+    if (!probe_is_unchanged || !transform_null_in)
+        non_member_rows = mergeNullMaps(
+            std::move(non_member_rows), getDateTime64CastLossMap(probe, key_type, cast_cache.get(), probe_is_unchanged));
     return result;
 }
 

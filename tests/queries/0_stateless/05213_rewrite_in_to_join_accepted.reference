@@ -50,10 +50,10 @@
 1	0
 ['1','0','NULL']
 ['1','0','NULL']
--- The subquery column is Bool, which the key is cast to like the set casts it
-1	0
-['0','1','1']
-['0','1','1']
+-- The subquery column is Bool, which the set compares a number key with by its value, so it keeps the set
+0	1
+['0','1','0']
+['0','1','0']
 ['1']
 ['1']
 -- The subquery column carries the name of the key, which the join keys on by side

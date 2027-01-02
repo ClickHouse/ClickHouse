@@ -3,6 +3,7 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -37,6 +38,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
+#include <algorithm>
 
 #include <bit>
 
@@ -315,6 +317,14 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
     }
 
     return true;
+}
+
+bool hasBoolThroughTuples(const DataTypePtr & type)
+{
+    const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
+        return std::ranges::any_of(tuple_type->getElements(), hasBoolThroughTuples);
+    return isBool(nested_type) || isSimpleAggregateFunctionOfBool(*nested_type);
 }
 
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to)

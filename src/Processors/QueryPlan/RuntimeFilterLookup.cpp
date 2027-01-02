@@ -31,6 +31,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/hasNullable.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
@@ -319,15 +320,16 @@ bool equalsCanDisagreeWithHashTable(const IDataType & type)
     return anyInTypeTree(type, [](const IDataType & nested) { return isFloat(nested) || isObject(nested) || isNothing(nested); });
 }
 
-/// The JOIN compares the bytes, while `Set` converts a key to a `Bool` member type, turning every nonzero byte into 1.
+/// The JOIN compares the bytes, while `Set` turns every nonzero byte of a `Bool` key, also inside a tuple, into 1.
 DataTypePtr setTypeComparingBytes(const DataTypePtr & type)
 {
-    if (!isBool(removeLowCardinalityAndNullable(type)))
+    if (!hasBoolThroughTuples(type))
         return type;
-    return rewriteTypeTree(
-        type,
-        [](const DataTypePtr & nested) -> DataTypePtr { return isBool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
-        CustomizationPolicy::Keep);
+
+    DataTypes children;
+    for (size_t i = 0; i < type->getNumberOfChildren(); ++i)
+        children.push_back(setTypeComparingBytes(type->getChild(i)));
+    return children.empty() ? make_intrusive<DataTypeUInt8>() : type->cloneWithChildren(children);
 }
 
 /// A runtime filter key comes from an `=` predicate, which never matches NULL, so a `Nullable` integer key keeps

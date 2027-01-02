@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
@@ -1015,11 +1016,23 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 {
     const auto key_node = unwrapLosslessConversion(wrapped_key_node);
 
+    /// `true` matches every nonzero byte that a `Bool` can store (see `normalizeBool` in `Set.cpp`), but only the byte 1 has the hash of `true`.
+    const auto hash_misses_bool = [&](const DataTypePtr & indexed_type)
+    {
+        return hasBoolThroughTuples(type) && hasBoolThroughTuples(indexed_type);
+    };
+
     if (auto key_position = findIndexPosition(header, index_nodes, key_node))
     {
         size_t row_size = column->size();
         size_t position = *key_position;
         const DataTypePtr & index_type = header.getByPosition(position).type;
+
+        /// With `transform_null_in = 1` a set compares the bytes of a `Bool`, unless the key is cast. The set itself casts a `Nullable(Bool)`.
+        const bool compares_bytes = prepared_set && prepared_set->transformNullIn() && isUInt8(index_type)
+            && key_node.getDAGNode() == wrapped_key_node.getDAGNode();
+        if (!compares_bytes && hash_misses_bool(index_type))
+            return false;
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
@@ -1178,6 +1191,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
             const DataTypePtr & index_type = header.getByPosition(position).type;
             const auto & array_type = assert_cast<const DataTypeArray &>(*index_type);
             const auto & array_nested_type = array_type.getNestedType();
+            if (hash_misses_bool(array_nested_type))
+                return false;
+
             const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);
             out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(array_nested_type, converted_column, 0, row_size)));
         }
@@ -1219,7 +1235,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         return false;
 
     const auto & array_nested_type = array_type->getNestedType();
-    if (!bloomFilterHashDomainMatches(type, array_nested_type))
+    if (!bloomFilterHashDomainMatches(type, array_nested_type) || hash_misses_bool(array_nested_type))
         return false;
 
     /// A NULL of a set, e.g. inside a tuple element, does not cast to a non-`Nullable` element type and matches no element.
