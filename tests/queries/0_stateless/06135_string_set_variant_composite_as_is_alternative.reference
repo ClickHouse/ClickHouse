@@ -1,0 +1,6 @@
+1	0
+[5]	Array(UInt8)
+['5']	Array(String)
+(5)	Tuple(UInt8)
+{'a':5}	Map(String, UInt8)
+['2020-01-01']	Array(String)

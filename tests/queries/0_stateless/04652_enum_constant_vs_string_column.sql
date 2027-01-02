@@ -378,8 +378,8 @@ SELECT 'control_plain_string_constant', (SELECT groupArray(v) FROM pk_str WHERE 
 SELECT 'control_fixed_string_padding', (SELECT count() FROM pk_fixed10 WHERE key = '1'
     SETTINGS use_skip_indexes = 0, optimize_use_implicit_projections = 0) = 8;
 
--- An Enum element inside a container that the `values` table function materializes is converted to its name too:
--- the Array/Tuple/Map recursion of `convertFieldToType` passes the element type hint down to such a caller.
+-- An Enum element inside a container is converted to its name as well, because the Array/Tuple/Map
+-- recursion of `convertFieldToType` passes the source element type down as the hint.
 SELECT 'enum_array_element_values', (SELECT hex(x[1]) FROM values('x Array(String)', [CAST('7', 'Enum8(\'7\' = 3)')])) = '37';
 
 -- hasAny and hasAll go through createColumnFromConstantArray, which converts the elements with their
