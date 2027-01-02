@@ -487,8 +487,7 @@ public:
     /// The same as `updateHeader(header)`, but each input reads the column at its position, whatever the names are.
     [[nodiscard]] Block updateHeader(const Block & header, const InputPositions & input_positions) const;
 
-    /// `result` has the outputs of this DAG in the first `num_outputs` positions, and then the columns that the DAG does not read.
-    /// Throws if a calculated column has the name of one of these columns, but another type.
+    /// `result` starts with the `num_outputs` outputs. Throws if a calculated one has the name of a later column of another type.
     void checkCalculatedColumnsAreUnambiguous(const Block & result, size_t num_outputs) const;
 
     /// Match DAG inputs to header columns by name (left-to-right, handling duplicates),

@@ -135,8 +135,7 @@ public:
     [[nodiscard]] DataTypes getDataTypes() const;
     [[nodiscard]] Names getDataTypeNames() const;
 
-    /// Several columns can have one name, and a lookup by name finds only one of them.
-    /// Throws if the block has columns of different types with this name.
+    /// Throws if columns of different types have this name: a lookup by name finds only one of them.
     void checkColumnIsUnambiguous(const String & name) const;
 
     /// Hash table match `column name -> position in the block`.

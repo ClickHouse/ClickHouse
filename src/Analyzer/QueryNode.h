@@ -799,7 +799,6 @@ public:
     }
 
     /// Names that several different projection columns have. Such a column can be returned, but not read by its name.
-    /// See `getConflictingColumnNames` for all reasons why a name cannot be read.
     void setConflictingProjectionNames(NameSet names)
     {
         conflicting_projection_names = std::move(names);
