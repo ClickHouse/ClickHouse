@@ -381,7 +381,8 @@ private:
         }
     }
 
-    /// `datatable (a:long, b:string) [1, 'x', 2, 'y']` becomes the `values` table function.
+    /// `datatable (a:long, b:string) [1, 'x', 2, 'y']` becomes the `values` table function, or `null`
+    /// when it has no rows: `values` reads a lone string argument as a data row, not as the structure.
     ASTPtr buildDataTable(const KQLSource & source)
     {
         String structure;
@@ -394,7 +395,7 @@ private:
             structure += source.column_types[i];
         }
 
-        auto values = makeASTFunction("values");
+        auto values = makeASTFunction(source.values.empty() ? "null" : "values");
         values->arguments->children.push_back(lit(structure));
 
         const size_t width = source.column_names.size();
