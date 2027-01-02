@@ -92,6 +92,8 @@ def get_gh_api(
     timeout = kwargs.pop("timeout", 30)
     while try_cnt < retries:
         try_cnt += 1
+        # A connection error or a read timeout has no status and is transient too
+        is_transient = True
         try:
             response = requests.get(url, timeout=timeout, **kwargs)
             response.raise_for_status()
@@ -113,12 +115,26 @@ def get_gh_api(
                 token_is_set = True
                 try_cnt = 0
                 continue
+            is_transient = (
+                e.response.status_code >= 500 or e.response.status_code == 429
+            )
         except Exception as e:
             exc = e
 
         if try_cnt < retries:
-            logger.info("Exception '%s' while getting, retry %i", exc, try_cnt)
-            time.sleep(sleep)
+            # Scale the caller's `sleep`: `pr_info.py` passes 0 to retry without a delay
+            delay = (
+                min(sleep * 2 ** (try_cnt - 1), DOWNLOAD_RETRY_MAX_BACKOFF)
+                if is_transient
+                else sleep
+            )
+            logger.info(
+                "Exception '%s' while getting, retry %i in %i seconds",
+                exc,
+                try_cnt,
+                delay,
+            )
+            time.sleep(delay)
 
     raise APIException(f"Unable to request data from GH API: {url}") from exc
 
